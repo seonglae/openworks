@@ -1,3 +1,7 @@
+import { feedCard } from "@openworks/domain";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
+import type { FeedItem } from "../../convex/feed";
+
 // Invented data for the demo build. Nothing here comes from a real
 // deployment: the papers are famous enough to be recognisable, the scores are
 // made up, and the projects are named for what they would be rather than for
@@ -9,10 +13,13 @@ const NOW = 1_755_000_000_000;
 const ago = (days: number) => NOW - days * DAY;
 const iso = (days: number) => new Date(ago(days)).toISOString().slice(0, 10);
 
-type Job = Record<string, unknown>;
+type Job = Doc<"jobs"> & {
+  keywords?: string[];
+  scores?: { overall: number };
+};
 
-const job = (id: string, over: Job): Job => ({
-  _id: id,
+const job = (id: string, over: Partial<Job>): Job => ({
+  _id: id as Id<"jobs">,
   _creationTime: ago(1),
   createdAt: ago(1),
   status: "done",
@@ -145,6 +152,34 @@ const jobs: Job[] = [
   }),
 ];
 
+const feedKinds: Record<string, { label: string; island: string }> = {
+  paper: { label: "Paper", island: "research" },
+  article: { label: "Article", island: "productivity" },
+  newsletter: { label: "Newsletter", island: "productivity" },
+};
+
+// Match the server's eligibility and ordering, using the same job summaries.
+const feedItems: FeedItem[] = jobs
+  .flatMap((j): FeedItem[] => {
+    const kind = j.type ? feedKinds[j.type] : undefined;
+    if (!j.type || !kind || j.archived || !j.tldr?.length) return [];
+    const item: FeedItem = {
+      key: `job:${j._id}`,
+      kind: "job",
+      island: kind.island,
+      at: j.createdAt,
+      title: j.title || j.url,
+      subtitle: kind.label,
+      lines: j.tldr.slice(0, 3),
+      open: { tab: j.type, item: j._id },
+      jobId: j._id,
+      inputSource: { emailId: j.emailId, url: j.url },
+      notion: 0,
+    };
+    return [{ ...item, card: feedCard(item, "en") }];
+  })
+  .sort((a, b) => b.at - a.at);
+
 const project = (
   slug: string,
   title: string,
@@ -225,6 +260,7 @@ const newsletterDays = (rows: number[][]) =>
   });
 
 export const queries: Record<string, unknown> = {
+  "feed:list": { items: feedItems },
   "jobs:count": 11,
   "settings:get": {
     tabs: ["newsletter", "paper", "article", "pr", "research", "vocab"],
