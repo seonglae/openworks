@@ -204,6 +204,9 @@ importers:
       '@astrojs/sitemap':
         specifier: ^3.7.3
         version: 3.7.3
+      '@openworks/workflow':
+        specifier: workspace:*
+        version: link:../packages/workflow
       astro:
         specifier: ^7.2.8
         version: 7.3.8(@types/node@25.9.5)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.23.4)(yaml@2.9.1)

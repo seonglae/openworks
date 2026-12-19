@@ -11,7 +11,8 @@ import { paginated, queries } from "./fixtures";
 
 export function useQuery(ref: never, args?: unknown) {
   if (args === "skip") return undefined;
-  return queries[getFunctionName(ref)];
+  const fixture = queries[getFunctionName(ref)];
+  return typeof fixture === "function" ? fixture(args) : fixture;
 }
 
 export function usePaginatedQuery(ref: never, args?: unknown) {

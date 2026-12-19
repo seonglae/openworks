@@ -1,8 +1,51 @@
 ---
+import { layout, type WorkflowNode } from "@openworks/workflow";
+import { paperReview } from "../../../browser/demo/workflow";
 import Base from "../layouts/Base.astro";
 import SiteNav from "../components/SiteNav.astro";
 import SiteFooter from "../components/SiteFooter.astro";
 import { DEPLOY_URL, PRODUCT_LEDE } from "../data/product";
+
+// Fold the engine's six layers back after review so the labels fit the column.
+const workflow = layout(paperReview);
+const halfWidth = 96;
+const halfHeight = 27;
+const row = 90;
+const lastX = Math.max(...workflow.nodes.map((node) => node.ui!.x));
+const boxes = workflow.nodes.map(({ ui, ...node }) => {
+  const { x, y } = ui!;
+  return { ...node, x: Math.min(x, lastX - x) + halfWidth, y: y + halfHeight + (x > lastX / 2 ? row : 0) };
+});
+const width = Math.max(...boxes.map((box) => box.x)) + halfWidth;
+const bypass = row * 2;
+const paths = workflow.edges.map(({ from, to, port }) => {
+  const a = boxes.find((node) => node.id === from)!;
+  const b = boxes.find((node) => node.id === to)!;
+  const dx = Math.sign(b.x - a.x) * halfWidth;
+  const dy = Math.sign(b.y - a.y) * halfHeight;
+  const d =
+    port === "revise"
+      ? `M${a.x} ${a.y + halfHeight} V${bypass} H${b.x} V${b.y + halfHeight}`
+      : `M${a.x + dx} ${a.y + dy} L${b.x - dx} ${b.y - dy}`;
+  return { d, port, x: (a.x + b.x) / 2, y: (port === "revise" ? bypass : a.y) - 7 };
+});
+
+function summary(node: WorkflowNode) {
+  switch (node.kind) {
+    case "input":
+      return "paper title and URL";
+    case "agent":
+      return node.providers?.order?.join(" then ");
+    case "room":
+      return node.participants.map((p) => (p.role ? `${p.provider} lead` : `${p.provider} ×${p.count}`)).join(", ");
+    case "branch":
+      return node.cases.join(" or ");
+    case "sink":
+      return node.operation;
+    case "output":
+      return "page link or feedback";
+  }
+}
 
 const faq = [
   { q: "Do I need an OpenAI or Anthropic API key?", a: "No. Every model call is dispatched to an agent CLI already authenticated on your machine: codex, antigravity or claude. There is no provider key in the repo. Embeddings run locally on CPU through ONNX." },
@@ -214,7 +257,65 @@ const schema = [
                 <h3>Digest</h3>
                 <p>A daily or weekly email of what moved, what was cleared, and what is due.</p>
               </div>
+              <div class="cell">
+                <h3>Workflows</h3>
+                <p>
+                  <code>@openworks/workflow</code> runs graphs of agent steps with handoffs and a provider order per
+                  step. In rooms, agents work together until the lead finalizes the result. Notion and Obsidian are
+                  sources and sinks. Attach any workflow to a subscription.
+                </p>
+              </div>
             </div>
+          </section>
+
+          <section id="workflows">
+            <h2>Workflows</h2>
+            <figure>
+              <div style="overflow-x: auto">
+                <svg
+                  viewBox={`-1 -1 ${width + 2} ${bypass + 2}`}
+                  style="display: block; width: 100%; min-width: 38rem"
+                  role="img"
+                  aria-labelledby="workflow-title"
+                  aria-describedby="workflow-description"
+                  text-anchor="middle"
+                >
+                  <title id="workflow-title">{workflow.name}</title>
+                  <desc id="workflow-description">
+                    The draft step tries codex, then claude, to write a question about a paper. Two codex agents
+                    review it with claude as lead. An accept verdict appends the question to Notion and returns
+                    the page link. A revise verdict sends feedback straight to the output.
+                  </desc>
+                  <defs>
+                    <marker id="workflow-arrow" markerWidth="6" markerHeight="6" refX="6" refY="3" orient="auto">
+                      <path d="M0 0 L6 3 L0 6 Z" fill="var(--ink-4)" />
+                    </marker>
+                  </defs>
+                  {paths.map(({ d, port, x, y }) => (
+                    <g>
+                      <path d={d} fill="none" stroke="var(--ink-4)" marker-end="url(#workflow-arrow)" />
+                      {port && (
+                        <text x={x} y={y} fill="var(--ink-2)" font-family="var(--mono)" font-size="11">{port}</text>
+                      )}
+                    </g>
+                  ))}
+                  {boxes.map((node) => (
+                    <g transform={`translate(${node.x} ${node.y})`}>
+                      <rect
+                        x={-halfWidth} y={-halfHeight} width={2 * halfWidth} height={2 * halfHeight}
+                        fill="var(--bg)" stroke="var(--line)"
+                      />
+                      <text y="-6" fill="var(--ink-3)" font-family="var(--mono)" font-size="11">{node.kind}</text>
+                      <text y="13" fill="var(--ink)" font-size="12">{node.id} · {summary(node)}</text>
+                    </g>
+                  ))}
+                </svg>
+              </div>
+              <figcaption>
+                Only accepted questions go on the Notion reading list.{" "}
+                <a href="https://github.com/seonglae/openworks/tree/main/packages/workflow">See the engine on GitHub</a>
+              </figcaption>
+            </figure>
           </section>
   
           <section id="setup">

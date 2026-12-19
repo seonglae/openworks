@@ -1,6 +1,10 @@
 import { feedCard } from "@openworks/domain";
+import { apply, start, type JsonValue } from "@openworks/workflow";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
+import type { ConnectorView } from "../../convex/connectors";
 import type { FeedItem } from "../../convex/feed";
+import { MODES } from "../src/shared/modes";
+import { paperReview, readingListPage } from "./workflow";
 
 // Invented data for the demo build. Nothing here comes from a real
 // deployment: the papers are famous enough to be recognisable, the scores are
@@ -180,6 +184,86 @@ const feedItems: FeedItem[] = jobs
   })
   .sort((a, b) => b.at - a.at);
 
+const workflow = {
+  _id: "w1" as Id<"workflows">,
+  _creationTime: ago(5),
+  slug: paperReview.id,
+  name: paperReview.name,
+  version: 2,
+  updatedAt: ago(2),
+};
+const doc = JSON.stringify(paperReview);
+const stepText = (value: JsonValue) => (typeof value === "string" ? value : JSON.stringify(value));
+
+// The engine settles input, branch and output. Only the three adapter steps
+// have queue rows, which keep their rendered inputs even after completion.
+function workflowRun(paper: Job, question: string, status: "running" | "finished") {
+  const runId = `run-${paper._id}` as Id<"workflowRuns">;
+  const createdAt = paper.createdAt;
+  const replies: Partial<Record<string, JsonValue>> = { draft: question };
+  if (status === "finished") {
+    replies.review = { verdict: "accept", feedback: "The question points to a specific comparison in the paper." };
+    replies.notion = `https://www.notion.so/${readingListPage}`;
+  }
+  let state = start(paperReview, { title: paper.title!, url: paper.url });
+  const steps: Doc<"workflowSteps">[] = [];
+  for (const node of paperReview.nodes) {
+    const { id: nodeId, kind } = node;
+    if (kind !== "agent" && kind !== "room" && kind !== "sink") continue;
+    const step = state.nodes[nodeId];
+    if (step.status !== "ready") continue;
+    const output = replies[nodeId];
+    const at = createdAt + steps.length * 30_000;
+    steps.push({
+      _id: `${runId}-${nodeId}` as Id<"workflowSteps">,
+      _creationTime: at,
+      runId,
+      nodeId,
+      kind,
+      input: stepText(step.input),
+      order: kind === "agent" ? node.providers.order : [],
+      mode: "agent",
+      tools: false,
+      outputKind: kind === "room" ? node.output : "text",
+      ...(kind === "room" && {
+        roomId: `review-${paper._id}`,
+        claimedBy: "demo-worker",
+        participants: node.participants,
+      }),
+      ...(kind === "sink" && { connector: node.connector, operation: node.operation }),
+      status: output === undefined ? "running" : "done",
+      output: output === undefined ? undefined : stepText(output),
+      failedOn: [],
+      createdAt: at,
+      updatedAt: at + 30_000,
+    });
+    state = apply(
+      paperReview,
+      state,
+      output === undefined ? { type: "started", nodeId } : { type: "succeeded", nodeId, output },
+    );
+  }
+  return {
+    _id: runId,
+    _creationTime: createdAt,
+    workflowId: workflow._id,
+    version: workflow.version,
+    doc,
+    inputs: JSON.stringify(state.inputs),
+    state: JSON.stringify(state),
+    steps,
+    status: state.status,
+    output: state.status === "finished" ? stepText(state.output) : undefined,
+    createdAt,
+    updatedAt: steps.at(-1)!.updatedAt,
+  };
+}
+
+const workflowRuns = [
+  workflowRun(jobs[0], "How does self-attention change what can run in parallel during training?", "running"),
+  workflowRun(jobs[1], "How do residual connections affect training error as the network gets deeper?", "finished"),
+];
+
 const project = (
   slug: string,
   title: string,
@@ -261,12 +345,55 @@ const newsletterDays = (rows: number[][]) =>
 
 export const queries: Record<string, unknown> = {
   "feed:list": { items: feedItems },
+  "workflows:list": [workflow],
+  "workflows:get": {
+    ...workflow,
+    doc,
+    versions: [
+      {
+        _id: "wv1" as Id<"workflowVersions">,
+        _creationTime: workflow.updatedAt,
+        workflowId: workflow._id,
+        version: 1,
+        doc: JSON.stringify({ ...paperReview, name: "Paper questions" }),
+        createdAt: workflow._creationTime,
+      },
+    ],
+  },
+  "workflows:listRuns": workflowRuns.map(({ doc, state, steps, ...row }) => row),
+  "workflows:getRun": ({ runId }: { runId: string }) => workflowRuns.find((run) => run._id === runId) ?? null,
+  "agentSubscriptions:listAll": [
+    {
+      _id: "sub1" as Id<"agentSubscriptions">,
+      _creationTime: ago(1),
+      agentId: `workflow:${workflow.slug}`,
+      config: JSON.stringify({ workflow: workflow.slug }),
+      eventType: "job.summarized",
+      targetType: "paper",
+      scope: "global",
+      enabled: true,
+      createdAt: ago(1),
+      updatedAt: ago(1),
+    },
+  ] satisfies Doc<"agentSubscriptions">[],
   "jobs:count": 11,
   "settings:get": {
-    tabs: ["newsletter", "paper", "article", "pr", "research", "vocab"],
+    tabs: MODES.map(({ key }) => ({ key, enabled: true })),
     onboarding: { inputs: ["links", "gmail", "github"], outputs: ["notion"], doneAt: 1 },
   },
-  "connectors:list": [],
+  "connectors:list": [
+    {
+      _id: "notion" as Id<"connectors">,
+      _creationTime: ago(6),
+      type: "notion",
+      name: "Reading list",
+      auth: "oauth",
+      status: "connected",
+      hasSecret: true,
+      createdAt: ago(6),
+      updatedAt: ago(6),
+    },
+  ] satisfies ConnectorView[],
   "summaries:scoreStats": { paper: scoreBuckets(paperScores), article: scoreBuckets(articleScores) },
   "jobs:jobDateStats": {
     created: dateSeries([2, 5, 3, 8, 6, 4, 7, 9, 5, 3, 6, 8, 4, 7]),

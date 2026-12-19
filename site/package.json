@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.3",
+    "@openworks/workflow": "workspace:*",
     "astro": "^7.2.8"
   },
   "devDependencies": {
