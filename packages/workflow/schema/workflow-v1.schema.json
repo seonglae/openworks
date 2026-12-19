@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Workflow document (workflow/v1)",
+  "type": "object",
+  "required": ["format", "id", "name", "inputs", "nodes", "edges"],
+  "additionalProperties": false,
+  "properties": {
+    "format": { "const": "workflow/v1" },
+    "id": { "type": "string" },
+    "name": { "type": "string" },
+    "inputs": { "$ref": "#/$defs/schemas" },
+    "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+    "edges": { "type": "array", "items": { "$ref": "#/$defs/edge" } }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "schemas": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/valueSchema" }
+    },
+    "valueSchema": {
+      "description": "The schema keywords supported for workflow inputs and agent outputs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["null", "boolean", "number", "integer", "string", "array", "object"] },
+        "properties": { "$ref": "#/$defs/schemas" },
+        "required": { "$ref": "#/$defs/strings" },
+        "items": { "$ref": "#/$defs/valueSchema" },
+        "enum": { "type": "array" }
+      }
+    },
+    "providers": {
+      "type": "object",
+      "oneOf": [
+        { "required": ["order"], "properties": { "order": { "$ref": "#/$defs/strings" } } },
+        { "required": ["pin"], "properties": { "pin": { "type": "string" } } }
+      ],
+      "unevaluatedProperties": false
+    },
+    "participant": {
+      "type": "object",
+      "required": ["provider", "count"],
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "type": "string" },
+        "count": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "role": { "const": "lead" }
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "kind"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string" },
+        "ui": {
+          "type": "object",
+          "required": ["x", "y"],
+          "additionalProperties": false,
+          "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+        },
+        "join": { "enum": ["all", "any"] },
+        "onError": { "enum": ["stop", "continue", "error"] }
+      },
+      "oneOf": [
+        {
+          "properties": { "kind": { "enum": ["input", "output"] } }
+        },
+        {
+          "required": ["prompt"],
+          "properties": {
+            "kind": { "const": "agent" },
+            "prompt": { "type": "string" },
+            "providers": { "$ref": "#/$defs/providers" },
+            "mode": { "enum": ["chat", "agent"] },
+            "tools": { "type": "boolean" },
+            "output": { "enum": ["text", "json"] },
+            "schema": { "$ref": "#/$defs/valueSchema" }
+          }
+        },
+        {
+          "required": ["brief", "participants"],
+          "properties": {
+            "kind": { "const": "room" },
+            "brief": { "type": "string" },
+            "participants": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/participant" } },
+            "output": { "enum": ["text", "json"] }
+          }
+        },
+        {
+          "required": ["connector", "operation"],
+          "properties": {
+            "kind": { "enum": ["source", "sink"] },
+            "connector": { "type": "string" },
+            "connectorId": { "type": "string" },
+            "operation": { "type": "string" },
+            "params": { "type": "object" }
+          }
+        },
+        {
+          "required": ["workflowId"],
+          "properties": {
+            "kind": { "const": "workflow" },
+            "workflowId": { "type": "string" },
+            "version": { "oneOf": [{ "type": "number" }, { "type": "string" }] },
+            "inputs": { "type": "object" }
+          }
+        },
+        {
+          "required": ["on", "cases"],
+          "properties": {
+            "kind": { "const": "branch" },
+            "on": { "type": "string" },
+            "cases": { "$ref": "#/$defs/strings" }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "edge": {
+      "type": "object",
+      "required": ["from", "to"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "port": { "type": "string" },
+        "map": {
+          "description": "Each key names a destination field. Its value is a dotted path in the sender's output.",
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    }
+  }
+}

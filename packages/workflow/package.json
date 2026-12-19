@@ -1,0 +1,47 @@
+{
+  "name": "@openworks/workflow",
+  "version": "0.1.0",
+  "description": "JSON Schema and TypeScript reference engine for workflow/v1 documents.",
+  "license": "Apache-2.0",
+  "keywords": [
+    "workflow",
+    "dag",
+    "json-schema",
+    "typescript"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seonglae/openworks.git",
+    "directory": "packages/workflow"
+  },
+  "homepage": "https://github.com/seonglae/openworks/tree/main/packages/workflow#readme",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schema/workflow-v1.schema.json": "./schema/workflow-v1.schema.json"
+  },
+  "files": [
+    "dist",
+    "schema/workflow-v1.schema.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "pnpm --workspace-root test packages/workflow/test",
+    "build": "tsc -p tsconfig.build.json",
+    "prepublishOnly": "pnpm run build && pnpm run test"
+  },
+  "publishConfig": {
+    "access": "public",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "import": "./dist/index.js"
+      },
+      "./schema/workflow-v1.schema.json": "./schema/workflow-v1.schema.json"
+    }
+  }
+}

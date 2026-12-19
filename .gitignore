@@ -3,6 +3,7 @@ node_modules
 
 # Build output
 browser/dist/
+packages/workflow/dist/
 site/dist/
 site/.astro/
 browser/.vite-temp*/
