@@ -3,6 +3,7 @@ import { mutation, query, internalQuery, internalMutation } from "./_generated/s
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
+import { fanOutJobSummarized } from "./agentTriggers";
 
 // Reaching a successful terminal owes the same bookkeeping jobs.updateStatus
 // does: drop the error a previous failed attempt left behind, so the UI does not
@@ -55,6 +56,7 @@ export const addBatch = mutation({
     // advanced run for the worker, so a 'done' branch here would only split the
     // contract the worker prompt states without closing any real job.
     await ctx.db.patch(args.jobId, terminalJobPatch(job, "suggested"));
+    await fanOutJobSummarized(ctx, job, "suggested");
   },
 });
 
@@ -191,6 +193,7 @@ export const markJobDoneIfAllResolved = internalMutation({
     const job = await ctx.db.get(args.jobId);
     if (!job || job.status === "done") return;
     await ctx.db.patch(args.jobId, terminalJobPatch(job, "done"));
+    await fanOutJobSummarized(ctx, job, "done");
   },
 });
 

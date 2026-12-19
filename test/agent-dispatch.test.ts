@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   dispatchAgentRun,
+  claimNextAgentRun,
   parsePhaseOutput,
   recordRunError,
   type AgentCompletion,
@@ -20,6 +21,88 @@ const run: AgentPromptRun = {
   sourceRevisionIds: ["revision-1"],
   triggerSnapshot: '{"kind":"memo"}',
 };
+
+describe("workflow subscription dispatch", () => {
+  const owner = { machineId: "worker", bootId: "first" };
+  const review = { ...run, configSnapshot: JSON.stringify({ workflow: "review", instructions: "Check citations" }) };
+  function queue() {
+    const convex = vi.fn().mockResolvedValueOnce([review]).mockResolvedValueOnce(review);
+    const invoke = vi.fn().mockResolvedValue({ provider: "stub", stdout: "A result" });
+    const complete = vi.fn();
+    const startWorkflow = vi.fn();
+    return { convex, invoke, complete, startWorkflow };
+  }
+
+  it("hands off the queued snapshot without invoking a provider, even with no local CLI", async () => {
+    const b = queue();
+    const claimed = await claimNextAgentRun(b.convex, owner, false);
+    expect(b.convex.mock.calls).toEqual([
+      ["agentSubscriptions:listRuns", { status: "pending", limit: 1, workflowsOnly: true }],
+      ["agentSubscriptions:claimRun", { id: run._id, ...owner }],
+    ]);
+    await dispatchAgentRun(claimed!, b);
+    expect(b.startWorkflow).toHaveBeenCalledWith({
+      slug: "review",
+      attachedTo: { kind: "agentRun", id: run._id },
+      inputs: {
+        prompt: expect.stringContaining("Check citations"),
+        triggerType: run.triggerType,
+        triggerEntityType: run.triggerEntityType,
+        triggerEntityKey: run.triggerEntityKey,
+        projectSlug: run.researchSlug,
+        agentId: run.agentId,
+      },
+    });
+    expect(b.startWorkflow.mock.calls[0][0].inputs.prompt).toContain("revision-1");
+    expect(b.invoke).not.toHaveBeenCalled();
+    expect(b.complete).not.toHaveBeenCalled();
+  });
+
+  it("never falls back to a provider on lost ownership or a failed handover", async () => {
+    const b = queue();
+    b.startWorkflow.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("Unknown workflow"));
+    await dispatchAgentRun(review, b);
+    expect(b.complete).not.toHaveBeenCalled();
+    await dispatchAgentRun(review, b);
+    expect(b.complete).toHaveBeenCalledWith({ id: run._id, status: "error", error: "Unknown workflow" });
+    expect(b.invoke).not.toHaveBeenCalled();
+  });
+
+  it("passes job metadata through the prompt and inputs without asking for a research comment", async () => {
+    const b = queue();
+    const triggerPayload = { title: "A paper", url: "https://example.org/p", type: "paper" };
+    const job = {
+      ...review,
+      researchSlug: undefined,
+      triggerType: "job.summarized",
+      triggerEntityType: "paper",
+      triggerEntityKey: "job1",
+      sourceRevisionIds: [],
+      triggerPayload,
+    };
+    await dispatchAgentRun(job, b);
+    const { inputs } = b.startWorkflow.mock.calls[0][0];
+    expect(inputs).toMatchObject({ ...triggerPayload, triggerEntityKey: "job1", projectSlug: "" });
+    expect(inputs.prompt).toContain(triggerPayload.title);
+    expect(inputs.prompt).toContain(triggerPayload.url);
+    expect(inputs.prompt).not.toContain("post_comment");
+    expect(b.invoke).not.toHaveBeenCalled();
+    await dispatchAgentRun({ ...job, configSnapshot: undefined }, b);
+    expect(b.complete).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "done", result: "A result", outcome: undefined }),
+    );
+  });
+
+  it("leaves direct work pending with no local provider", async () => {
+    const convex = vi.fn().mockResolvedValue([]);
+    expect(await claimNextAgentRun(convex, owner, false)).toBeNull();
+    expect(convex).toHaveBeenCalledExactlyOnceWith("agentSubscriptions:listRuns", {
+      status: "pending",
+      limit: 1,
+      workflowsOnly: true,
+    });
+  });
+});
 
 describe("claimed agent run completion", () => {
   it("passes a snapshot-only prompt and exact source IDs through real dispatch logic", async () => {

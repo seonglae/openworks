@@ -121,6 +121,18 @@ describe("app shell", () => {
     expect(screen.getByRole("button", { name: /Stats/ })).toHaveAttribute("aria-expanded", "true");
   });
 
+  it("opens the workflow editor from the rail and keeps the link addressable", async () => {
+    convex.queries.set("workflows:list", []);
+    render(<App />);
+    const nav = screen.getByRole("navigation", { name: "Sections" });
+    const tab = within(nav).getByRole("link", { name: "Workflows" });
+    expect(tab.getAttribute("href")).toContain("tab=workflows");
+    fireEvent.click(tab);
+    expect(await screen.findByRole("button", { name: "New workflow" })).toBeInTheDocument();
+    expect(tab).toHaveAttribute("aria-current", "page");
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("workflows");
+  });
+
   it("keeps enabled section navigation and deep links intact", () => {
     render(<App />);
     const nav = screen.getByRole("navigation", { name: "Sections" });

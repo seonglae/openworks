@@ -9,7 +9,7 @@ const NOW = 1_700_000_000_000;
 
 async function seedRun(
   t: Harness,
-  run: { status: "pending" | "running" | "done" | "error"; startedAt?: number; createdAt?: number },
+  run: { status: "pending" | "running" | "workflow" | "done" | "error"; startedAt?: number; createdAt?: number },
 ) {
   return await t.run(async (ctx) => {
     const subscriptionId = await ctx.db.insert("agentSubscriptions", {
@@ -40,7 +40,73 @@ async function statusOf(t: Harness, id: string) {
   });
 }
 
+describe("worker run reads", () => {
+  it("finds a workflow behind a newer pending CLI call during a provider outage", async () => {
+    const t = withConvex();
+    const workflow = await seedRun(t, { status: "pending", createdAt: 1 });
+    await t.run((ctx) => ctx.db.patch(workflow, { configSnapshot: '{"workflow":"review"}' }));
+    const direct = await seedRun(t, { status: "pending", createdAt: 2 });
+    const args = { ...auth, status: "pending" as const, limit: 1 };
+    expect(await t.query(api.agentSubscriptions.listRuns, args)).toMatchObject([{ _id: direct }]);
+    expect(await t.query(api.agentSubscriptions.listRuns, { ...args, workflowsOnly: true })).toMatchObject([
+      { _id: workflow },
+    ]);
+  });
+
+  it("rejects an earlier boot trying to complete, reclaim or reap a live run", async () => {
+    const t = withConvex();
+    const id = await seedRun(t, { status: "pending" });
+    const first = { ...auth, machineId: "worker-a", bootId: "first" };
+    const next = { ...first, bootId: "second" };
+    expect(await t.mutation(api.agentSubscriptions.claimRun, { ...first, id })).toBeNull();
+    await t.mutation(api.workerDevices.heartbeat, { ...first, process: "agent-worker" });
+    await t.mutation(api.agentSubscriptions.claimRun, { ...first, id });
+    await t.mutation(api.workerDevices.heartbeat, { ...next, process: "agent-worker" });
+    await expect(t.mutation(api.agentSubscriptions.completeRun, { ...first, id, status: "error" })).rejects.toThrow(
+      /claim/,
+    );
+    expect(await t.mutation(api.agentSubscriptions.claimRun, { ...next, id })).toBeTruthy();
+    expect(await t.mutation(api.agentSubscriptions.claimRun, { ...first, id })).toBeNull();
+    expect((await t.mutation(api.agentSubscriptions.reapStaleRuns, first)).reaped).toBe(0);
+    expect(await statusOf(t, id)).toMatchObject({ status: "running", claimBoot: "second" });
+  });
+
+  it("returns an agent run's current claim, requires owner auth, and returns null after removal", async () => {
+    const t = withConvex();
+    const id = await seedRun(t, { status: "pending" });
+    await expect(t.query(api.agentSubscriptions.getRun, { id })).rejects.toThrow();
+    await t.mutation(api.workerDevices.heartbeat, {
+      ...auth,
+      process: "agent-worker",
+      machineId: "worker-a",
+      bootId: "boot-a",
+    });
+    await t.mutation(api.agentSubscriptions.claimRun, { ...auth, id, machineId: "worker-a", bootId: "boot-a" });
+    expect(await t.query(api.agentSubscriptions.getRun, { ...auth, id })).toMatchObject({
+      _id: id,
+      status: "running",
+      claimedBy: "worker-a",
+      claimBoot: "boot-a",
+    });
+    await t.run((ctx) => ctx.db.patch(id, { status: "done", claimedBy: "worker-b", claimBoot: "boot-b" }));
+    expect(await t.query(api.agentSubscriptions.getRun, { ...auth, id })).toMatchObject({
+      status: "done",
+      claimedBy: "worker-b",
+      claimBoot: "boot-b",
+    });
+    await t.run((ctx) => ctx.db.delete(id));
+    expect(await t.query(api.agentSubscriptions.getRun, { ...auth, id })).toBeNull();
+  });
+});
+
 describe("recovering runs a dead worker left claimed", () => {
+  it.each(["workflow", "done", "error"] as const)("does not reclaim or reap %s runs", async (status) => {
+    const t = withConvex();
+    const id = await seedRun(t, { status, createdAt: 0 });
+    expect(await t.mutation(api.agentSubscriptions.claimRun, { ...auth, id })).toBeNull();
+    expect((await t.mutation(api.agentSubscriptions.reapStaleRuns, auth)).reaped).toBe(0);
+  });
+
   it("fails a run still claimed long after the spawn could have finished", async () => {
     const t = withConvex();
     const id = await seedRun(t, { status: "running", startedAt: NOW - STALE_RUN_MS - 1 });

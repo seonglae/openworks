@@ -34,6 +34,8 @@ import type * as github from "../github.js";
 import type * as http from "../http.js";
 import type * as insights from "../insights.js";
 import type * as jobs from "../jobs.js";
+import type * as lib_claimLease from "../lib/claimLease.js";
+import type * as lib_workflowDocument from "../lib/workflowDocument.js";
 import type * as machine from "../machine.js";
 import type * as mailbox from "../mailbox.js";
 import type * as notion from "../notion.js";
@@ -65,6 +67,8 @@ import type * as summaries from "../summaries.js";
 import type * as summaryAggregates from "../summaryAggregates.js";
 import type * as usage from "../usage.js";
 import type * as validators from "../validators.js";
+import type * as workerDevices from "../workerDevices.js";
+import type * as workflows from "../workflows.js";
 
 import type {
   ApiFromModules,
@@ -99,6 +103,8 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   insights: typeof insights;
   jobs: typeof jobs;
+  "lib/claimLease": typeof lib_claimLease;
+  "lib/workflowDocument": typeof lib_workflowDocument;
   machine: typeof machine;
   mailbox: typeof mailbox;
   notion: typeof notion;
@@ -130,6 +136,8 @@ declare const fullApi: ApiFromModules<{
   summaryAggregates: typeof summaryAggregates;
   usage: typeof usage;
   validators: typeof validators;
+  workerDevices: typeof workerDevices;
+  workflows: typeof workflows;
 }>;
 
 /**

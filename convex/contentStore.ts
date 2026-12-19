@@ -24,7 +24,11 @@ export const provenanceArgs = {
   runId: v.optional(v.id("agentRuns")),
 };
 export const writeArgs = { expectedRevision: v.optional(v.number()), ...provenanceArgs };
-type Provenance = { sourceRevisionIds?: Id<"contentRevisions">[]; runId?: Id<"agentRuns"> };
+type Provenance = {
+  workflowStepId?: Id<"workflowSteps">;
+  sourceRevisionIds?: Id<"contentRevisions">[];
+  runId?: Id<"agentRuns">;
+};
 type WriteOptions = Provenance & { expectedRevision?: number };
 type ReadCtx = Pick<QueryCtx, "db">;
 export function identityKey(identity: ContentIdentity): string {
@@ -78,7 +82,8 @@ export async function validateProvenance(ctx: ReadCtx, researchSlug: string, opt
   }
   if (options.runId) {
     const run = await ctx.db.get(options.runId);
-    if (!run || run.status !== "running") throw new Error("Attributed run must be running");
+    if (!run || (run.status !== "running" && run.status !== "workflow"))
+      throw new Error("Attributed run must be running");
     if (run.researchSlug !== researchSlug || !run.triggerSnapshot || run.sourceRevisionIds === undefined)
       throw new Error("Run has no matching pinned input snapshot");
     if (sources.length !== run.sourceRevisionIds.length || sources.some((id) => !run.sourceRevisionIds!.includes(id)))
@@ -108,6 +113,7 @@ async function insertRevision(
     chunkCount: Math.ceil(bytes.length / SNAPSHOT_CHUNK_BYTES),
     sourceRevisionIds: options.sourceRevisionIds ?? [],
     runId: options.runId,
+    workflowStepId: options.workflowStepId,
   });
   for (let position = 0, start = 0; start < bytes.length; position++, start += SNAPSHOT_CHUNK_BYTES) {
     await ctx.db.insert("contentRevisionChunks", {

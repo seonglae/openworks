@@ -20,6 +20,7 @@ const TAB_KEYS = [
   "diet",
   "vocab",
   "insights",
+  "workflows",
 ] as const;
 type TabKey = (typeof TAB_KEYS)[number];
 

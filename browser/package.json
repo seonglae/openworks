@@ -19,6 +19,8 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@excalidraw/excalidraw": "^0.18.1",
     "@tailwindcss/typography": "^0.5.19",
+    "@xyflow/react": "^12.12.1",
+    "@openworks/workflow": "workspace:*",
     "convex": "^1.42.3",
     "katex": "^0.18.2",
     "lucide-react": "^0.563.0",

@@ -71,13 +71,13 @@ export const CONNECTOR_TYPES = [
   {
     key: "notion",
     label: "Notion",
-    directions: ["output"],
+    directions: ["input", "output"],
     auth: ["oauth", "token", "env"],
     runsOn: "cloud",
     stored: true,
     blurb: {
-      ko: "페이지에 수정 제안을 넣고 database에 새 페이지를 만듦",
-      en: "Edits placed in pages, new pages in databases",
+      ko: "페이지를 읽고 수정 제안을 넣거나 데이터베이스에 새 페이지를 만듦",
+      en: "Read pages, append edits and create pages in databases",
     },
   },
   {
@@ -87,7 +87,6 @@ export const CONNECTOR_TYPES = [
     auth: ["path"],
     runsOn: "worker",
     stored: true,
-    connectOnly: true,
     blurb: { ko: "이 컴퓨터의 vault 폴더", en: "A vault folder on this machine" },
   },
 ] as const satisfies readonly ConnectorType[];

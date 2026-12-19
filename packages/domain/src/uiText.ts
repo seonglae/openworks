@@ -16,6 +16,7 @@ export const UI_LABELS = {
   diet: { ko: "식단", en: "Diet" },
   vocab: { ko: "단어", en: "Vocab" },
   insights: { ko: "인사이트", en: "Insights" },
+  workflows: { ko: "워크플로", en: "Workflows" },
   usage: { ko: "사용량", en: "Usage" },
   uiLanguage: { ko: "화면 언어", en: "Display language" },
 } as const satisfies Record<string, Record<UiLanguage, string>>;

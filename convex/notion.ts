@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { action, internalMutation } from "./_generated/server";
+import { action, internalMutation, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import { requireOwner } from "./auth";
 import { notionToken } from "./connectors";
@@ -11,55 +11,124 @@ const bareId = (id: string): string => id.replace(/-/g, "");
 const NOTION_API = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
 
-function parseContentToBlocks(content: string) {
-  const lines = content.split("\n").filter((l) => l.trim());
-  const blocks: Record<string, unknown>[] = [];
+type NotionBlock = Record<string, unknown> & { type: string };
+type RichText = Record<string, unknown>;
 
-  for (const line of lines) {
-    if (line.startsWith("### ")) {
-      blocks.push({
-        object: "block",
-        type: "heading_3",
-        heading_3: {
-          rich_text: [{ type: "text", text: { content: line.slice(4) } }],
-        },
-      });
-    } else if (line.startsWith("## ")) {
-      blocks.push({
-        object: "block",
-        type: "heading_2",
-        heading_2: {
-          rich_text: [{ type: "text", text: { content: line.slice(3) } }],
-        },
-      });
-    } else if (line.startsWith("> ")) {
-      blocks.push({
-        object: "block",
-        type: "quote",
-        quote: {
-          rich_text: [{ type: "text", text: { content: line.slice(2) } }],
-        },
-      });
-    } else if (line.match(/^\[.+\]\(.+\)$/)) {
-      const match = line.match(/^\[(.+)\]\((.+)\)$/);
-      if (match) {
-        blocks.push({
-          object: "block",
-          type: "bookmark",
-          bookmark: { url: match[2] },
-        });
-      }
-    } else {
-      blocks.push({
-        object: "block",
-        type: "paragraph",
-        paragraph: {
-          rich_text: [{ type: "text", text: { content: line } }],
-        },
-      });
-    }
+const TEXT_LIMIT = 2000; // Notion refuses a longer text object
+// Inline math is $…$ hugging its body and not opening on a digit, so a
+// sentence with two prices in it stays text.
+const INLINE =
+  /(?<!\\)\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<link-preview\b[^>]*\bsource="([^"]+)"[^>]*\/>|\*\*([^*]+)\*\*|`([^`]+)`|~~([^~]+)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?])|(?<![\\$])\$(?![\s\d$])([^$\n]+?)(?<!\s)\$(?!\$)/g;
+const unescape = (s: string) => s.replace(/\\([\\`*_{}[\]()#+\-.!|<>$~])/g, "$1");
+
+function textRuns(content: string, url?: string, annotations?: Record<string, boolean>): RichText[] {
+  const runs: RichText[] = [];
+  for (let i = 0; i < content.length; i += TEXT_LIMIT) {
+    runs.push({
+      type: "text",
+      text: { content: content.slice(i, i + TEXT_LIMIT), ...(url ? { link: { url } } : {}) },
+      ...(annotations ? { annotations } : {}),
+    });
   }
-  return blocks;
+  return runs;
+}
+
+function inlineRichText(line: string): RichText[] {
+  const out: RichText[] = [];
+  let last = 0;
+  for (const m of line.matchAll(INLINE)) {
+    if (m.index > last) out.push(...textRuns(unescape(line.slice(last, m.index))));
+    const [, linkText, linkUrl, preview, bold, code, strike, bare, math] = m;
+    if (linkUrl) out.push(...textRuns(unescape(linkText), linkUrl));
+    else if (preview) out.push(...textRuns(preview, preview));
+    else if (bold) out.push(...textRuns(unescape(bold), undefined, { bold: true }));
+    else if (code) out.push(...textRuns(code, undefined, { code: true }));
+    else if (strike) out.push(...textRuns(unescape(strike), undefined, { strikethrough: true }));
+    else if (bare) out.push(...textRuns(bare, bare));
+    else if (math) out.push({ type: "equation", equation: { expression: math.trim() } });
+    last = m.index + m[0].length;
+  }
+  if (last < line.length) out.push(...textRuns(unescape(line.slice(last))));
+  return out;
+}
+
+const block = (type: string, body: Record<string, unknown>): NotionBlock => ({ object: "block", type, [type]: body });
+
+function standaloneUrl(text: string): string | undefined {
+  const m =
+    text.match(/^(?<!\\)\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/) ??
+    text.match(/^<(?:bookmark|link-preview|embed)\b[^>]*\bsource="([^"]+)"[^>]*\/?>$/) ??
+    text.match(/^(https?:\/\/\S+)$/);
+  return m?.[1];
+}
+
+// Notion-flavored markdown ends a coloured block with `{color="gray_bg"}`;
+// the API names that colour `gray_background`.
+const COLOR_SUFFIX = /\s*\{color="([a-z_]+)"\}\s*$/;
+const apiColor = (c: string) => c.replace(/_bg$/, "_background");
+
+function lineBlock(raw: string, quoteColor?: string): NotionBlock {
+  const color = raw.match(COLOR_SUFFIX)?.[1];
+  const b = plainBlock(raw.replace(COLOR_SUFFIX, ""));
+  const body = b[b.type] as Record<string, unknown> | undefined;
+  const chosen = color ? apiColor(color) : b.type === "quote" ? quoteColor : undefined;
+  if (body && "rich_text" in body && chosen) body.color = chosen;
+  return b;
+}
+
+function plainBlock(text: string): NotionBlock {
+  let m: RegExpMatchArray | null;
+  if ((m = text.match(/^\$\$([\s\S]+)\$\$$/))) return block("equation", { expression: m[1].trim() });
+  if ((m = text.match(/^(#{1,6})\s+(.*)$/))) {
+    const type = `heading_${Math.min(m[1].length, 3)}`;
+    return block(type, { rich_text: inlineRichText(m[2].replace(/<\/?b>/g, "")) });
+  }
+  if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(text)) return block("divider", {});
+  if ((m = text.match(/^[-*+]\s+\[([ xX])\]\s+(.*)$/)))
+    return block("to_do", { rich_text: inlineRichText(m[2]), checked: m[1] !== " " });
+  if ((m = text.match(/^[-*+]\s+(.*)$/))) return block("bulleted_list_item", { rich_text: inlineRichText(m[1]) });
+  if ((m = text.match(/^\d+[.)]\s+(.*)$/))) return block("numbered_list_item", { rich_text: inlineRichText(m[1]) });
+  if ((m = text.match(/^>\s?(.*)$/))) return block("quote", { rich_text: inlineRichText(m[1]) });
+  const url = standaloneUrl(text);
+  if (url) return block("bookmark", { url });
+  if (/^<(?:p|empty-block)\s*\/>$/.test(text)) return block("paragraph", { rich_text: [] });
+  return block("paragraph", { rich_text: inlineRichText(text) });
+}
+
+const NESTS = new Set(["bulleted_list_item", "numbered_list_item", "to_do", "quote", "paragraph", "toggle"]);
+const indentOf = (line: string) => line.match(/^[ \t]*/)![0].replace(/\t/g, "    ").length;
+
+// An indented line belongs to the block above it, as a child. One append takes
+// two levels of nesting, so anything deeper joins the second level.
+function markdownToBlocks(content: string, opts: { quoteColor?: string } = {}): NotionBlock[] {
+  const roots: NotionBlock[] = [];
+  const open: { indent: number; block: NotionBlock; level: number; siblings: NotionBlock[] }[] = [];
+  // A display formula written across lines, $$ alone above and below it, is one line here.
+  const joined = content.replace(
+    /^\s*\$\$\s*\n([\s\S]*?)\n\s*\$\$\s*$/gm,
+    (_m, body: string) => `$$${body.replace(/\n/g, " ")}$$`,
+  );
+  for (const raw of joined.split("\n")) {
+    // A blank line, or an attribution dash with no name after it.
+    if (!raw.trim() || /^[—–]\s*$/.test(raw.trim())) continue;
+    const indent = indentOf(raw);
+    const b = lineBlock(raw.trim(), opts.quoteColor);
+    while (open.length && open[open.length - 1].indent >= indent) open.pop();
+    const parent = open[open.length - 1];
+    let siblings = roots;
+    let level = 0;
+    if (parent && parent.level < 2 && NESTS.has(parent.block.type)) {
+      const body = parent.block[parent.block.type] as { children?: NotionBlock[] };
+      siblings = body.children ??= [];
+      level = parent.level + 1;
+    } else if (parent) {
+      siblings = parent.siblings;
+      level = parent.level;
+    }
+    siblings.push(b);
+    open.push({ indent, block: b, level, siblings });
+  }
+  return roots;
 }
 
 async function fetchAllBlocks(token: string, pageId: string) {
@@ -208,7 +277,7 @@ export const executeNotionInsert = action({
     const token = await notionToken(ctx);
 
     const cleanPageId = bareId(args.pageId);
-    const blocks = parseContentToBlocks(args.content);
+    const blocks = markdownToBlocks(args.content);
 
     const afterBlockId = await findInsertionBlock(token, cleanPageId, args.contextBefore);
 
@@ -350,7 +419,7 @@ export const approveAndExecute = action({
     const token = await notionToken(ctx);
 
     const cleanPageId = bareId(suggestion.pageId);
-    const blocks = parseContentToBlocks(suggestion.content);
+    const blocks = markdownToBlocks(suggestion.content);
     const afterBlockId = await findInsertionBlock(token, cleanPageId, suggestion.contextBefore);
 
     await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
@@ -387,7 +456,7 @@ export const approveAllAndExecute = action({
 
       try {
         const cleanPageId = bareId(suggestion.pageId);
-        const blocks = parseContentToBlocks(suggestion.content);
+        const blocks = markdownToBlocks(suggestion.content);
         const afterBlockId = await findInsertionBlock(token, cleanPageId, suggestion.contextBefore);
 
         await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
@@ -465,7 +534,7 @@ export const placeInsight = action({
     const token = await notionToken(ctx);
 
     const cleanPageId = bareId(insight.notionPageId);
-    const blocks = parseContentToBlocks(insight.notionContent);
+    const blocks = markdownToBlocks(insight.notionContent);
     const afterBlockId = await findInsertionBlock(token, cleanPageId, insight.notionContextBefore);
 
     await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
@@ -549,6 +618,103 @@ export const fetchPageBlocks = action({
   },
 });
 
+const OPAQUE = new Set(["child_page", "child_database", "table", "synced_block"]);
+
+// Blocks under a toggle, a list item or a column, in page order.
+async function nestedBlocks(token: string, pageId: string) {
+  const out: { block: { id: string; type: string; [k: string]: unknown }; parent: string }[] = [];
+  let budget = 40;
+  const walk = async (parent: string, depth: number) => {
+    for (const b of await fetchAllBlocks(token, parent)) {
+      out.push({ block: b, parent });
+      if (b.has_children && depth < 3 && budget > 0 && !OPAQUE.has(b.type)) {
+        budget--;
+        await walk(b.id, depth + 1);
+      }
+    }
+  };
+  await walk(pageId, 0);
+  return out;
+}
+
+const notionUrl = (pageId: string, blockId?: string) =>
+  `https://www.notion.so/${bareId(pageId)}${blockId ? `#${bareId(blockId)}` : ""}`;
+
+type NotionPage = {
+  id: string;
+  url: string;
+  archived?: boolean;
+  in_trash?: boolean;
+  properties?: Record<string, { type: string; title?: { plain_text: string }[] }>;
+};
+
+const pageTitle = (page: NotionPage) =>
+  Object.values(page.properties ?? {})
+    .find((p) => p.type === "title")
+    ?.title?.map((t) => t.plain_text)
+    .join("") ?? "";
+
+async function sameTitlePage(token: string, title: string): Promise<{ id: string; url: string } | null> {
+  const want = title.trim().toLowerCase();
+  const found = await notionFetch(token, "/search", "POST", {
+    query: title.trim(),
+    filter: { property: "object", value: "page" },
+    page_size: 50,
+  });
+  const hit = (found.results as NotionPage[]).find(
+    (p) => !p.archived && !p.in_trash && pageTitle(p).trim().toLowerCase() === want,
+  );
+  return hit ? { id: hit.id, url: hit.url } : null;
+}
+
+async function createPage(token: string, databaseId: string, title: string, markdown: string): Promise<string> {
+  const existing = await sameTitlePage(token, title);
+  if (existing) throw new Error(`A page titled "${title}" already exists: ${existing.url}`);
+  const db = await notionFetch(token, `/databases/${bareId(databaseId)}`);
+  const titleProp = Object.entries(db.properties as Record<string, { type: string }>).find(
+    ([, p]) => p.type === "title",
+  )?.[0];
+  if (!titleProp) throw new Error("database has no title property");
+  const page = await notionFetch(token, "/pages", "POST", {
+    parent: { database_id: bareId(databaseId) },
+    properties: { [titleProp]: { title: [{ type: "text", text: { content: title } }] } },
+    children: markdownToBlocks(markdown),
+  });
+  return page.id as string;
+}
+
+async function insertMarkdown(token: string, pageId: string, markdown: string) {
+  const blocks = await fetchAllBlocks(token, pageId);
+  await notionFetch(token, `/blocks/${pageId}/children`, "PATCH", {
+    children: markdownToBlocks(markdown),
+    after: blocks.at(-1)?.id,
+  });
+}
+
+function blocksAsMarkdown(blocks: Record<string, unknown>[]) {
+  let markdown = "";
+  for (const block of blocks) {
+    const type = block.type as string;
+    const content = block[type] as Record<string, unknown> | undefined;
+    const text = extractBlockText(block);
+    if (type === "divider") markdown += "---\n\n";
+    else if (type === "child_database") markdown += "[Database]\n\n";
+    else if (type === "breadcrumb") markdown += "[Breadcrumb]\n\n";
+    else if (type === "bookmark" && content?.url) markdown += `[Link](${content.url})\n\n`;
+    else if (type === "bulleted_list_item") markdown += "- " + text + "\n";
+    else if (type === "numbered_list_item") markdown += "1. " + text + "\n";
+    else if (type === "to_do") markdown += `- [${content?.checked ? "x" : " "}] ${text}\n`;
+    else if (type === "quote") markdown += "> " + text + "\n\n";
+    else if (/^heading_[123]$/.test(type)) markdown += "#".repeat(Number(type.at(-1))) + " " + text + "\n\n";
+    else if (type === "paragraph" && text.trim()) {
+      const runs = content?.rich_text as { plain_text?: string; href?: string | null }[];
+      markdown +=
+        runs.map((t) => (t.href ? `[${t.plain_text ?? ""}](${t.href})` : (t.plain_text ?? ""))).join("") + "\n\n";
+    } else if (text.trim()) markdown += text + "\n\n";
+  }
+  return markdown;
+}
+
 export const fetchPageAsMarkdown = action({
   args: {
     pageId: v.string(),
@@ -557,64 +723,48 @@ export const fetchPageAsMarkdown = action({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const token = await notionToken(ctx);
-
-    const cleanPageId = bareId(args.pageId);
-    const blocks = (await fetchAllBlocks(token, cleanPageId)) as Record<string, unknown>[];
-
-    let markdown = "";
-    for (const block of blocks) {
-      const type = block.type as string;
-      const content = block[type] as Record<string, unknown> | undefined;
-
-      if (!content) {
-        if (type === "divider") {
-          markdown += "---\n\n";
-        } else if (type === "child_database") {
-          markdown += "[Database]\n\n";
-        } else if (type === "breadcrumb") {
-          markdown += "[Breadcrumb]\n\n";
-        }
-        continue;
-      }
-
-      if (type === "heading_1" && content.rich_text) {
-        const text = (content.rich_text as { plain_text?: string }[]).map((t) => t.plain_text ?? "").join("");
-        markdown += "# " + text + "\n\n";
-      } else if (type === "heading_2" && content.rich_text) {
-        const text = (content.rich_text as { plain_text?: string }[]).map((t) => t.plain_text ?? "").join("");
-        markdown += "## " + text + "\n\n";
-      } else if (type === "heading_3" && content.rich_text) {
-        const text = (content.rich_text as { plain_text?: string }[]).map((t) => t.plain_text ?? "").join("");
-        markdown += "### " + text + "\n\n";
-      } else if (type === "paragraph") {
-        if (content.rich_text) {
-          const text = (content.rich_text as { plain_text?: string; href?: string | null }[])
-            .map((t) => {
-              let result = t.plain_text ?? "";
-              if (t.href) {
-                result = `[${result}](${t.href})`;
-              }
-              return result;
-            })
-            .join("");
-          if (text.trim()) {
-            markdown += text + "\n\n";
-          }
-        }
-      } else if (type === "bookmark" && content.url) {
-        markdown += `[Link](${content.url as string})\n\n`;
-      } else if (type === "bulleted_list_item" && content.rich_text) {
-        const text = (content.rich_text as { plain_text?: string }[]).map((t) => t.plain_text ?? "").join("");
-        markdown += "- " + text + "\n";
-      } else if (type === "numbered_list_item" && content.rich_text) {
-        const text = (content.rich_text as { plain_text?: string }[]).map((t) => t.plain_text ?? "").join("");
-        markdown += "1. " + text + "\n";
-      }
-    }
-
-    return markdown;
+    return blocksAsMarkdown(await fetchAllBlocks(token, bareId(args.pageId)));
   },
 });
+
+// A receipt can feed another page parameter. Only the id may enter an API path
+// or the Settings exclusion check, never a URL's query or block fragment.
+function workflowPageId(page: string) {
+  const value = page.trim();
+  const id = bareId(
+    value.startsWith("https://") ? (new URL(value).pathname.match(/([a-f\d]{32})\/?$/i)?.[1] ?? "") : value,
+  );
+  if (!/^[a-z\d]+$/i.test(id)) throw new Error("Expected a Notion page ID or URL");
+  return id;
+}
+
+export async function runWorkflowNotion(
+  ctx: ActionCtx,
+  operation: string,
+  params: Record<string, string>,
+): Promise<string> {
+  const { databaseId, excludePages } = await ctx.runQuery(internal.connectors.notionConfig, {});
+  const token = await notionToken(ctx);
+  const assertWritable = (id: string) => {
+    const blocked = excludePages?.find((p) => bareId(p.id).toLowerCase() === id.toLowerCase());
+    if (blocked) throw new Error(`${blocked.name} is excluded from Notion writes`);
+  };
+  if (operation === "createPage") {
+    if (!databaseId) throw new Error("Configure a Notion database in Settings");
+    const id = workflowPageId(databaseId);
+    assertWritable(id);
+    return notionUrl(await createPage(token, id, params.title, params.markdown));
+  }
+  const id = workflowPageId(params.page);
+  if (operation === "readPage") {
+    const blocks = await nestedBlocks(token, id);
+    return blocksAsMarkdown(blocks.map(({ block }) => block)).trimEnd();
+  }
+  if (operation !== "append") throw new Error(`Unknown Notion operation: ${operation}`);
+  assertWritable(id);
+  await insertMarkdown(token, id, params.markdown);
+  return notionUrl(id);
+}
 
 export const markExecuted = internalMutation({
   args: { suggestionId: v.id("suggestions") },

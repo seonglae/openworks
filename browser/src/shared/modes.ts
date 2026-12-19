@@ -10,6 +10,7 @@ import {
   Newspaper,
   Quote,
   ScrollText,
+  Workflow,
 } from "lucide-react";
 import type { Mode } from "./types";
 
@@ -27,6 +28,7 @@ export const MODES: { key: Mode; label: string; icon: typeof Newspaper; placehol
   { key: "diet", label: "Diet", icon: Apple, placeholder: "" },
   { key: "vocab", label: "Vocab", icon: Languages, placeholder: "" },
   { key: "insights", label: "Insights", icon: Quote, placeholder: "" },
+  { key: "workflows", label: "Workflows", icon: Workflow, placeholder: "" },
   { key: "usage", label: "Usage", icon: Activity, placeholder: "" },
 ];
 

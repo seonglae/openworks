@@ -6,6 +6,7 @@ import {
   mutation,
   query,
   type ActionCtx,
+  type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -59,6 +60,17 @@ const notionRow = (ctx: Pick<QueryCtx, "db">) =>
 export const notionSecret = internalQuery({
   args: {},
   handler: async (ctx): Promise<string | null> => (await notionRow(ctx))?.secret?.accessToken ?? null,
+});
+
+// Workflow I/O requires a current connection even on installations with an
+// environment token. Removing a connector must disable previously saved nodes.
+export const notionConfig = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const row = await notionRow(ctx);
+    if (row?.status !== "connected") throw new Error("Notion is not connected");
+    return row.config ?? {};
+  },
 });
 
 export async function notionToken(ctx: ActionCtx): Promise<string> {
@@ -207,6 +219,7 @@ export const setNotionConfig = mutation({
   args: {
     rootPageId: v.optional(v.string()),
     databaseId: v.optional(v.string()),
+    excludePages: v.optional(v.array(v.object({ id: v.string(), name: v.string() }))),
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
@@ -257,10 +270,41 @@ export const addObsidian = mutation({
   },
 });
 
+export async function workflowVault(ctx: MutationCtx, connectorId?: string) {
+  const id = connectorId && ctx.db.normalizeId("connectors", connectorId);
+  const vault = id ? await ctx.db.get(id) : null;
+  if (vault?.type !== "obsidian" || vault.status !== "connected") return;
+  if (vault.config?.vaultDevices) return vault;
+  // Older checks kept the machine and resolved folder only on the setup request.
+  // Recover that evidence once, without assuming every worker can see the path.
+  const checks = ctx.db
+    .query("setupRequests")
+    .withIndex("by_kind_status", (q) => q.eq("kind", "verify_obsidian").eq("status", "done"))
+    .order("desc");
+  for await (const check of checks) {
+    if (!check.params || !check.result) continue;
+    let params, result;
+    try {
+      params = JSON.parse(check.params);
+      result = JSON.parse(check.result);
+    } catch {
+      continue;
+    }
+    if (params?.connectorId !== vault._id || params.vaultPath !== vault.config?.vaultPath) continue;
+    if (!check.claimedBy || !result?.isVault || typeof result.path !== "string") break;
+    const config = { ...vault.config, vaultDevices: [{ machineId: check.claimedBy, path: result.path }] };
+    await ctx.db.patch(vault._id, { config });
+    return { ...vault, config };
+  }
+  return vault;
+}
+
 export const remove = mutation({
   args: { id: v.id("connectors"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if ((await ctx.db.get(args.id))?.type === "obsidian")
+      await ctx.scheduler.runAfter(0, internal.workflows.vaultDisconnected, { connectorId: args.id });
     await ctx.db.delete(args.id);
   },
 });

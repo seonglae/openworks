@@ -3,6 +3,7 @@ import { paginationOptsValidator } from "convex/server";
 import { mutation, query, internalQuery } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
+import { fanOutJobSummarized } from "./agentTriggers";
 import { truncateSafe } from "@openworks/core";
 import { JOB_STATUSES, JOB_TYPES, isTerminalJobStatus } from "@openworks/domain";
 import { literals } from "./validators";
@@ -42,6 +43,7 @@ export const create = mutation({
     content: v.optional(v.string()),
     title: v.optional(v.string()),
     type: v.optional(JOB_TYPE),
+    status: v.optional(JOB_STATUS),
     emailId: v.optional(v.string()),
     imageId: v.optional(v.id("_storage")),
     imageIds: v.optional(v.array(v.id("_storage"))),
@@ -60,7 +62,7 @@ export const create = mutation({
     // Keep imageId = first attachment for the single-image worker path / old UI.
     const imageIds = args.imageIds && args.imageIds.length > 0 ? args.imageIds : undefined;
     const firstImage = args.imageId ?? imageIds?.[0];
-    return await ctx.db.insert("jobs", {
+    const jobId = await ctx.db.insert("jobs", {
       url: args.url,
       ...(args.content ? { content: args.content } : {}),
       ...(args.title ? { title: args.title } : {}),
@@ -68,10 +70,13 @@ export const create = mutation({
       ...(imageIds ? { imageIds } : {}),
       type: args.type ?? "newsletter",
       archived: false,
-      status: "pending",
+      status: args.status ?? "pending",
       emailId: args.emailId,
       createdAt: args.createdAt ?? Date.now(),
     });
+    if (args.status)
+      await fanOutJobSummarized(ctx, { _id: jobId, type: args.type, title: args.title, url: args.url }, args.status);
+    return jobId;
   },
 });
 
@@ -243,6 +248,7 @@ export const updateStatus = mutation({
       ...(clearError ? { error: undefined } : {}),
       ...(stampCompleted ? { summarizingCompletedAt: Date.now() } : {}),
     });
+    await fanOutJobSummarized(ctx, job, args.status);
   },
 });
 

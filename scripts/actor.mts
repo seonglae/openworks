@@ -17,7 +17,9 @@
 //                                  forget.
 
 import { spawn, type ChildProcess } from "child_process";
-import { resolve } from "path";
+import { delimiter, resolve } from "path";
+import { accessSync, constants, statSync } from "node:fs";
+import { DEFAULT_PROVIDER_ORDER, type ProviderName } from "@openworks/domain";
 
 // Absolute path to the Openworks research-mcp server. Exposed INLINE to every
 // spawned agent (chat replies + triggered agent runs included) so they can call
@@ -35,7 +37,7 @@ const codexOpenworksMcpArgs = [
   `mcp_servers.openworks.args=["${OPENWORKS_MCP_PATH}"]`,
 ];
 
-export type ProviderName = "antigravity" | "codex" | "claude";
+export type { ProviderName };
 // "job"  = newsletter / paper / article — claude gets full flags incl. JSON output + MCP
 // "chat" = follow-up chat reply       — claude gets flags + JSON + inline Openworks MCP
 // "agent"= triggered subscription run — claude is invoked as `-p PROMPT` (inline)
@@ -62,8 +64,17 @@ export type AttemptEvent =
 export type RunActorOpts = SpawnOpts & {
   order: ProviderName[];
   timeoutMs?: number;
+  stillWanted?: () => Promise<boolean>;
+  signal?: AbortSignal;
   onAttempt?: (e: AttemptEvent) => void;
 };
+
+export class ActorStopped extends Error {
+  constructor() {
+    super("work removed or no longer owned by this process");
+    this.name = "ActorStopped";
+  }
+}
 
 // Per-task-type fallback chains. codex-first across the board after the Google
 // CLI's summaries were observed to be sloppy (mixing papers, weak prose). codex
@@ -79,7 +90,7 @@ export const ORDERS: Record<string, ProviderName[]> = {
   chat: ["codex", "antigravity", "claude"],
   agentRun: ["codex", "antigravity", "claude"],
   "pr-fix": ["codex", "claude", "antigravity"],
-  default: ["codex", "antigravity", "claude"],
+  default: [...DEFAULT_PROVIDER_ORDER],
 };
 
 export function orderFor(taskType?: string): ProviderName[] {
@@ -170,6 +181,36 @@ export function providerInvocation(provider: ProviderName, opts: Omit<SpawnOpts,
   return { cmd, args, useStdin };
 }
 
+// Advertise CLI availability without starting an agent. Only publish a
+// short category for an outage, never the command's diagnostic text.
+const outages = new Map<ProviderName, { until: number; reason: string }>();
+
+export function recordProviderFailure(name: ProviderName, diagnostic: string) {
+  const auth =
+    /not (?:logged|signed) in|please run \/login|authentication (?:failed|required)|invalid api key|oauth session expired/i;
+  const quota =
+    /rate.?limit|usage limit|hit your \w+ limit|quota.?exceeded|too many requests|RESOURCE_EXHAUSTED|429\b/i;
+  const reason = auth.test(diagnostic) ? "Sign-in required" : quota.test(diagnostic) ? "Rate limited" : undefined;
+  if (reason) outages.set(name, { reason, until: Date.now() + 15 * 60_000 });
+}
+
+export function providerStatus(name: ProviderName) {
+  const outage = outages.get(name);
+  if (outage && outage.until > Date.now()) return { name, ready: false, ...outage };
+  const { cmd } = providerInvocation(name, { prompt: "" });
+  const installed = (process.env.PATH ?? "").split(delimiter).some((dir) => {
+    if (!dir) return false;
+    try {
+      const path = resolve(dir, cmd);
+      accessSync(path, constants.X_OK);
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  });
+  return installed ? { name, ready: true } : { name, ready: false, reason: "CLI unavailable" };
+}
+
 // Spawn one provider. Returns the child process directly so the caller can
 // attach handlers, track it, and SIGTERM/SIGKILL on demand.
 export function spawnProvider(provider: ProviderName, opts: SpawnOpts): ChildProcess {
@@ -177,67 +218,106 @@ export function spawnProvider(provider: ProviderName, opts: SpawnOpts): ChildPro
   const { cmd, args, useStdin } = providerInvocation(provider, opts);
   const child = spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env });
   if (useStdin) {
-    child.stdin!.write(prompt);
-    child.stdin!.end();
+    child.stdin!.on("error", () => {}).end(prompt);
   } else {
     child.stdin!.end();
   }
   return child;
 }
 
-// High-level: run sequential fallback chain. Resolves on the first non-zero-
-// exit success. Rejects when every provider in the chain has failed.
-//
-// args:
-//   order       — providers to try, in priority order
-//   prompt      — instructions for every attempt
-//   cwd         — working directory
-//   env         — environment
-//   mode        — passed to spawnProvider
-//   skipMcp     — passed to spawnProvider
-//   mcpConfig   — passed to spawnProvider
-//   timeoutMs   — per-attempt timeout (default 30 min)
-//   onAttempt   — optional callback ({ event, provider, ...}) for logging
+// A workflow has no deadline. The owner check stops an obsolete attempt
+// without sending its prompt to another provider.
 export async function runActor(opts: RunActorOpts): Promise<ActorResult> {
-  const { order, timeoutMs = 30 * 60_000, onAttempt, ...spawn } = opts;
+  const { order, onAttempt, ...attempt } = opts;
+  if (!attempt.stillWanted) attempt.timeoutMs ??= 30 * 60_000;
   let lastErr: Error | undefined;
   for (const provider of order) {
+    if (attempt.signal?.aborted || (attempt.stillWanted && !(await attempt.stillWanted().catch(() => true))))
+      throw new ActorStopped();
     onAttempt?.({ event: "attempt", provider });
     try {
-      const result = await runOne(provider, { ...spawn, timeoutMs });
+      const result = await runOne(provider, attempt);
       onAttempt?.({ event: "success", provider, code: result.code });
       return { provider, ...result };
     } catch (e) {
+      if (e instanceof ActorStopped) throw e;
       lastErr = e instanceof Error ? e : new Error(String(e));
       onAttempt?.({ event: "fail", provider, error: lastErr.message });
     }
   }
-  throw lastErr ?? new Error("all providers failed");
+  throw lastErr ?? new Error("No available provider for this step");
 }
 
-function runOne(provider: ProviderName, opts: SpawnOpts & { timeoutMs: number }): Promise<RunResult> {
+function runOne(
+  provider: ProviderName,
+  opts: SpawnOpts & Pick<RunActorOpts, "timeoutMs" | "stillWanted" | "signal">,
+): Promise<RunResult> {
   return new Promise<RunResult>((resolve, reject) => {
-    const child = spawnProvider(provider, opts);
+    const { timeoutMs, stillWanted, signal, ...spawn } = opts;
+    if (signal?.aborted) return reject(new ActorStopped());
+    const child = spawnProvider(provider, spawn);
     let stdout = "";
     let stderr = "";
-    let killed = false;
-    const t = setTimeout(() => {
-      killed = true;
+    let settled = false;
+    let exited = false;
+    let stopped: Error | undefined;
+    let checking = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let statusCheck: ReturnType<typeof setInterval> | undefined;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearChecks = () => {
+      clearTimeout(timeout);
+      clearInterval(statusCheck);
+      signal?.removeEventListener("abort", abort);
+    };
+    const stop = (error: Error) => {
+      if (settled || exited || stopped) return;
+      stopped = error;
+      clearChecks();
+      killTimer = setTimeout(() => {
+        if (!exited) child.kill("SIGKILL");
+      }, 5000);
       child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), 5000);
-      reject(new Error(`${provider}: timeout after ${opts.timeoutMs}ms`));
-    }, opts.timeoutMs);
-    child.stdout!.on("data", (d: Buffer) => (stdout += d.toString()));
-    child.stderr!.on("data", (d: Buffer) => (stderr += d.toString()));
+    };
+    const abort = () => stop(new ActorStopped());
+    signal?.addEventListener("abort", abort, { once: true });
+    child.stdout!.setEncoding("utf8").on("data", (s) => (stdout += s));
+    child.stderr!.setEncoding("utf8").on("data", (s) => (stderr += s));
+    child.on("exit", () => {
+      exited = true;
+      clearChecks();
+      clearTimeout(killTimer);
+    });
     child.on("error", (e) => {
-      clearTimeout(t);
-      reject(e);
+      if (settled) return;
+      settled = true;
+      clearChecks();
+      reject(stopped ?? e);
     });
     child.on("close", (code) => {
-      clearTimeout(t);
-      if (killed) return;
-      if (code === 0) resolve({ stdout, stderr, code });
-      else reject(new Error(`${provider}: exit ${code}\n${stderr.slice(0, 500)}`));
+      exited = true;
+      clearChecks();
+      clearTimeout(killTimer);
+      if (settled) return;
+      settled = true;
+      if (stopped) return reject(stopped);
+      if (code === 0) return resolve({ stdout, stderr, code });
+      recordProviderFailure(provider, stderr);
+      reject(new Error(`${provider}: exit ${code}\n${stderr.slice(0, 500)}`));
     });
+    if (timeoutMs !== undefined)
+      timeout = setTimeout(() => stop(new Error(`${provider}: timeout after ${timeoutMs}ms`)), timeoutMs);
+    if (stillWanted)
+      statusCheck = setInterval(async () => {
+        if (checking || settled || exited) return;
+        checking = true;
+        try {
+          if ((await stillWanted()) === false) stop(new ActorStopped());
+        } catch {
+          // A failed read says nothing about ownership; keep the run alive.
+        } finally {
+          checking = false;
+        }
+      }, 15_000);
   });
 }

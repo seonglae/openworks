@@ -5,6 +5,7 @@ const VOCABULARIES = [
   "ENTITY_TYPES",
   "AUTHOR_TYPES",
   "AGENT_EVENT_TYPES",
+  "AGENT_RUN_STATUSES",
   "SUBSCRIPTION_SCOPES",
   "EXPERIMENT_STATUSES",
   "RESEARCH_KINDS",
@@ -40,7 +41,9 @@ describe("vocabularies", () => {
       "entity.updated",
       "state.transitioned",
       "comment.posted",
+      "job.summarized",
     ]);
+    expect(domain.AGENT_RUN_STATUSES).toEqual(["pending", "running", "workflow", "done", "error"]);
     expect(domain.JOB_TYPES).toEqual(["newsletter", "paper", "article", "pr-fix"]);
     expect(domain.PAPER_SOURCES).toEqual(["arxiv", "openreview", "manual", "bibtex"]);
   });

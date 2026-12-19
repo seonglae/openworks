@@ -21,6 +21,7 @@ import {
   Apple,
   Languages,
   Quote,
+  Workflow,
   Info,
   Settings as SettingsIcon,
   Check,
@@ -50,7 +51,8 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
-type TabKey = "newsletter" | "paper" | "article" | "pr" | "research" | "plan" | "diet" | "vocab" | "insights";
+type TabKey =
+  "newsletter" | "paper" | "article" | "pr" | "research" | "plan" | "diet" | "vocab" | "insights" | "workflows";
 
 type TabMeta = {
   key: TabKey;
@@ -137,6 +139,16 @@ const TAB_META: Record<TabKey, TabMeta> = {
       },
     ],
   },
+  workflows: {
+    key: "workflows",
+    label: "Workflows",
+    icon: Workflow,
+    blurb: "Connect agents, rooms and data sources. Run a workflow manually or when an event fires.",
+    requirements: [
+      { label: "Worker", detail: "Agent steps need an installed provider. Rooms also need AgentRoom." },
+      { label: "Agent worker", detail: "Dispatches subscriptions to their attached workflows." },
+    ],
+  },
   insights: {
     key: "insights",
     label: "Insights",
@@ -153,7 +165,18 @@ const TAB_META: Record<TabKey, TabMeta> = {
   },
 };
 
-const ALL_KEYS: TabKey[] = ["newsletter", "paper", "article", "pr", "research", "plan", "diet", "vocab", "insights"];
+const ALL_KEYS: TabKey[] = [
+  "newsletter",
+  "paper",
+  "article",
+  "pr",
+  "research",
+  "plan",
+  "diet",
+  "vocab",
+  "insights",
+  "workflows",
+];
 
 type TabStatus =
   | { kind: "ready"; label?: string }

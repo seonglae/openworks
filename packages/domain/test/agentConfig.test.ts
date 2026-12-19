@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AgentConfigError,
+  agentWorkflow,
   MAX_AGENT_CONFIG_BYTES,
   MAX_AGENT_CONFIG_NODES,
   normalizeAgentConfig,
@@ -8,6 +9,15 @@ import {
 } from "../src/agentConfig.ts";
 
 describe("queued agent configuration", () => {
+  it("accepts a workflow slug alongside the existing bounded configuration", () => {
+    const config = normalizeAgentConfig(JSON.stringify({ workflow: "review", instructions: "Check sources" }));
+    expect(agentWorkflow(config)).toBe("review");
+    expect(agentWorkflow("broken")).toBeUndefined();
+    for (const workflow of ["", "  ", false, 42, null, {}]) {
+      expect(() => normalizeAgentConfig(JSON.stringify({ workflow }))).toThrow(AgentConfigError);
+    }
+  });
+
   it.each([undefined, "", " \n\t"])("uses defaults for absent or blank optional config", (value) => {
     expect(normalizeAgentConfig(value)).toBeUndefined();
   });

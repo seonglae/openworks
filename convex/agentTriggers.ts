@@ -1,17 +1,47 @@
-import { readStoredAgentConfig, type AgentEventType, type EntityType } from "@openworks/domain";
+import {
+  readStoredAgentConfig,
+  type AgentEventType,
+  type EntityType,
+  type JobType,
+  type JobStatus,
+} from "@openworks/domain";
 import type { MutationCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { headFor, pinEventSnapshot, pinSource, type ContentIdentity } from "./contentStore";
 export type FanOutOpts = {
-  eventType: AgentEventType;
-  entityType: EntityType;
   entityKey: string;
   entityVenueSlug?: string;
-  researchSlug?: string;
   sourceRevisionIds?: Id<"contentRevisions">[];
   eventSnapshot?: Record<string, unknown>;
   runId?: Id<"agentRuns">;
-};
+} & (
+  | { eventType: Exclude<AgentEventType, "job.summarized">; entityType: EntityType; researchSlug?: string }
+  | { eventType: "job.summarized"; entityType: JobType; researchSlug?: never; title: string; url: string }
+);
+
+const SUMMARIZED = new Set<JobStatus>(["suggested", "executing", "done"]);
+
+type JobTrigger = Pick<Doc<"jobs">, "_id" | "type" | "title" | "url" | "summarizedEventAt"> & { status?: JobStatus };
+
+export async function fanOutJobSummarized(ctx: MutationCtx, before: JobTrigger, status: JobStatus) {
+  // A retry can take a job all the way back to pending. Keep the marker even
+  // when there were no subscribers at the time of the original summary.
+  if (
+    !SUMMARIZED.has(status) ||
+    before.summarizedEventAt !== undefined ||
+    (before.status && SUMMARIZED.has(before.status))
+  )
+    return;
+  await ctx.db.patch(before._id, { summarizedEventAt: Date.now() });
+  await fanOut(ctx, {
+    eventType: "job.summarized",
+    entityType: before.type ?? "newsletter",
+    entityKey: before._id,
+    title: before.title ?? "",
+    url: before.url,
+  });
+}
+
 async function currentContent(ctx: MutationCtx, opts: FanOutOpts) {
   const r = opts.researchSlug!;
   const k = opts.entityKey;
@@ -112,6 +142,8 @@ export async function fanOut(ctx: MutationCtx, opts: FanOutOpts): Promise<number
       triggerType: opts.eventType,
       triggerEntityType: opts.entityType,
       triggerEntityKey: opts.entityKey,
+      triggerPayload:
+        opts.eventType === "job.summarized" ? { type: opts.entityType, title: opts.title, url: opts.url } : undefined,
       triggerEntityVenueSlug: opts.entityVenueSlug,
       researchSlug: opts.researchSlug,
       configSnapshot: config.configSnapshot,

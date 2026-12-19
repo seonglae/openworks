@@ -11,6 +11,7 @@ export const MODE_KEYS = [
   "diet",
   "vocab",
   "insights",
+  "workflows",
   "usage",
   "authors",
 ] as const;

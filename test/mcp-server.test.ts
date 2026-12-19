@@ -107,6 +107,16 @@ describe("the research MCP server", () => {
     expect(names).toContain("list_projects");
     expect(names).toContain("advance");
     expect(names).toContain("post_comment");
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "list_workflows",
+        "get_workflow",
+        "save_workflow",
+        "run_workflow",
+        "get_workflow_run",
+        "cancel_workflow_run",
+      ]),
+    );
     expect(names).toContain("save_report");
     expect(names).toContain("list_reports");
   }, 30_000);

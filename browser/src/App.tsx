@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { useQuery, useMutation, usePaginatedQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id, Doc } from "../../convex/_generated/dataModel";
@@ -38,6 +38,9 @@ import { CaptureSheet, type CaptureSeed } from "./shared/shell/CaptureSheet";
 import { CAPTURE_KINDS, captureKindFor } from "./shared/shell/capture";
 import { CommandPalette } from "./shared/shell/CommandPalette";
 import { SignedIn, SignedOut, SignInButton, UserButton } from "@clerk/clerk-react";
+const WorkflowsView = lazy(async () => ({
+  default: (await import("./views/WorkflowsView")).WorkflowsView,
+}));
 const AUTH_ENABLED = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY);
 import {
   FileText,
@@ -844,6 +847,10 @@ export default function App() {
             <VocabView focusId={focusExpr} />
           ) : mode === "insights" ? (
             <InsightsView />
+          ) : mode === "workflows" ? (
+            <Suspense fallback={<div className="panel text-ink-3">Loading…</div>}>
+              <WorkflowsView lang={uiLang} />
+            </Suspense>
           ) : mode === "usage" ? (
             <UsageView />
           ) : mode === "authors" ? (

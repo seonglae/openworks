@@ -8,12 +8,21 @@
 import { execSync, execFile, execFileSync } from "child_process";
 import { readFileSync, statSync, writeFileSync, mkdirSync } from "fs";
 import { join, resolve } from "path";
-import { ORDERS, orderFor, nextProvider as actorNextProvider, runActor, spawnProvider } from "./actor.mts";
+import {
+  ORDERS,
+  orderFor,
+  recordProviderFailure,
+  nextProvider as actorNextProvider,
+  runActor,
+  spawnProvider,
+} from "./actor.mts";
 import { embed, EMBED_MODEL } from "./embed.mts";
 import { buildMime, digestsDue, gwsSendArgs, renderDigest, type DigestPR } from "./digest.mts";
 import { connectConvexWatcher, createConvexClient, loadEnvLocal, resolveConvexUrl } from "@openworks/node";
 import { isTerminalJobStatus } from "@openworks/domain";
 import { captureJobContent } from "./content-input.mts";
+import { createWorkflowWorker } from "./workflow-worker.mts";
+import { randomUUID } from "node:crypto";
 
 // Load .env.local. A value already in the real environment wins.
 for (const [key, val] of Object.entries(loadEnvLocal(process.cwd()))) {
@@ -701,20 +710,6 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
   return parts.join("\n");
 }
 
-const RATE_LIMIT_PATTERNS = [
-  /rate.?limit/i,
-  /out.?of.?limit/i,
-  /quota.?exceeded/i,
-  /too.?many.?requests/i,
-  /429/i,
-  /capacity/i,
-  /overloaded/i,
-];
-
-function isRateLimitError(stderr) {
-  return RATE_LIMIT_PATTERNS.some((p) => p.test(stderr));
-}
-
 // Extract the arxiv id from an arxiv.org / alphaxiv.org link in any of
 // abs/, pdf/, or html/ form (with or without version suffix). Returns the
 // bare id (e.g. "2405.07987" or "2405.07987v2") or null when the URL
@@ -1067,6 +1062,7 @@ function processJob(job: any, providerName?: import("./actor.mts").ProviderName)
     // is the DB status. Skip when we killed the child ourselves (143/null).
     if (code === 143 || code === null) return;
     const next = actorNextProvider(name, order);
+    recordProviderFailure(name, stderr);
     if (next && live && (live.status === "pending" || live.status === "summarizing" || live.status === "suggesting")) {
       console.log(`[worker] fallback ${name} → ${next} for ${jobId} (exit ${code})`);
       processJob(job, next);
@@ -1960,6 +1956,7 @@ async function runOauthGh(
     "setup:setProgress",
     JSON.stringify({
       id: reqId,
+      ...workerOwner,
       result: JSON.stringify({
         stage: "device_code",
         userCode: device.user_code,
@@ -2039,15 +2036,10 @@ async function handleSetup(pendingKnown = false) {
   // This is advisory only: `claim` is still the atomic step, so two machines
   // seeing the same row here still ends with exactly one of them running it.
   if (!pendingKnown) {
-    const pendingRaw = convexRun("setup:listByStatus", JSON.stringify({ status: "pending" }));
-    if (!pendingRaw) return;
-    try {
-      if ((JSON.parse(pendingRaw) as unknown[]).length === 0) return;
-    } catch {
-      return;
-    }
+    const ready = convexRun("setup:ready", JSON.stringify(workerOwner));
+    if (!ready || ready === "null") return;
   }
-  const raw = convexRun("setup:claim");
+  const raw = convexRun("setup:claim", JSON.stringify(workerOwner));
   if (!raw || raw === "null") return;
   let req: { _id: string; kind: SetupKind; params?: string } | null = null;
   try {
@@ -2064,6 +2056,7 @@ async function handleSetup(pendingKnown = false) {
       "setup:complete",
       JSON.stringify({
         id: req._id,
+        ...workerOwner,
         status: r.ok ? "done" : "error",
         result: JSON.stringify(r.result),
         stdout: tailLog(r.stdout),
@@ -2076,6 +2069,7 @@ async function handleSetup(pendingKnown = false) {
       "setup:complete",
       JSON.stringify({
         id: req._id,
+        ...workerOwner,
         status: "error",
         error: String(e?.message ?? e),
       }),
@@ -2376,6 +2370,9 @@ import { existsSync, readdirSync } from "fs";
 import { resolve as resolvePath } from "path";
 
 const MACHINE_ID = process.env.OPENWORKS_MACHINE_ID || os.hostname();
+const workerOwner = { machineId: MACHINE_ID, bootId: randomUUID() };
+const workflowWorker = createWorkflowWorker({ owner: workerOwner, cwd: process.cwd(), convex: convexFetch });
+const { pollWorkflowSteps } = workflowWorker;
 
 type BibEntry = { type: string; key: string; fields: Record<string, string> };
 
@@ -2643,6 +2640,13 @@ async function pollEmbeddings() {
 // it would otherwise repeat.
 const WATCHES: { query: string; args?: Record<string, unknown>; run: (pushed?: unknown) => void }[] = [
   { query: "jobs:getAllPending", run: pollJobs },
+  {
+    query: "workflows:readyStep",
+    args: workerOwner,
+    run: (pushed) => {
+      if (pushed !== null) void pollWorkflowSteps();
+    },
+  },
   { query: "chats:getPending", run: pollChats },
   { query: "diet:getPending", run: pollDiet },
   { query: "expressions:getPendingEnrich", run: pollVocab },
@@ -2653,11 +2657,11 @@ const WATCHES: { query: string; args?: Record<string, unknown>; run: (pushed?: u
   { query: "calendar:getPendingRequest", run: () => void handleCalendar() },
   { query: "researchCitations:getPendingRequest", run: () => void handleCitations() },
   {
-    query: "setup:listByStatus",
-    args: { status: "pending" },
+    query: "setup:ready",
+    args: workerOwner,
     run: (pushed) => {
       if (pushed === undefined) return void handleSetup();
-      if (Array.isArray(pushed) && pushed.length > 0) return void handleSetup(true);
+      if (pushed) return void handleSetup(true);
     },
   },
   ...EMBED_TARGETS.map((t) => ({ query: t.list, run: pollEmbeddings })),
@@ -2802,6 +2806,15 @@ function sweep() {
 }
 
 console.log(`[worker] provider=${PROVIDER}, max ${MAX_WORKERS}, machine=${MACHINE_ID}`);
+async function heartbeat() {
+  try {
+    await workflowWorker.heartbeat();
+  } catch (error) {
+    console.warn("[worker] Heartbeat failed", (error as Error).message);
+  }
+}
+await heartbeat();
+setInterval(() => void heartbeat(), SWEEP_INTERVAL);
 const watcher = await connectConvexWatcher({
   url: CONVEX_HTTP_URL,
   serviceKey: OPENWORKS_SERVICE_KEY,
@@ -2854,14 +2867,20 @@ if (watcher.live) {
 // simply stopped mid-sentence and the only way to date the death was the log
 // file's mtime. Naming the signal is what makes the next one diagnosable.
 function shutdown(signal: NodeJS.Signals) {
+  workflowWorker.stop();
   console.log(`[worker] ${new Date().toISOString()} ${signal} received, shutting down...`);
-  if (active.size === 0) process.exit(0);
+  if (active.size === 0 && !workflowWorker.running) process.exit(0);
   let remaining = active.size;
+  if (workflowWorker.running) {
+    setInterval(() => {
+      if (!workflowWorker.running && remaining === 0) process.exit(0);
+    }, 250);
+  }
   for (const child of active.values()) {
     child.kill("SIGTERM");
     child.on("close", () => {
       remaining--;
-      if (remaining === 0) process.exit(0);
+      if (remaining === 0 && !workflowWorker.running) process.exit(0);
     });
   }
   // Force exit after 10s if children don't close

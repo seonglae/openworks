@@ -1,3 +1,4 @@
+import { agentWorkflow } from "@openworks/domain";
 import { buildAgentPrompt, type AgentPromptRun } from "./agent-prompt.mts";
 
 export interface AgentCompletion {
@@ -10,12 +11,17 @@ export interface AgentCompletion {
 }
 
 export interface AgentDispatchDependencies {
+  startWorkflow?: (args: {
+    slug: string;
+    attachedTo: { kind: "agentRun"; id: string };
+    inputs: Record<string, string>;
+  }) => Promise<unknown>;
   invoke: (prompt: string) => Promise<{ provider: string; stdout: string }>;
   complete: (args: AgentCompletion) => Promise<unknown>;
 }
 
 export interface AgentDispatchResult {
-  status: "done" | "error";
+  status: "done" | "error" | "workflow";
   recorded: boolean;
   provider?: string;
   error?: string;
@@ -41,6 +47,22 @@ export async function recordRunError(
   }
 }
 
+export async function claimNextAgentRun(
+  convex: (name: string, args: Record<string, unknown>) => Promise<any>,
+  owner: { machineId: string; bootId: string },
+  providerReady: boolean,
+): Promise<AgentPromptRun | null> {
+  // Filter before the limit so a newer single-agent call cannot block a
+  // handover to a workflow while this host has no provider.
+  const runs = await convex("agentSubscriptions:listRuns", {
+    status: "pending",
+    limit: 1,
+    ...(providerReady ? {} : { workflowsOnly: true }),
+  });
+  if (!runs?.length) return null;
+  return convex("agentSubscriptions:claimRun", { id: runs[0]._id, ...owner });
+}
+
 /** Execute one already-claimed run without performing any queue or config reads. */
 export async function dispatchAgentRun(
   run: AgentPromptRun,
@@ -48,6 +70,26 @@ export async function dispatchAgentRun(
 ): Promise<AgentDispatchResult> {
   try {
     const prompt = buildAgentPrompt(run);
+    const slug = agentWorkflow(run.configSnapshot);
+    if (slug) {
+      if (!dependencies.startWorkflow) throw new Error("Workflow dispatch unavailable");
+      await dependencies.startWorkflow({
+        slug,
+        attachedTo: { kind: "agentRun", id: run._id },
+        inputs: {
+          prompt,
+          triggerType: run.triggerType,
+          triggerEntityType: run.triggerEntityType,
+          triggerEntityKey: run.triggerEntityKey,
+          projectSlug: run.researchSlug ?? "",
+          agentId: run.agentId,
+          ...run.triggerPayload,
+        },
+      });
+      // The handover mutation handles missing workflows and lost claims.
+      // A second completion here could race an immediate workflow exit.
+      return { status: "workflow", recorded: true };
+    }
     const { provider, stdout } = await dependencies.invoke(prompt);
     if (typeof stdout !== "string") throw new Error("Agent output must be text");
     // Plain-text claude can open with a diagnostic banner that is not part of the
@@ -59,7 +101,7 @@ export async function dispatchAgentRun(
     await dependencies.complete({
       id: run._id,
       status: "done",
-      outcome: result === "NO_ACTION" ? "no_action" : "commented",
+      outcome: result === "NO_ACTION" ? "no_action" : run.triggerType === "job.summarized" ? undefined : "commented",
       sourceRevisionIds: [...(run.sourceRevisionIds ?? [])],
       // This is a bounded worker transcript excerpt, not a substitute for the
       // actual comment. The backend verifies a persisted, matching run comment.

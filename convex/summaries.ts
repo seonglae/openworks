@@ -7,6 +7,7 @@ export const headOf = <T extends { index: number }>(sums: readonly T[]) => lowes
 import { mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireOwner } from "./auth";
+import { fanOutJobSummarized } from "./agentTriggers";
 import { syncSummaryAggregates } from "./summaryAggregates";
 
 // A paper/article scoring at or above this overall is "recommended" and worth a
@@ -473,6 +474,7 @@ export const restoreArchiveExcept = mutation({
       if (job.type !== "paper") continue;
       if (keep.has(job._id.toString())) continue;
       await ctx.db.patch(job._id, { archived: true, status: "done" });
+      await fanOutJobSummarized(ctx, job, "done");
       rearchived++;
     }
     return { rearchived };
@@ -525,6 +527,7 @@ export const restoreBulk = mutation({
       const patch: { status: "suggested"; title?: string } = { status: "suggested" };
       if (e.title) patch.title = e.title;
       await ctx.db.patch(e.jobId, patch);
+      await fanOutJobSummarized(ctx, { ...job, title: patch.title ?? job.title }, patch.status);
       await syncSummaryAggregates(ctx, e.jobId);
       restored++;
     }

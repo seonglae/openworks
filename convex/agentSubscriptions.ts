@@ -1,12 +1,19 @@
 import { v } from "convex/values";
-import { AGENT_EVENT_TYPES, ENTITY_TYPES, SUBSCRIPTION_SCOPES, normalizeAgentConfig } from "@openworks/domain";
+import {
+  AGENT_EVENT_TYPES,
+  AGENT_RUN_STATUSES,
+  agentTargetTypes,
+  agentWorkflow,
+  SUBSCRIPTION_SCOPES,
+  normalizeAgentConfig,
+} from "@openworks/domain";
 import { mutation, query } from "./_generated/server";
 import { getUserId, requireOwner } from "./auth";
-import { literals } from "./validators";
+import { agentTargetType, literals } from "./validators";
+import { isClaimExpired, isCurrentBoot, readClaimOwners } from "./lib/claimLease";
+export { STALE_RUN_MS } from "./lib/claimLease";
 
 const EVENT = literals(AGENT_EVENT_TYPES);
-
-const ENTITY = literals(ENTITY_TYPES);
 
 const SCOPE = literals(SUBSCRIPTION_SCOPES);
 
@@ -14,7 +21,7 @@ export const subscribe = mutation({
   args: {
     agentId: v.string(),
     eventType: EVENT,
-    targetType: v.optional(ENTITY),
+    targetType: v.optional(agentTargetType),
     scope: SCOPE,
     scopeId: v.optional(v.string()),
     config: v.optional(v.string()),
@@ -23,6 +30,10 @@ export const subscribe = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if (args.eventType === "job.summarized" && args.scope !== "global")
+      throw new Error("job.summarized requires global scope");
+    if (args.targetType && !agentTargetTypes(args.eventType).includes(args.targetType))
+      throw new Error(`Invalid targetType for ${args.eventType}`);
     if (args.scope !== "global" && !args.scopeId?.trim())
       throw new Error("scopeId is required for a scoped subscription");
     if (args.scope === "global" && args.scopeId !== undefined)
@@ -127,7 +138,8 @@ export const listByScope = query({
 
 export const listRuns = query({
   args: {
-    status: v.optional(v.union(v.literal("pending"), v.literal("running"), v.literal("done"), v.literal("error"))),
+    status: v.optional(literals(AGENT_RUN_STATUSES)),
+    workflowsOnly: v.optional(v.boolean()),
     researchSlug: v.optional(v.string()),
     agentId: v.optional(v.string()),
     limit: v.optional(v.number()),
@@ -141,6 +153,7 @@ export const listRuns = query({
         .query("agentRuns")
         .withIndex("by_research", (q) => q.eq("researchSlug", args.researchSlug))
         .collect();
+      if (args.status) runs = runs.filter((run) => run.status === args.status);
     } else if (args.agentId && args.status) {
       runs = await ctx.db
         .query("agentRuns")
@@ -154,53 +167,70 @@ export const listRuns = query({
     } else {
       runs = await ctx.db.query("agentRuns").collect();
     }
+    if (args.workflowsOnly) runs = runs.filter((run) => agentWorkflow(run.configSnapshot));
     runs.sort((a, b) => b.createdAt - a.createdAt);
     return runs.slice(0, args.limit ?? 100);
   },
 });
 
-// Worker calls this to claim a pending run, then updates status when done.
-export const claimRun = mutation({
+export const getRun = query({
   args: { id: v.id("agentRuns"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    return await ctx.db.get(args.id);
+  },
+});
+
+export const claimRun = mutation({
+  args: {
+    id: v.id("agentRuns"),
+    machineId: v.optional(v.string()),
+    bootId: v.optional(v.string()),
+    serviceKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
     const run = await ctx.db.get(args.id);
-    if (!run || run.status !== "pending") return null;
+    if (!run || (run.status !== "pending" && run.status !== "running")) return null;
+    const owners = await readClaimOwners(ctx, "agent-worker");
+    if ((args.machineId !== undefined || args.bootId !== undefined) && !isCurrentBoot(args, owners)) return null;
+    if (run.status === "running" && !isClaimExpired(run, owners)) return null;
     const now = Date.now();
-    await ctx.db.patch(args.id, { status: "running", startedAt: now });
+    await ctx.db.patch(args.id, {
+      status: "running",
+      startedAt: now,
+      claimedAt: now,
+      claimedBy: args.machineId,
+      claimBoot: args.bootId,
+    });
     return run;
   },
 });
 
-// A run is claimed by patching it to "running", so a worker that dies between
-// the claim and completeRun leaves the row claimed forever: no later worker
-// will touch it, because only "pending" rows are listed. Two rows sat like that
-// for three months. The spawn itself is capped at SPAWN_TIMEOUT_MS (5 min), so
-// anything still "running" after half an hour has no process behind it.
-//
-// These are marked "error", not returned to "pending". A trigger describes a
-// moment ("this experiment changed"), and re-running a stale one posts an agent
-// comment about an event nobody remembers. Failing it visibly is the honest
-// outcome; re-triggering is a decision for whoever reads it.
-export const STALE_RUN_MS = 30 * 60_000;
-
+// Triggers describe a moment. Fail abandoned runs visibly so the owner can
+// decide whether that event still warrants a new comment.
 export const reapStaleRuns = mutation({
-  args: { now: v.optional(v.number()), serviceKey: v.optional(v.string()) },
+  args: {
+    now: v.optional(v.number()),
+    machineId: v.optional(v.string()),
+    bootId: v.optional(v.string()),
+    serviceKey: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const now = args.now ?? Date.now();
+    const owners = await readClaimOwners(ctx, "agent-worker", now);
     const running = await ctx.db
       .query("agentRuns")
       .withIndex("by_status_createdAt", (q) => q.eq("status", "running"))
       .collect();
     const reaped: string[] = [];
     for (const run of running) {
-      // Rows claimed before startedAt existed fall back to createdAt.
-      const since = run.startedAt ?? run.createdAt;
-      if (now - since < STALE_RUN_MS) continue;
+      if (!isClaimExpired(run, owners)) continue;
+      const since = run.claimedAt ?? run.startedAt ?? run.createdAt;
       await ctx.db.patch(run._id, {
         status: "error",
-        error: `abandoned: still running ${Math.round((now - since) / 60_000)}min after it was claimed, no worker holds it`,
+        error: `abandoned: owner unavailable, claimed ${Math.round((now - since) / 60_000)}min ago`,
         completedAt: now,
       });
       reaped.push(run._id);
@@ -212,6 +242,8 @@ export const reapStaleRuns = mutation({
 export const completeRun = mutation({
   args: {
     id: v.id("agentRuns"),
+    machineId: v.optional(v.string()),
+    bootId: v.optional(v.string()),
     status: v.union(v.literal("done"), v.literal("error")),
     result: v.optional(v.string()),
     outcome: v.optional(v.union(v.literal("commented"), v.literal("no_action"))),
@@ -223,6 +255,12 @@ export const completeRun = mutation({
     await requireOwner(ctx, args.serviceKey);
     const run = await ctx.db.get(args.id);
     if (!run || run.status !== "running") throw new Error("Run must be running before completion");
+    if (
+      run.claimedBy !== args.machineId ||
+      run.claimBoot !== args.bootId ||
+      (run.claimedBy !== undefined && !isCurrentBoot(args, await readClaimOwners(ctx, "agent-worker")))
+    )
+      throw new Error("Agent run claim changed");
     if (args.status === "done") {
       const sources = args.sourceRevisionIds ?? [];
       if (
@@ -231,18 +269,23 @@ export const completeRun = mutation({
         sources.some((id) => !(run.sourceRevisionIds ?? []).includes(id))
       )
         throw new Error("Source revisions must exactly match the run inputs");
-      const comment = await ctx.db
-        .query("comments")
-        .withIndex("by_run", (q) => q.eq("runId", args.id))
-        .first();
-      if (args.outcome === "commented") {
-        if (run.sourceRevisionIds === undefined || !run.triggerSnapshot)
-          throw new Error("Legacy run lacks pinned inputs; request a new run or report no action");
-        if (!comment || comment.deleted || !comment.body.trim())
-          throw new Error("Run has no attributed output comment");
-      } else if (args.outcome === "no_action") {
-        if (args.result?.trim() !== "NO_ACTION" || comment) throw new Error("Invalid no-action result");
-      } else throw new Error("A completed run must declare an output outcome");
+      if (run.triggerType === "job.summarized") {
+        if (args.outcome === "commented" || (args.outcome === "no_action" && args.result?.trim() !== "NO_ACTION"))
+          throw new Error("Invalid job result");
+      } else {
+        const comment = await ctx.db
+          .query("comments")
+          .withIndex("by_run", (q) => q.eq("runId", args.id))
+          .first();
+        if (args.outcome === "commented") {
+          if (run.sourceRevisionIds === undefined || !run.triggerSnapshot)
+            throw new Error("Legacy run lacks pinned inputs; request a new run or report no action");
+          if (!comment || comment.deleted || !comment.body.trim())
+            throw new Error("Run has no attributed output comment");
+        } else if (args.outcome === "no_action") {
+          if (args.result?.trim() !== "NO_ACTION" || comment) throw new Error("Invalid no-action result");
+        } else throw new Error("A completed run must declare an output outcome");
+      }
     }
     const now = Date.now();
     await ctx.db.patch(args.id, {

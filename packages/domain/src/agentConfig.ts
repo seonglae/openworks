@@ -84,6 +84,8 @@ export function normalizeAgentConfig(config?: string): string | undefined {
     throw new AgentConfigError("unsupported_version");
   }
   if (
+    (Object.prototype.hasOwnProperty.call(fields, "workflow") &&
+      (typeof fields.workflow !== "string" || !fields.workflow.trim())) ||
     (Object.prototype.hasOwnProperty.call(fields, "instructions") && typeof fields.instructions !== "string") ||
     (Object.prototype.hasOwnProperty.call(fields, "language") &&
       (typeof fields.language !== "string" || fields.language.trim() === "" || fields.language.length > 80)) ||
@@ -134,4 +136,10 @@ export function readStoredAgentConfig(config?: string): Readonly<{
     if (!(error instanceof AgentConfigError)) throw error;
     return Object.freeze({ configSnapshot: undefined, issue: error.code });
   }
+}
+
+/** Read the workflow from the immutable configuration queued with a run. */
+export function agentWorkflow(config?: string): string | undefined {
+  const { configSnapshot } = readStoredAgentConfig(config);
+  return configSnapshot === undefined ? undefined : JSON.parse(configSnapshot).workflow;
 }

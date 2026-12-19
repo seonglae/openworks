@@ -14,6 +14,7 @@ import { execFile } from "child_process";
 import { promisify } from "util";
 import { resolve } from "path";
 import { z } from "zod";
+import { AGENT_EVENT_TYPES, AGENT_RUN_STATUSES, JOB_TYPES } from "@openworks/domain";
 
 const execFileP = promisify(execFile);
 
@@ -1213,13 +1214,14 @@ server.registerTool(
   {
     title: "Subscribe agent to events",
     description:
-      "Register an agent to react automatically when a matching entity event happens. " +
-      "scope='global' subscribes everywhere; scope='project' requires scopeId=researchSlug. " +
-      "targetType limits which entity type triggers (omit for any). config is a bounded JSON object string the worker can read for prompt templates etc.",
+      "Subscribe to matching events. Project and workspace scopes require scopeId. " +
+      "Omit targetType to match all targets. job.summarized requires global scope and a job type if filtered. " +
+      "Set workflow in the JSON config to a workflow slug to pass prompt, triggerType, triggerEntityType, " +
+      "triggerEntityKey, projectSlug and agentId to that workflow. Jobs also provide title, url and type.",
     inputSchema: {
-      agentId: z.string().describe("e.g. 'gemini-method-checker', 'codex-baseline-auditor'"),
-      eventType: z.enum(["entity.created", "entity.updated", "state.transitioned", "comment.posted"]),
-      targetType: ENTITY_TYPES.optional(),
+      agentId: z.string(),
+      eventType: z.enum(AGENT_EVENT_TYPES),
+      targetType: z.union([ENTITY_TYPES, z.enum(JOB_TYPES)]).optional(),
       scope: z.enum(["global", "project", "workspace"]),
       scopeId: z.string().optional(),
       config: z.string().optional(),
@@ -1298,7 +1300,7 @@ server.registerTool(
     description:
       "List the queue of triggered agent runs, optionally filtered by status / researchSlug / agentId. Use to see what fired and what is pending.",
     inputSchema: {
-      status: z.enum(["pending", "running", "done", "error"]).optional(),
+      status: z.enum(AGENT_RUN_STATUSES).optional(),
       researchSlug: z.string().optional(),
       agentId: z.string().optional(),
       limit: z.number().int().positive().optional(),
@@ -1307,6 +1309,111 @@ server.registerTool(
   async (args) => {
     try {
       return asContent(await convex("agentSubscriptions:listRuns", args));
+    } catch (e) {
+      return asError(e);
+    }
+  },
+);
+
+// ── Workflows ────────────────────────────────────────────────────────────
+
+server.registerTool(
+  "list_workflows",
+  {
+    title: "List workflows",
+    description: "List active workflows with their slugs, names and current versions.",
+    inputSchema: {},
+  },
+  async (args) => {
+    try {
+      return asContent(await convex("workflows:list", args));
+    } catch (e) {
+      return asError(e);
+    }
+  },
+);
+
+server.registerTool(
+  "get_workflow",
+  {
+    title: "Get workflow",
+    description: "Read the current workflow document and its previous versions.",
+    inputSchema: { slug: z.string() },
+  },
+  async (args) => {
+    try {
+      const workflow = await convex("workflows:get", args);
+      return workflow ? asContent(workflow) : asError(`Unknown workflow: ${args.slug}`);
+    } catch (e) {
+      return asError(e);
+    }
+  },
+);
+
+server.registerTool(
+  "save_workflow",
+  {
+    title: "Save workflow",
+    description:
+      "Validate and save a workflow/v1 document. Its id is the slug. Saving the same id creates a new version. " +
+      "Supported nodes are input, source, agent, room, workflow, branch, sink and output. Agents and room " +
+      "participants can use codex, antigravity or claude. Workflow calls name an active workflow by slug in workflowId. " +
+      "Sources and sinks take connector, operation and templated params. Use a connected notion or obsidian " +
+      "connector, or the built-in openworks research memo sink. Set connectorId to select among multiple Obsidian vaults.",
+    inputSchema: { doc: z.string().describe("JSON document with format, id, name, inputs, nodes and edges") },
+  },
+  async (args) => {
+    try {
+      return asContent(await convex("workflows:save", args));
+    } catch (e) {
+      return asError(e);
+    }
+  },
+);
+
+server.registerTool(
+  "run_workflow",
+  {
+    title: "Run workflow",
+    description: "Start the current version with named inputs. Use the returned runId to inspect or stop it.",
+    inputSchema: { slug: z.string(), inputs: z.record(z.string(), z.unknown()).default({}) },
+  },
+  async (args) => {
+    try {
+      return asContent(await convex("workflows:startRun", args));
+    } catch (e) {
+      return asError(e);
+    }
+  },
+);
+
+server.registerTool(
+  "get_workflow_run",
+  {
+    title: "Get workflow run",
+    description: "Read the run snapshot, status, steps and final output or reason.",
+    inputSchema: { runId: z.string() },
+  },
+  async (args) => {
+    try {
+      const run = await convex("workflows:getRun", args);
+      return run ? asContent(run) : asError(`Unknown workflow run: ${args.runId}`);
+    } catch (e) {
+      return asError(e);
+    }
+  },
+);
+
+server.registerTool(
+  "cancel_workflow_run",
+  {
+    title: "Cancel workflow run",
+    description: "Stop an active run and cancel its queued and running steps.",
+    inputSchema: { runId: z.string(), reason: z.string().optional() },
+  },
+  async (args) => {
+    try {
+      return asContent(await convex("workflows:cancelRun", args));
     } catch (e) {
       return asError(e);
     }

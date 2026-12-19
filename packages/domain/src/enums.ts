@@ -11,8 +11,18 @@ export type EntityType = (typeof ENTITY_TYPES)[number];
 export const AUTHOR_TYPES = ["user", "agent"] as const;
 export type AuthorType = (typeof AUTHOR_TYPES)[number];
 
-export const AGENT_EVENT_TYPES = ["entity.created", "entity.updated", "state.transitioned", "comment.posted"] as const;
+export const AGENT_EVENT_TYPES = [
+  "entity.created",
+  "entity.updated",
+  "state.transitioned",
+  "comment.posted",
+  "job.summarized",
+] as const;
 export type AgentEventType = (typeof AGENT_EVENT_TYPES)[number];
+
+// A workflow owns its run until it ends, even if the dispatching worker goes away.
+export const AGENT_RUN_STATUSES = ["pending", "running", "workflow", "done", "error"] as const;
+export type AgentRunStatus = (typeof AGENT_RUN_STATUSES)[number];
 
 export const SUBSCRIPTION_SCOPES = ["global", "project", "workspace"] as const;
 export type SubscriptionScope = (typeof SUBSCRIPTION_SCOPES)[number];
@@ -26,6 +36,19 @@ export type ResearchKind = (typeof RESEARCH_KINDS)[number];
 
 export const JOB_TYPES = ["newsletter", "paper", "article", "pr-fix"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
+
+export function agentTargetTypes(event: AgentEventType): readonly (EntityType | JobType)[] {
+  return event === "job.summarized" ? JOB_TYPES : ENTITY_TYPES;
+}
+
+// Both the worker and the backend rank machines by this order when a node leaves it open.
+export const DEFAULT_PROVIDER_ORDER = ["codex", "antigravity", "claude"] as const;
+export type ProviderName = (typeof DEFAULT_PROVIDER_ORDER)[number];
+
+export const WORKFLOW_RUN_STATUSES = ["running", "finished", "failed", "stopped"] as const;
+export const WORKFLOW_STEP_STATUSES = ["ready", "running", "done", "failed", "cancelled"] as const;
+export const WORKFLOW_MODES = ["chat", "agent"] as const;
+export const WORKFLOW_OUTPUT_KINDS = ["text", "json"] as const;
 
 // Where a researchPapers row came from. This is what the table stores, and
 // convex/schema.ts derives its column from it.

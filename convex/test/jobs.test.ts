@@ -218,6 +218,133 @@ describe("jobs:recordAttemptResult", () => {
   });
 });
 
+describe("job.summarized", () => {
+  const subscription = {
+    ...auth,
+    eventType: "job.summarized" as const,
+    scope: "global" as const,
+    agentId: "reader",
+    config: '{"workflow":"review"}',
+  };
+
+  it("accepts only global job targets and keeps research target validation separate", async () => {
+    const t = withConvex();
+    for (const scope of ["project", "workspace"] as const) {
+      await expect(
+        t.mutation(api.agentSubscriptions.subscribe, { ...subscription, scope, scopeId: "ink" }),
+      ).rejects.toThrow("global");
+    }
+    await expect(t.mutation(api.agentSubscriptions.subscribe, { ...subscription, targetType: "memo" })).rejects.toThrow(
+      "targetType",
+    );
+    await expect(
+      t.mutation(api.agentSubscriptions.subscribe, {
+        ...subscription,
+        eventType: "entity.created",
+        targetType: "paper",
+      }),
+    ).rejects.toThrow("targetType");
+  });
+
+  it("snapshots the first successful summary once per matching subscription, even after a retry", async () => {
+    const t = withConvex();
+    await t.mutation(api.agentSubscriptions.subscribe, { ...subscription, targetType: "paper" });
+    await t.mutation(api.agentSubscriptions.subscribe, { ...subscription, agentId: "any" });
+    await t.mutation(api.agentSubscriptions.subscribe, { ...subscription, targetType: "article" });
+    await t.mutation(api.agentSubscriptions.subscribe, { ...subscription, enabled: false });
+    const jobId = await seedJob(t, { type: "paper", title: "First title" });
+    const update = (status: JobStatus) => t.mutation(api.jobs.updateStatus, { ...auth, jobId, status });
+    await update("error");
+    await update("pending");
+    await update("summarizing");
+    expect(await t.query(api.agentSubscriptions.listRuns, auth)).toHaveLength(0);
+    await update("done");
+    await t.mutation(api.jobs.updateTitle, { ...auth, jobId, title: "Edited" });
+    await t.mutation(api.jobs.retry, { ...auth, jobId });
+    await update("done");
+    const runs = await t.query(api.agentSubscriptions.listRuns, auth);
+    expect(runs.map((r) => r.agentId).sort()).toEqual(["any", "reader"]);
+    for (const run of runs) {
+      expect(run).toMatchObject({
+        configSnapshot: subscription.config,
+        status: "pending",
+        triggerType: "job.summarized",
+        triggerEntityType: "paper",
+        triggerEntityKey: jobId,
+        triggerPayload: { title: "First title", url: "https://example.com/a", type: "paper" },
+      });
+      expect(run.researchSlug).toBeUndefined();
+    }
+  });
+
+  it.each(["updateStatus", "addBatch", "create", "restoreBulk"])(
+    "fires at %s and never again during triage",
+    async (path) => {
+      const t = withConvex();
+      await t.mutation(api.agentSubscriptions.subscribe, { ...subscription, targetType: "newsletter" });
+      const jobId = await t.mutation(api.jobs.create, {
+        ...auth,
+        url: "https://example.com/issue",
+        status: path === "create" ? "suggested" : "pending",
+      });
+      const ref = { ...auth, jobId };
+      if (path === "updateStatus") await t.mutation(api.jobs.updateStatus, { ...ref, status: "suggested" });
+      if (path === "addBatch") await t.mutation(api.suggestions.addBatch, { ...ref, suggestions: [] });
+      if (path === "restoreBulk")
+        await t.mutation(api.summaries.restoreBulk, {
+          ...auth,
+          entries: [{ jobId, title: "Restored", summaries: [] }],
+        });
+      expect(await t.query(api.agentSubscriptions.listRuns, auth)).toMatchObject([
+        {
+          triggerEntityKey: jobId,
+          triggerPayload: { title: path === "restoreBulk" ? "Restored" : "", type: "newsletter" },
+        },
+      ]);
+      await t.mutation(api.suggestions.addBatch, { ...ref, suggestions: [] });
+      for (const status of ["suggested", "executing", "done", "done"] as const)
+        await t.mutation(api.jobs.updateStatus, { ...ref, status });
+      expect(await t.query(api.agentSubscriptions.listRuns, auth)).toHaveLength(1);
+    },
+  );
+
+  it("accepts a direct job result without requiring an unrelated research comment", async () => {
+    const t = withConvex();
+    await t.mutation(api.agentSubscriptions.subscribe, { ...subscription, config: undefined });
+    const jobId = await seedJob(t);
+    await t.mutation(api.jobs.updateStatus, { ...auth, jobId, status: "done" });
+    const [{ _id: id }] = await t.query(api.agentSubscriptions.listRuns, auth);
+    await t.mutation(api.agentSubscriptions.claimRun, { ...auth, id });
+    await t.mutation(api.agentSubscriptions.completeRun, { ...auth, id, status: "done", result: "A summary" });
+    expect(await t.query(api.agentSubscriptions.getRun, { ...auth, id })).toMatchObject({
+      status: "done",
+      result: "A summary",
+    });
+  });
+
+  it("does not replay a summary for a later subscriber", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    await t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions: [] });
+    await t.mutation(api.agentSubscriptions.subscribe, subscription);
+    await t.mutation(api.jobs.retry, { ...auth, jobId });
+    await t.mutation(api.jobs.updateStatus, { ...auth, jobId, status: "suggested" });
+    expect(await t.query(api.agentSubscriptions.listRuns, auth)).toEqual([]);
+  });
+
+  it("also covers jobs going straight to done during resolution or recovery", async () => {
+    const t = withConvex();
+    await t.mutation(api.agentSubscriptions.subscribe, subscription);
+    const resolved = await seedJob(t, { status: "suggesting" });
+    await seedSuggestion(t, resolved);
+    await t.mutation(api.suggestions.rejectAll, { ...auth, jobId: resolved });
+    const restored = await seedJob(t, { type: "paper" });
+    await t.mutation(api.summaries.restoreArchiveExcept, { ...auth, keepIds: [] });
+    const runs = await t.query(api.agentSubscriptions.listRuns, auth);
+    expect(runs.map((run) => run.triggerEntityKey).sort()).toEqual([resolved, restored].sort());
+  });
+});
+
 describe("jobs:updateStatus", () => {
   it("clears the error left by a failed attempt once the job reaches done", async () => {
     const t = withConvex();

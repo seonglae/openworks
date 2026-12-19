@@ -2,6 +2,8 @@ import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import {
   AGENT_EVENT_TYPES,
+  AGENT_RUN_STATUSES,
+  DEFAULT_PROVIDER_ORDER,
   AUTHOR_TYPES,
   CONNECTOR_AUTHS,
   CONNECTOR_STATUSES,
@@ -13,8 +15,12 @@ import {
   RESEARCH_KINDS,
   STORED_CONNECTOR_KEYS,
   SUBSCRIPTION_SCOPES,
+  WORKFLOW_MODES,
+  WORKFLOW_OUTPUT_KINDS,
+  WORKFLOW_RUN_STATUSES,
+  WORKFLOW_STEP_STATUSES,
 } from "@openworks/domain";
-import { literals } from "./validators";
+import { agentTargetType, literals, workflowAttachment } from "./validators";
 
 // The table definitions are what Convex enforces on every write, so they read
 // from the same vocabularies the mutation validators do. Spelled out here
@@ -91,6 +97,8 @@ export default defineSchema({
         rootPageId: v.optional(v.string()),
         databaseId: v.optional(v.string()),
         vaultPath: v.optional(v.string()),
+        vaultDevices: v.optional(v.array(v.object({ machineId: v.string(), path: v.string() }))),
+        excludePages: v.optional(v.array(v.object({ id: v.string(), name: v.string() }))),
       }),
     ),
     // Never sent to a client: connectors:list drops it.
@@ -121,6 +129,9 @@ export default defineSchema({
   // Setup queue — UI enqueues install/verify requests, worker.mts polls and
   // shell-execs them. Mirrors mailboxRequests: pending → running → done|error.
   setupRequests: defineTable({
+    claimedAt: v.optional(v.number()),
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
     kind: v.union(
       v.literal("install_gh"),
       v.literal("verify_gh"),
@@ -142,6 +153,94 @@ export default defineSchema({
   })
     .index("by_status", ["status"])
     .index("by_kind_status", ["kind", "status"]),
+
+  workerDevices: defineTable({
+    machineId: v.string(),
+    bootId: v.string(),
+    process: v.optional(v.string()),
+    seenAt: v.number(),
+    providers: v.optional(
+      v.array(
+        v.object({
+          name: v.string(),
+          ready: v.boolean(),
+          reason: v.optional(v.string()),
+          until: v.optional(v.number()),
+        }),
+      ),
+    ),
+  }).index("by_machineId", ["machineId"]),
+
+  workflows: defineTable({
+    slug: v.string(),
+    name: v.string(),
+    doc: v.string(),
+    version: v.number(),
+    updatedAt: v.number(),
+    archived: v.optional(v.boolean()),
+  })
+    .index("by_slug", ["slug"])
+    .index("by_archived_updatedAt", ["archived", "updatedAt"]),
+
+  workflowVersions: defineTable({
+    workflowId: v.id("workflows"),
+    version: v.number(),
+    doc: v.string(),
+    createdAt: v.number(),
+  }).index("by_workflow_version", ["workflowId", "version"]),
+
+  workflowRuns: defineTable({
+    workflowId: v.id("workflows"),
+    attachedTo: v.optional(workflowAttachment),
+    version: v.number(),
+    // A worker can resume a run after the workflow has been edited or archived.
+    doc: v.string(),
+    inputs: v.string(),
+    state: v.string(),
+    status: literals(WORKFLOW_RUN_STATUSES),
+    output: v.optional(v.string()),
+    reason: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_workflow", ["workflowId"]),
+
+  workflowSteps: defineTable({
+    runId: v.id("workflowRuns"),
+    nodeId: v.string(),
+    kind: v.union(v.literal("agent"), v.literal("room"), v.literal("workflow"), v.literal("source"), v.literal("sink")),
+    connector: v.optional(v.string()),
+    connectorId: v.optional(v.id("connectors")),
+    operation: v.optional(v.string()),
+    participants: v.optional(
+      v.array(
+        v.object({
+          provider: literals(DEFAULT_PROVIDER_ORDER),
+          count: v.number(),
+          role: v.optional(v.literal("lead")),
+        }),
+      ),
+    ),
+    roomName: v.optional(v.string()),
+    roomId: v.optional(v.string()),
+    childRunId: v.optional(v.id("workflowRuns")),
+    input: v.string(),
+    order: v.array(literals(DEFAULT_PROVIDER_ORDER)),
+    mode: literals(WORKFLOW_MODES),
+    tools: v.boolean(),
+    outputKind: literals(WORKFLOW_OUTPUT_KINDS),
+    status: literals(WORKFLOW_STEP_STATUSES),
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
+    failedOn: v.array(v.string()),
+    output: v.optional(v.string()),
+    error: v.optional(v.string()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  })
+    .index("by_run", ["runId"])
+    .index("by_connector_status", ["connectorId", "status"])
+    .index("by_status", ["status"]),
 
   jobs: defineTable({
     url: v.string(),
@@ -200,6 +299,7 @@ export default defineSchema({
     // When the job reached a terminal status (suggested/done/error). Computed
     // duration = summarizingCompletedAt - summarizingStartedAt.
     summarizingCompletedAt: v.optional(v.number()),
+    summarizedEventAt: v.optional(v.number()),
     // Total spawn attempts across all providers in the fallback chain plus
     // any retries triggered by unstick. Lets the UI surface "tried N times"
     // and lets the worker cap retries before forcing error.
@@ -782,7 +882,7 @@ export default defineSchema({
   agentSubscriptions: defineTable({
     agentId: v.string(),
     eventType: literals(AGENT_EVENT_TYPES),
-    targetType: v.optional(ENTITY_TYPE),
+    targetType: v.optional(agentTargetType),
     scope: literals(SUBSCRIPTION_SCOPES),
     scopeId: v.optional(v.string()),
     config: v.optional(v.string()),
@@ -834,6 +934,7 @@ export default defineSchema({
     codec: v.literal("utf16-fields-v1"),
     snapshotBytes: v.number(),
     chunkCount: v.number(),
+    workflowStepId: v.optional(v.id("workflowSteps")),
     sourceRevisionIds: v.array(v.id("contentRevisions")),
     runId: v.optional(v.id("agentRuns")),
   })
@@ -848,10 +949,13 @@ export default defineSchema({
     .index("by_revision_position", ["revisionId", "position"])
     .index("by_research", ["researchSlug"]),
 
-  // Agent runs — pending/running/done log of triggered agent calls. Worker
-  // polls status="pending" and dispatches via the same gemini→codex→claude
-  // chain used for newsletters.
+  // The agent worker can hand a claimed run to a workflow until it settles.
   agentRuns: defineTable({
+    workflowRunId: v.optional(v.id("workflowRuns")),
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
+    triggerPayload: v.optional(v.object({ title: v.string(), url: v.string(), type: literals(JOB_TYPES) })),
     outcome: v.optional(v.union(v.literal("commented"), v.literal("no_action"))),
     configSnapshot: v.optional(v.string()),
     configDiagnostic: v.optional(v.string()),
@@ -864,7 +968,7 @@ export default defineSchema({
     triggerEntityKey: v.string(),
     triggerEntityVenueSlug: v.optional(v.string()),
     researchSlug: v.optional(v.string()),
-    status: v.union(v.literal("pending"), v.literal("running"), v.literal("done"), v.literal("error")),
+    status: literals(AGENT_RUN_STATUSES),
     result: v.optional(v.string()),
     error: v.optional(v.string()),
     createdAt: v.number(),

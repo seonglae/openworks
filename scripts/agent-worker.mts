@@ -1,21 +1,20 @@
 #!/usr/bin/env node
-// agent-worker: polls agentRuns(status=pending) and dispatches the spawned CLI
-// (gemini, then codex, then claude). Mirrors the pattern in worker.mts but for
-// the trigger-based collaboration system instead of newsletters.
+// Dispatch pending subscriptions to a single provider or a workflow.
 //
 // Run `npx tsx scripts/agent-worker.mts` from the repo root, which is where
 // both workers resolve .env.local and every relative path from. Started by
 // hand it stays dead once anything stops it; deploy/launchd is what keeps it
 // running.
 
+import { randomUUID } from "node:crypto";
 import { execFile, execFileSync } from "child_process";
 import { promisify } from "util";
 import { resolve } from "path";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import * as os from "os";
-import { ORDERS, runActor } from "./actor.mts";
+import { ORDERS, providerStatus, runActor } from "./actor.mts";
 import { statesFor } from "@openworks/domain";
-import { dispatchAgentRun, parsePhaseOutput, recordRunError } from "./agent-dispatch.mts";
+import { claimNextAgentRun, dispatchAgentRun, parsePhaseOutput, recordRunError } from "./agent-dispatch.mts";
 import { connectConvexWatcher, createConvexClient, loadEnvLocal, resolveConvexUrl } from "@openworks/node";
 
 const execFileP = promisify(execFile);
@@ -72,19 +71,32 @@ const convex = createConvexClient({
   cliFallback: convexCli,
 }) as (fn: string, args?: any) => Promise<any>;
 
+const MACHINE_ID = process.env.OPENWORKS_MACHINE_ID || os.hostname();
+const owner = { machineId: MACHINE_ID, bootId: randomUUID() };
+
+async function heartbeat() {
+  try {
+    await convex("workerDevices:heartbeat", { ...owner, process: "agent-worker" });
+  } catch (error) {
+    console.warn("[agent-worker] Heartbeat failed", (error as Error).message);
+  }
+}
+
 async function processOne() {
-  const runs = await convex("agentSubscriptions:listRuns", { status: "pending", limit: 1 });
-  if (!runs || runs.length === 0) return false;
-  const run = runs[0];
-  const claimed = await convex("agentSubscriptions:claimRun", { id: run._id });
+  const order = ORDERS.agentRun.filter((name) => providerStatus(name).ready);
+  const claimed = await claimNextAgentRun(convex, owner, order.length > 0);
   if (!claimed) return false;
   console.log(
-    `[${new Date().toISOString()}] dispatch ${run.agentId} (${run.triggerType} ${run.triggerEntityType}/${run.triggerEntityKey})`,
+    `[${new Date().toISOString()}] dispatch ${claimed.agentId} (${claimed.triggerType} ${claimed.triggerEntityType}/${claimed.triggerEntityKey})`,
   );
   const result = await dispatchAgentRun(claimed, {
     invoke: (prompt) =>
       runActor({
-        order: ORDERS.agentRun,
+        order,
+        stillWanted: async () => {
+          const live = await convex("agentSubscriptions:getRun", { id: claimed._id });
+          return live?.status === "running" && live.claimedBy === owner.machineId && live.claimBoot === owner.bootId;
+        },
         prompt,
         cwd: PROJECT_ROOT,
         env: process.env,
@@ -94,10 +106,11 @@ async function processOne() {
           if (e.event === "fail") console.warn(`  × ${e.provider}: ${e.error}`);
         },
       }),
-    complete: (args) => convex("agentSubscriptions:completeRun", args),
+    startWorkflow: (args) => convex("workflows:startAttachedRun", { ...args, ...owner }),
+    complete: (args) => convex("agentSubscriptions:completeRun", { ...args, ...owner }),
   });
   if (result.status === "done") console.log(`  ✓ ${result.provider} done`);
-  else console.error(`  × agent run failed: ${result.error}`);
+  else if (result.status === "error") console.error(`  × agent run failed: ${result.error}`);
   if (!result.recorded) console.warn(`  × could not record run error: ${result.completionError}`);
   return true;
 }
@@ -106,7 +119,6 @@ async function processOne() {
 
 const HOME = process.env.HOME || os.homedir();
 const PROJECTS_DIR = `${HOME}/Projects`;
-const MACHINE_ID = process.env.OPENWORKS_MACHINE_ID || os.hostname();
 
 // Guess a project's local folder when no host is registered. Tries the
 // slug verbatim, then case variants, then a couple of common renamings.
@@ -240,7 +252,7 @@ async function drain() {
 // loop being healthy, and a push-triggered drain would run it far too often.
 async function reap() {
   try {
-    const r = await convex("agentSubscriptions:reapStaleRuns", {});
+    const r = await convex("agentSubscriptions:reapStaleRuns", owner);
     if (r?.reaped)
       console.log(`[${new Date().toISOString()}] reaped ${r.reaped} abandoned run(s): ${r.ids.join(", ")}`);
   } catch (e) {
@@ -249,6 +261,8 @@ async function reap() {
 }
 
 async function main() {
+  await heartbeat();
+  setInterval(() => void heartbeat(), SWEEP_MS);
   void reap();
   setInterval(() => void reap(), SWEEP_MS);
 
@@ -263,6 +277,11 @@ async function main() {
 
   if (watcher.live) {
     watcher.watch("agentSubscriptions:listRuns", { status: "pending", limit: 1 }, () => void drain());
+    watcher.watch(
+      "agentSubscriptions:listRuns",
+      { status: "pending", workflowsOnly: true, limit: 1 },
+      () => void drain(),
+    );
     watcher.watch("researchPhaseInfer:getPendingRun", {}, () => void drain());
     setInterval(() => void drain(), SWEEP_MS);
     console.log(`agent-worker started, watching 2 queues, ${SWEEP_MS / 1000}s sweep, machine=${MACHINE_ID}`);
