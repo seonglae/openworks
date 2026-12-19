@@ -25,7 +25,7 @@ export const field =
   "mt-1 block w-full rounded-sm border border-rule-light bg-paper-warm/40 px-2 py-1.5 text-[12px] text-ink outline-none focus:border-rust";
 
 export function newWorkflow(): WorkflowDocument {
-  return layout({
+  const doc: WorkflowDocument = {
     format: "workflow/v1",
     id: crypto.randomUUID(),
     name: "Untitled workflow",
@@ -39,7 +39,8 @@ export function newWorkflow(): WorkflowDocument {
       { id: "in-agent", from: "in", to: "agent" },
       { id: "agent-out", from: "agent", to: "out" },
     ],
-  });
+  };
+  return layout(doc, { direction: "down" });
 }
 
 export function readDocument(raw: string): WorkflowDocument {

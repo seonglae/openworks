@@ -40,8 +40,43 @@ describe("graph edits", () => {
     expect(p.a.x).toBeLessThan(p.middle.x);
     expect(p.middle.x).toBeLessThan(p.end.x);
     expect(p.end.x).toBeLessThan(p.out.x);
+    expect(p.b).toEqual({ x: 240, y: 120 });
+    expect(layout(doc, { direction: "right" })).toEqual(placed);
     expect(layout(placed)).toEqual(placed);
     expect(layout({ ...doc, edges: [...doc.edges].reverse() }).nodes).toEqual(placed.nodes);
     expect(doc.nodes.every((node) => !node.ui)).toBe(true);
+  });
+
+  it("lays out a chain down one column", () => {
+    const doc = workflow([agent("a"), agent("b")]);
+    const placed = layout(doc, { direction: "down" });
+    expect(placed.nodes.map((node) => node.ui)).toEqual([
+      { x: 0, y: 0 },
+      { x: 0, y: 120 },
+      { x: 0, y: 240 },
+      { x: 0, y: 360 },
+    ]);
+    expect(layout(placed, { direction: "down" })).toEqual(placed);
+  });
+
+  it("places siblings side by side in document order in a downward layout", () => {
+    const doc = workflow(
+      [agent("a"), agent("b")],
+      [
+        { from: "in", to: "b" },
+        { from: "in", to: "a" },
+        { from: "in", to: "out" },
+        { from: "a", to: "out" },
+        { from: "b", to: "out" },
+      ],
+    );
+    const placed = layout(doc, { direction: "down" });
+    expect(placed.nodes.map((node) => node.ui)).toEqual([
+      { x: 0, y: 0 },
+      { x: 0, y: 120 },
+      { x: 240, y: 120 },
+      { x: 0, y: 240 },
+    ]);
+    expect(layout({ ...doc, edges: [...doc.edges].reverse() }, { direction: "down" }).nodes).toEqual(placed.nodes);
   });
 });

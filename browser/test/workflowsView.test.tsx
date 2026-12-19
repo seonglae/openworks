@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import type { WorkflowDocument } from "@openworks/workflow";
+import { layout, type WorkflowDocument } from "@openworks/workflow";
 import type { SurfaceProps } from "../src/views/workflows/FlowSurface";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkflowsView } from "../src/views/WorkflowsView";
@@ -176,6 +176,14 @@ describe("WorkflowsView", () => {
     expect(group("agent draft")).toHaveTextContent("Pinned to claude");
   });
 
+  it("remounts the canvas to fit a different workflow with the same node count", async () => {
+    render(<WorkflowsView />);
+    await click(button("Review paper"));
+    const input = group("input in");
+    await click(button("New workflow"));
+    expect(group("input in")).not.toBe(input);
+  });
+
   it("starts with a valid graph, validates a prompt on the node and in the list, saves and runs the new workflow", async () => {
     render(<WorkflowsView />);
     await click(button("New workflow"));
@@ -200,9 +208,9 @@ describe("WorkflowsView", () => {
     expect(saved).toMatchObject({
       name: "Summarize article",
       nodes: [
-        { kind: "input" },
-        { kind: "agent", prompt: "Read {{inputs.text}}", providers: { pin: "codex" } },
-        { kind: "output" },
+        { kind: "input", ui: { x: 0, y: 0 } },
+        { kind: "agent", prompt: "Read {{inputs.text}}", providers: { pin: "codex" }, ui: { x: 0, y: 120 } },
+        { kind: "output", ui: { x: 0, y: 240 } },
       ],
       edges: [
         { from: "in", to: "agent" },
@@ -459,7 +467,7 @@ describe("WorkflowsView", () => {
     ]);
   });
 
-  it("tracks drag, delete, connect and edge validation in the saved document", async () => {
+  it("tracks drag, delete, connect and edge validation, then arranges the saved graph downward", async () => {
     render(<WorkflowsView />);
     await click(button("New workflow"));
     await click(button("Add branch"));
@@ -475,11 +483,12 @@ describe("WorkflowsView", () => {
     change("Port", "");
     await click(button("Drag agent"));
     await click(button("Save"));
-    expect(savedDoc().nodes[1].ui).toEqual({ x: 40, y: 25 });
-    expect(savedDoc().edges).toHaveLength(2);
+    const dragged = savedDoc();
+    expect(dragged.nodes[1].ui).toEqual({ x: 40, y: 25 });
+    expect(dragged.edges).toHaveLength(2);
     await click(button("Arrange"));
     await click(button("Save"));
-    expect(savedDoc().nodes[1].ui).toEqual({ x: 240, y: 0 });
+    expect(savedDoc()).toEqual(layout(dragged, { direction: "down" }));
   });
 
   it("uses the run snapshot and queue status, shows step values, cancels and returns to the draft", async () => {

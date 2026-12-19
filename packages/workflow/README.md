@@ -149,7 +149,11 @@ Each edit returns a new document. Call `validate` on the edited graph before run
 - `removeNode(doc, id)` removes a node and every edge touching it.
 - `connect(doc, edge)` appends an edge. `updateEdge(doc, id, edge)` replaces it in place, preserving edge order.
   `disconnect(doc, id)` removes it. `edgeId(edge, index)` returns the explicit ID or a positional ID such as `edges[0]`.
-- `moveNode(doc, id, { x, y })` sets one position. `layout(doc)` arranges nodes in layers from left to right.
+- `moveNode(doc, id, { x, y })` sets one position.
+- `layout(doc, options?)` sets each node's `ui` position by the length of its longest incoming path.
+  Layers run left to right by default (`direction: "right"`). Use `layout(doc, { direction: "down" })` for
+  top-to-bottom layers with siblings side by side. Both directions keep siblings in document order and
+  space columns 240 units apart and rows 120 units apart.
 
 ## Hosts
 

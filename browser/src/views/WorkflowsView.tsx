@@ -232,7 +232,7 @@ export function WorkflowsView({ lang = "en" }: { lang?: UiLanguage }) {
                   className={action}
                   disabled={busy}
                   onClick={() => {
-                    edit(layout(doc));
+                    edit(layout(doc, { direction: "down" }));
                     setArrangement((n) => n + 1);
                   }}
                 >

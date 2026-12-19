@@ -68,7 +68,7 @@ export function moveNode(doc: WorkflowDocument, id: string, ui: Position): Workf
   return { ...doc, nodes: doc.nodes.map((node) => (node.id === id ? { ...node, ui } : node)) };
 }
 
-export function layout(doc: WorkflowDocument): WorkflowDocument {
+export function layout(doc: WorkflowDocument, options?: { direction?: "right" | "down" }): WorkflowDocument {
   const { incoming, order } = indexGraph(doc);
   const layers = new Map<string, number>();
   for (const id of order) {
@@ -78,13 +78,14 @@ export function layout(doc: WorkflowDocument): WorkflowDocument {
   }
 
   // Keep document order within each layer, independent of edge order or old positions.
-  const rows = new Map<number, number>();
+  const counts = new Map<number, number>();
   const nodes = doc.nodes.map((node) => {
     const layer = layers.get(node.id);
     if (layer === undefined) return node;
-    const row = rows.get(layer) ?? 0;
-    rows.set(layer, row + 1);
-    return { ...node, ui: { x: layer * 240, y: row * 120 } };
+    const index = counts.get(layer) ?? 0;
+    counts.set(layer, index + 1);
+    const [column, row] = options?.direction === "down" ? [index, layer] : [layer, index];
+    return { ...node, ui: { x: column * 240, y: row * 120 } };
   });
   return { ...doc, nodes };
 }

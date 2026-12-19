@@ -1,9 +1,9 @@
-import type { WorkflowDocument } from "@openworks/workflow";
+import { layout, type WorkflowDocument } from "@openworks/workflow";
 
 export const readingListPage = "00000000000000000000000000000001";
 
 // The homepage draws this same document at build time.
-export const paperReview = {
+const doc = {
   format: "workflow/v1",
   id: "paper-review",
   name: "Review a reading question",
@@ -34,8 +34,6 @@ export const paperReview = {
       connector: "notion",
       operation: "append",
       params: { page: readingListPage, markdown: "[{{inputs.title}}]({{inputs.url}})\n\n{{nodes.draft.output}}" },
-      // Leave the direct revise edge clear on the editor's left-to-right canvas.
-      ui: { x: 960, y: 144 },
     },
     { kind: "output", id: "out" },
   ],
@@ -48,3 +46,6 @@ export const paperReview = {
     { from: "notion", to: "out" },
   ],
 } satisfies WorkflowDocument;
+
+// Keep the literal provider names used by the demo's run fixtures.
+export const paperReview = layout(doc, { direction: "down" }) as typeof doc;
