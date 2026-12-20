@@ -49,7 +49,7 @@ const graph = [
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={url} />
-    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta name="robots" content={path === "/404" ? "noindex" : "index, follow, max-image-preview:large, max-snippet:-1"} />
     <meta name="author" content="Seonglae Cho" />
 
     <meta property="og:type" content="website" />
@@ -101,6 +101,8 @@ const graph = [
 
   <body>
     <slot />
+
+    <script is:inline type="module" src="/telemetry.js" data-telemetry-page={path}></script>
 
     <script is:inline>
       const btn = document.getElementById("theme");

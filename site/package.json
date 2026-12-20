@@ -7,14 +7,22 @@
     "dev": "astro dev --port 6002",
     "build": "astro build",
     "preview": "astro preview --port 6002",
-    "typecheck": "astro check"
+    "typecheck": "astro check && tsc -p convex/tsconfig.json",
+    "test": "vitest run --no-file-parallelism"
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.3",
     "@openworks/workflow": "workspace:*",
-    "astro": "^7.2.8"
+    "astro": "^7.2.8",
+    "convex": "^1.32.0",
+    "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9.10"
+    "@astrojs/check": "^0.9.10",
+    "@types/node": "^25.7.0",
+    "convex-test": "^0.0.54",
+    "happy-dom": "^20.11.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.11"
   }
 }

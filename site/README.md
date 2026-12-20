@@ -1,13 +1,14 @@
 # site
 
-`openworksai.app`: the homepage and the docs. Astro, static output, no adapter,
-because nothing on it is dynamic.
+`openworksai.app` serves the homepage and docs as static Astro files. A
+Cloudflare Pages Function handles only `/api/track`.
 
 The site gives both halves of Openworks equal weight: the content loop from input to output, and the open process people and agents work while it moves. Keep the homepage, metadata and docs aligned on both. Links between published guides use `/docs/<slug>/`; repository-relative `.md` links do not resolve on the static site.
 
 ```bash
 pnpm --filter openworks-site dev        # localhost:6002
-pnpm --filter openworks-site typecheck  # astro check
+pnpm --filter openworks-site typecheck  # Astro and site backend
+pnpm --filter openworks-site test
 pnpm site:build                         # into site/dist
 ```
 
@@ -24,6 +25,39 @@ collection, so a feature and its page change in the same commit. `docs/` also
 holds runbooks that are notes to ourselves; a page is published only once it is
 listed in `src/data/docs.ts`. Listing one whose file does not exist fails the
 build rather than shipping a link to a 404.
+
+## Visit analytics
+
+The homepage, published docs and 404 page send first-party events to
+`/api/track`. Each tab and page pair counts as one visit. Records include the
+page path and title, timestamps, referrer, UTM tags, language, device class,
+viewport, scroll depth, sections reached, active time, control labels and
+selectors, outbound links and copy lengths. Cloudflare supplies the IP address,
+country, region, city, time zone, network and edge location. Sessions and events
+expire after 90 days. The tracker skips the demo, collects no form values or
+copied text, and does no download tracking.
+
+Analytics sets no cookies. A random `openworks.visitor` ID persists in
+`localStorage` until cleared. A random `openworks.session` ID lives in
+`sessionStorage` for the tab. If storage is unavailable, IDs last for the page.
+Set `openworks.owner` to `1` in `localStorage` before visiting to opt out on
+that browser. The tracker respects Global Privacy Control and skips detected
+bots. Reports exclude known crawler networks and short, empty visits by default.
+The owner can also exclude IP rules or visitor IDs retroactively.
+
+Use a separate site Convex project from `site/`. The repository root backend
+belongs to the self-hosted app. Configure these variables outside source control.
+
+- **Site Convex deployment** — `INGEST_KEY`, `REPORT_SECRET`, `CLERK_ISSUER_URL`
+  and at least one of `SEONGLAND_OWNER_EMAIL` or `SEONGLAND_OWNER_USER_ID`.
+- **Cloudflare Pages** — `CONVEX_URL` and the matching `INGEST_KEY`.
+
+From `site/`, a deployment administrator can run
+`pnpm exec convex run stats:summary '{"days":7}'` against the site deployment.
+The Clerk owner can query `stats:overview` and `stats:articleDetail` and manage
+exclusions with `stats:setExclusions`. The digest can call `stats:periodReport`
+with `secret`, `since` (inclusive) and `until` (exclusive) in Unix milliseconds.
+Only this aggregate query accepts the report secret in place of Clerk ownership.
 
 ## The screenshots
 
@@ -50,6 +84,9 @@ replaces it; deleting the file hands the URL back to the cache.
 `openworksai.app` is a Cloudflare Pages project named `openworks`, with no git
 provider attached: it is published from here and nowhere else, so a push that
 is never deployed leaves the live site on the previous version.
+
+The root script builds the site, copies the demo, then runs Pages deployment
+from `site/` so Wrangler includes `functions/` alongside `dist/`.
 
 ```bash
 pnpm site:deploy

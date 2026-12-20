@@ -1,0 +1,16 @@
+---
+import Base from "../layouts/Base.astro";
+import SiteNav from "../components/SiteNav.astro";
+import SiteFooter from "../components/SiteFooter.astro";
+---
+
+<Base title="Page not found · Openworks" description="This page could not be found." path="/404">
+  <SiteNav />
+  <main class="wrap">
+    <div class="hero">
+      <h1>Page not found</h1>
+      <p class="lede">Go to the <a href="/">homepage</a> or browse the <a href="/docs/">documentation</a>.</p>
+    </div>
+  </main>
+  <SiteFooter />
+</Base>
