@@ -16,15 +16,18 @@ import {
   utmFromSearch,
 } from "../public/telemetry-core.js";
 describe("pageIdFromPath", () => {
-  it("uses canonical paths for marketing and every published docs page", () => {
+  it("uses canonical paths for the homepage, demo and published docs", () => {
     expect(pageIdFromPath("/")).toBe("/");
     expect(pageIdFromPath("/index.html")).toBe("/");
+    expect(pageIdFromPath("/demo")).toBe("/demo");
+    expect(pageIdFromPath("/demo/")).toBe("/demo");
+    expect(pageIdFromPath("/demo/index.html")).toBe("/demo");
     expect(pageIdFromPath("/docs/")).toBe("/docs");
     expect(pageIdFromPath("/docs/agents/index.html")).toBe("/docs/agents");
     expect(pageIdFromPath("/docs/agents?tag=x")).toBe("/docs/agents");
   });
-  it("never tracks the demo, login or unknown paths as page visits", () => {
-    for (const path of ["/demo", "/demo/index.html", "/login", "/docs/unknown", "/whatever"]) {
+  it("never tracks demo assets, login or unknown paths as page visits", () => {
+    for (const path of ["/demo/missing.js", "/login", "/docs/unknown", "/whatever"]) {
       expect(pageIdFromPath(path)).toBeNull();
     }
   });

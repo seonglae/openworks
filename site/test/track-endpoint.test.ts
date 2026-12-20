@@ -271,8 +271,16 @@ describe("Pages routing and background delivery", () => {
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(mutation).not.toHaveBeenCalled();
   });
-  it.each(["/demo", "/demo/", "/demo/index.html"])("does not forward the demo at %s", async (articleId) => {
-    expect((await post({ ...validBody, articleId })).status).toBe(204);
-    expect(mutation).not.toHaveBeenCalled();
+  it("forwards a demo visit under the demo's page id", async () => {
+    expect((await post({ ...validBody, articleId: "/demo" })).status).toBe(204);
+    expect(mutation).toHaveBeenCalledTimes(1);
+    expect(mutation.mock.calls[0][1]).toMatchObject({ articleId: "/demo" });
   });
+  it.each(["/demo/", "/demo/index.html", "/demo/missing.js"])(
+    "does not forward %s, which is no page id",
+    async (articleId) => {
+      expect((await post({ ...validBody, articleId })).status).toBe(204);
+      expect(mutation).not.toHaveBeenCalled();
+    },
+  );
 });

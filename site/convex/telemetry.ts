@@ -19,7 +19,7 @@ export const TELEMETRY = {
 };
 
 // The dynamic docs route publishes exactly the sidebar slugs.
-export const TRACKED_PAGES = new Set(["/", "/docs", ...DOC_SLUGS.map((slug) => `/docs/${slug}`), "/404"]);
+export const TRACKED_PAGES = new Set(["/", "/demo", "/docs", ...DOC_SLUGS.map((slug) => `/docs/${slug}`), "/404"]);
 const KNOWN_TYPES = new Set(["pageview", "scroll", "section", "dwell", "click", "outbound", "copy", "exit"]);
 
 const RecordSchema = z.record(z.string(), z.unknown());

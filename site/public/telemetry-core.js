@@ -26,6 +26,7 @@ export function randomId(random = Math.random) {
 /** Kept in step with the published docs and Convex allowlist by a test. */
 export const SITE_PATHS = [
   "/",
+  "/demo",
   "/docs",
   "/docs/getting-started",
   "/docs/deploy",

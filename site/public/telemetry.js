@@ -47,9 +47,42 @@ function stableId(store, key) {
   return id;
 }
 
-function shouldTrack(pageId) {
-  // A missing demo asset can be served the site's static 404 document.
-  if (!pageId || /^\/demo(?:\/|$)/.test(location.pathname)) {
+function isFramed() {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+// The owner's admin is on another origin, so it cannot set this origin's marker:
+// one visit with ?owner=1 sets it for this browser, ?owner=0 clears it. Returns
+// true for the ?owner=1 visit itself, which must not count even where storage
+// is unavailable and the marker could not be kept.
+function applyOwnerPreference() {
+  const url = new URL(location.href);
+  const owner = url.searchParams.get("owner");
+  if (owner !== "1" && owner !== "0") {
+    return false;
+  }
+  if (owner === "1") {
+    writeStore("localStorage", OWNER_KEY, "1");
+  } else {
+    try {
+      window.localStorage.removeItem(OWNER_KEY);
+    } catch {
+      /* nothing could have been stored either */
+    }
+  }
+  url.searchParams.delete("owner");
+  window.history.replaceState(window.history.state, "", url);
+  return owner === "1";
+}
+
+function shouldTrack(pageId, declaredPath) {
+  // Under /demo only the demo app itself, which declares /demo, counts: a
+  // missing demo asset can be answered with the site's static 404 document.
+  if (!pageId || (declaredPath !== "/demo" && /^\/demo(?:\/|$)/.test(location.pathname))) {
     return false;
   }
   if (window.__openworksTelemetryDisabled) {
@@ -70,9 +103,12 @@ function shouldTrack(pageId) {
 }
 
 function boot() {
+  if (isFramed() || applyOwnerPreference()) {
+    return;
+  }
   const declaredPath = document.querySelector("script[data-telemetry-page]")?.getAttribute("data-telemetry-page");
   const pageId = pageIdFromPath(declaredPath || location.pathname);
-  if (!shouldTrack(pageId)) {
+  if (!shouldTrack(pageId, declaredPath)) {
     return;
   }
   const sessionId = stableId("sessionStorage", SESSION_KEY);

@@ -166,7 +166,7 @@ describe("telemetry writer", () => {
   });
   it.each([
     { articleId: "../admin" },
-    { articleId: "/demo" },
+    { articleId: "/demo/" },
     { sessionId: "x".repeat(65) },
     { visitorId: "bad\nvisitor" },
     { events: [{ type: "unknown", ts: NOW }] },
