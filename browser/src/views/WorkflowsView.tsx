@@ -27,7 +27,7 @@ const row =
 type Parent = { runId: Id<"workflowRuns">; selection: Selection };
 
 export function WorkflowsView({ lang = "en" }: { lang?: UiLanguage }) {
-  const [slug, setSlug] = useState<string>();
+  const [slug, setSlug] = useState(() => new URLSearchParams(window.location.search).get("workflow") || undefined);
   const [draft, setDraft] = useState<WorkflowDocument>();
   const [fields, setFields] = useState<Fields>({});
   const [selection, select] = useState<Selection>({});

@@ -12,6 +12,22 @@
       rel="stylesheet"
     />
     <title>Openworks demo</title>
+    <style>
+      /* The homepage draws a 36px title bar over its full-viewport iframe. */
+      html[data-window="scaled"] #root {
+        --chrome: calc(var(--bar-top) + 36px);
+        position: absolute;
+        inset: var(--chrome) 0 0;
+        overflow: auto;
+      }
+      html[data-window="scaled"] aside[aria-label="Menu"] {
+        height: calc(100svh - var(--chrome));
+      }
+      /* Fit all six steps even at the editor's minimum fit zoom. */
+      html[data-window] [aria-label="Workflow canvas"] {
+        min-height: 448px;
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>

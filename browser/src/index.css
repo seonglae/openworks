@@ -10,9 +10,9 @@
   --color-ink-4: #736d63;
   --color-rule: #d5cfc5;
   --color-rule-light: #e5e0d6;
-  --color-rust: #b34a30;
-  --color-rust-deep: #a93a20;
-  --color-rust-dim: rgba(179, 74, 48, 0.08);
+  --color-rust: #2b2926;
+  --color-rust-deep: #1a1714;
+  --color-rust-dim: rgba(26, 23, 20, 0.06);
   --color-slate: #3d5a80;
   --color-slate-dim: rgba(61, 90, 128, 0.08);
   --color-ochre: #c49a3a;
@@ -47,15 +47,15 @@
   html.dark {
     --color-paper: #121212;
     --color-paper-warm: #1c1c1e;
-    --color-ink: #e8e2d8;
-    --color-ink-2: #c5bfb5;
-    --color-ink-3: #a39d92;
-    --color-ink-4: #8f897f;
-    --color-rule: #3a3530;
-    --color-rule-light: #2e2a26;
-    --color-rust: #e07058;
-    --color-rust-deep: #ef8261;
-    --color-rust-dim: rgba(224, 112, 88, 0.12);
+    --color-ink: #f5f5f5;
+    --color-ink-2: #dcdcdc;
+    --color-ink-3: #b4b4b4;
+    --color-ink-4: #9a9a9a;
+    --color-rule: #3a3a3a;
+    --color-rule-light: #2c2c2c;
+    --color-rust: #f5f5f5;
+    --color-rust-deep: #ffffff;
+    --color-rust-dim: rgba(232, 226, 216, 0.1);
     --color-slate: #6d8ab0;
     --color-slate-dim: rgba(109, 138, 176, 0.12);
     --color-ochre: #d4aa4a;

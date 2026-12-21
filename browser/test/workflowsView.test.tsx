@@ -83,6 +83,7 @@ const savedDoc = (): WorkflowDocument =>
   JSON.parse((convex.fn("workflows:save").mock.calls.at(-1)![0] as { doc: string }).doc);
 
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
   convex.queries.clear();
   convex.fns.clear();
   convex.queries.set("workflows:list", [row]);
@@ -163,6 +164,18 @@ describe("WorkflowsView", () => {
       targetType: "paper",
       scope: "global",
     });
+  });
+
+  it("opens the workflow from the URL on first render and lets the user change selection", async () => {
+    window.history.replaceState(null, "", "/?tab=workflows&workflow=review");
+    render(<WorkflowsView />);
+    expect(convex.fn("workflows:get")).toHaveBeenLastCalledWith({ slug: "review" });
+    expect(button("Review paper")).toHaveAttribute("aria-pressed", "true");
+    expect(group("agent draft")).toBeInTheDocument();
+
+    await click(button("New workflow"));
+    expect(button("Review paper")).toHaveAttribute("aria-pressed", "false");
+    expect(group("agent agent")).toBeInTheDocument();
   });
 
   it("lists saved workflows, loads the chosen document and inspects a node", async () => {

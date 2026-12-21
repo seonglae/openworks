@@ -1,0 +1,285 @@
+---
+const agents = ["codex", "antigravity", "claude"];
+---
+
+<div id="agents" data-tone="scene" aria-hidden="true" hidden>
+  {agents.map((agent) => (
+    <div class="agent" data-agent={agent}>
+      <svg viewBox="0 0 40 70" width="17" height="24">
+        <path
+          d="M1.5 1.5V53.5L15.5 56.5L21.5 67.5H29.5L28.5 46.5L38.5 39.5Z"
+          stroke-width="3"
+          stroke-linejoin="round"
+        />
+      </svg>
+      <span class="agent-tag">{agent}</span>
+      <span class="cursor-note">following you</span>
+    </div>
+  ))}
+</div>
+
+<style>
+  /* Anchor the field to the page so settled pointers scroll away with the
+     words they are reading. Clip the tags at the far right of the document. */
+  :global(body) {
+    position: relative;
+  }
+  #agents {
+    position: absolute;
+    inset: 0;
+    z-index: 9;
+    pointer-events: none;
+    overflow: clip;
+  }
+  .agent {
+    position: absolute;
+    top: 0;
+    left: 0;
+    will-change: transform;
+  }
+  .agent-tag,
+  .cursor-note {
+    translate: 0 var(--lift, 0px);
+  }
+  .cursor-note {
+    opacity: 0;
+  }
+  .following .cursor-note {
+    opacity: 1;
+    transition: opacity 180ms;
+  }
+  /* The cell descriptions start just below their titles. */
+  [data-tone="read"] .agent-tag {
+    top: -16px;
+  }
+  [data-tone="read"] .cursor-note {
+    top: -46px;
+  }
+  #agents :global(.remark) {
+    position: absolute;
+    animation: remark 3.4s ease-out forwards;
+  }
+  @keyframes remark {
+    0% {
+      opacity: 0;
+      transform: translateY(0) scale(0.94);
+    }
+    12% {
+      opacity: 1;
+      transform: translateY(-8px);
+    }
+    78% {
+      opacity: 1;
+      transform: translateY(-12px);
+    }
+    100% {
+      opacity: 0;
+      transform: translateY(-22px);
+    }
+  }
+</style>
+
+<script>
+  import { noteTop } from "../scripts/scene-math";
+  import { watchCursorTargets, type CursorView } from "../scripts/scenes";
+
+  const field = document.querySelector<HTMLElement>("#agents")!;
+  const lines: Record<string, string[]> = {
+    codex: ["reading", "referenced this", "left a comment", "disagrees"],
+    antigravity: ["subscribed", "watching this", "queued a run", "noted"],
+    claude: ["commented", "reading", "linked an experiment", "flagged"],
+  };
+
+  // Cache label geometry when the field appears or a font changes. Moving a
+  // pointer then only needs the link rectangles collected by the scroll engine.
+  function label(el: HTMLElement) {
+    const box = { left: 0, top: 0, width: 0, height: 0 };
+    new ResizeObserver(() => {
+      box.left = el.offsetLeft;
+      box.top = el.offsetTop;
+      box.width = el.offsetWidth;
+      box.height = el.offsetHeight;
+    }).observe(el);
+    return box;
+  }
+
+  const agents = [...field.querySelectorAll<HTMLElement>(".agent")].map((el) => ({
+    el,
+    tag: label(el.querySelector<HTMLElement>(".agent-tag")!),
+    note: label(el.querySelector<HTMLElement>(".cursor-note")!),
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    tx: 0,
+    ty: 0,
+    until: 0,
+  }));
+  type Agent = (typeof agents)[number];
+  let view: CursorView;
+  let last = 0;
+  let frame = 0;
+  let following: Agent | undefined;
+  let cooldown = 0;
+  const pointer = { x: 0, y: 0 };
+  const remarks = new Map<HTMLElement, () => void>();
+
+  function aim(agent: Agent, now: number, index?: number) {
+    // Keep the name tags apart when several targets share a row.
+    const free = view.targets.filter((rect) =>
+      agents.every(
+        (other) =>
+          other === agent ||
+          other.el.hidden ||
+          other.tx < rect.left - 90 ||
+          other.tx > rect.right + 90 ||
+          Math.abs(other.ty - view.y - rect.bottom) > 48,
+      ),
+    );
+    const choices = free.length && index === undefined ? free : view.targets;
+    const rect = choices[(index ?? Math.floor(Math.random() * choices.length)) % choices.length];
+    const x = view.tone === "read" && rect.width < 260 ? 0.82 + Math.random() * 0.17 : 0.06 + Math.random() * 0.88;
+    agent.tx = Math.min(view.width - 110, rect.left + rect.width * x);
+    agent.ty = view.y + rect.bottom - (view.tone === "scene" ? 8 : rect.height * 0.35);
+    agent.until = now + 1800 + Math.random() * 2800;
+  }
+
+  function placeLabels(agent: Agent) {
+    const { tag, note, x, y } = agent;
+    const pointerY = y - view.y;
+    const first = agent === following ? note : tag;
+    const box = {
+      left: x + first.left,
+      top: pointerY + first.top,
+      width: Math.max(first.width, tag.width),
+      height: tag.top + tag.height - first.top,
+    };
+    const lift = noteTop(box, pointerY, view.links) - box.top;
+    agent.el.style.setProperty("--lift", `${lift}px`);
+  }
+
+  function leaveNote(agent: Agent) {
+    const options = lines[agent.el.dataset.agent!];
+    const note = document.createElement("span");
+    note.className = "cursor-note remark";
+    note.textContent = options[Math.floor(Math.random() * options.length)];
+    field.append(note);
+    // Include the entire upward drift of the remark in its collision box.
+    const drift = 22;
+    const left = agent.x + 12;
+    const y = agent.y;
+    const width = note.offsetWidth;
+    const height = note.offsetHeight + drift;
+    note.style.left = `${left}px`;
+    const place = () => {
+      const pointerY = y - view.y;
+      const top = pointerY - (view.tone === "read" ? 48 : 26) - drift;
+      const safeTop = noteTop({ left, top, width, height }, pointerY, view.links);
+      note.style.top = `${view.y + safeTop + drift}px`;
+    };
+    place();
+    remarks.set(note, place);
+    note.addEventListener(
+      "animationend",
+      () => {
+        remarks.delete(note);
+        note.remove();
+      },
+      { once: true },
+    );
+  }
+
+  function release(now: number) {
+    if (!following) return;
+    following.el.classList.remove("following");
+    if (view.targets.length) aim(following, now);
+    following = undefined;
+    cooldown = now + 8000;
+  }
+
+  addEventListener(
+    "pointermove",
+    (event) => {
+      if (field.hidden) return;
+      pointer.x = event.clientX;
+      pointer.y = event.clientY;
+      const now = performance.now();
+      if (following || now < cooldown) return;
+      following = agents.find(
+        (agent) => !agent.el.hidden && Math.hypot(agent.x - pointer.x, agent.y - view.y - pointer.y) < 90,
+      );
+      if (following) {
+        following.until = now + 3000;
+        following.el.classList.add("following");
+      }
+    },
+    { passive: true },
+  );
+  document.addEventListener("pointerleave", () => release(performance.now()));
+
+  function step(now: number) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (following && now >= following.until) release(now);
+    for (const agent of agents) {
+      if (agent.el.hidden) continue;
+      if (agent === following) {
+        agent.x = pointer.x + 28;
+        agent.y = view.y + pointer.y + 28;
+        agent.vx = agent.vy = 0;
+      } else {
+        if (now > agent.until && Math.hypot(agent.tx - agent.x, agent.ty - agent.y) < 40) {
+          if (Math.random() < 0.45) leaveNote(agent);
+          aim(agent, now);
+        }
+        // Damping keeps the pointers from bouncing past small targets.
+        agent.vx += ((agent.tx - agent.x) * 2.4 - agent.vx * 3) * dt;
+        agent.vy += ((agent.ty - agent.y) * 2.4 - agent.vy * 3) * dt;
+        agent.x += agent.vx * dt;
+        agent.y += agent.vy * dt;
+      }
+      placeLabels(agent);
+      agent.el.style.transform = `translate3d(${agent.x}px, ${agent.y}px, 0)`;
+    }
+    frame = requestAnimationFrame(step);
+  }
+
+  watchCursorTargets((next) => {
+    view = next;
+    if (!view.targets.length) {
+      if (field.hidden) return;
+      release(performance.now());
+      field.hidden = true;
+      cancelAnimationFrame(frame);
+      for (const note of remarks.keys()) note.remove();
+      remarks.clear();
+      return;
+    }
+
+    if (field.dataset.tone !== view.tone) field.dataset.tone = view.tone;
+    // The hero moves under a settled remark while the visitor scrolls.
+    for (const place of remarks.values()) place();
+    const now = performance.now();
+    agents.forEach((agent, i) => {
+      if (agent === following) return;
+      // The sticky essay heading may be the only target for several screens.
+      const entering = field.hidden || agent.el.hidden;
+      agent.el.toggleAttribute("hidden", i >= view.targets.length);
+      if (agent.el.hidden) return;
+      if (entering || agent.ty < view.y || agent.ty > view.y + view.height) {
+        aim(agent, now, i);
+        if (entering || Math.abs(agent.y - agent.ty) > view.height) {
+          agent.x = agent.tx;
+          agent.y = agent.ty;
+          agent.vx = agent.vy = 0;
+          agent.until = now + 900 + i * 800;
+        }
+      }
+    });
+    if (field.hidden) {
+      field.hidden = false;
+      last = now;
+      frame = requestAnimationFrame(step);
+    }
+  });
+</script>

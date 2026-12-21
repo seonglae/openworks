@@ -1,109 +1,55 @@
 @import url("https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css");
 @import url("https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap");
 
-/* Two inks on warm paper, not a repaint: body copy stays near-black, and rust,
-   sage and ochre mark structure. The three are the app's own accents
-   (--color-rust / -sage / -ochre in browser/src/index.css, shared with quire),
-   so the site is not introducing a fourth palette to the product it is
-   describing. Rust is the accent here because it is the accent there; a var
-   named for a colour it no longer holds is the bug this file already fixed
-   once, when ochre was #5c5c5c. */
 :root {
-  --color-paper: #faf8f4;
-  --color-paper-warm: #f7f4ef;
-  --color-ink: #1a1714;
-  --color-ink-2: #4a4540;
-  --color-ink-3: #655f56;
-  --color-ink-4: #736d63;
-  --color-rule: #d5cfc5;
-  --color-rule-light: #e5e0d6;
-  --color-rust: #b34a30;
-  --color-rust-dim: rgba(179, 74, 48, 0.08);
-  --color-slate: #3d5a80;
-  --color-slate-dim: rgba(61, 90, 128, 0.08);
-  --color-charcoal: #2d2926;
-  --color-sage: #5a7a5a;
-  --color-sage-dim: rgba(90, 122, 90, 0.08);
-  --color-ochre: #c49a3a;
-  --color-ochre-dim: rgba(196, 154, 58, 0.08);
-  --color-accept: #2e8a52;
-  --color-decline: #c8372d;
-  --bg: var(--color-paper);
-  --bg-sub: var(--color-paper-warm);
-  --ink: var(--color-ink);
-  --ink-2: var(--color-ink-2);
-  --ink-3: var(--color-ink-3);
-  --ink-4: var(--color-ink-4);
-  --line: var(--color-rule);
-  --rust: var(--color-rust);
-  --sage: var(--color-sage);
-  --ochre: var(--color-ochre);
-  --rust-dim: var(--color-rust-dim);
-  --rust-edge: rgba(179, 74, 48, 0.32);
-  /* One hue at three tints rather than three hues: a six-blade pinwheel is
-     where unrelated hues show worst, because every blade argues with its
-     neighbour. These are the favicon's own three, so the card, the tab icon
-     and the app icon are one object rather than three drawings of it. */
-  --blade-1: #a93a20;
-  --blade-2: #ef7d52;
-  --blade-3: #cf5435;
-  /* Frosted tiers. The tint derives from the page ground rather than being a
-     colour of its own, so only the ambient wash underneath supplies hue and a
-     theme flip carries the whole system along. Same shape the app uses. */
-  --glass-blur: 20px;
-  --glass-saturate: 180%;
-  --glass-tint: color-mix(in srgb, var(--bg) 62%, transparent);
-  --glass-tint-strong: color-mix(in srgb, var(--bg) 84%, transparent);
-  --glass-border: color-mix(in srgb, var(--ink) 12%, transparent);
-  --glass-highlight: rgba(255, 255, 255, 0.5);
-  --wash: 0.55;
+  --bg: #faf8f4;
+  --bg-sub: #f7f4ef;
+  --ink: #1a1714;
+  --ink-2: #4a4540;
+  --ink-3: #655f56;
+  --ink-4: #736d63;
+  --line: #d5cfc5;
+  --accent: #2b2926;
+  --accent-dim: rgba(26, 23, 20, 0.06);
+  --codex: #3d5a80;
+  --claude: #b8892c;
+  --antigravity: #5a7a5a;
+  --blade-1: var(--ink);
+  --blade-2: var(--ink-2);
+  --blade-3: var(--ink-3);
   --mono: "IBM Plex Mono", "Menlo", monospace;
   --sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --serif: "Instrument Serif", Georgia, serif;
 }
-/* The accents lift rather than invert: the same three hues at a lightness
-   that clears 4.5:1 on the dark ground, so nothing has to branch below. */
-:root[data-theme="dark"] {
-  --color-paper: #121212;
-  --color-paper-warm: #1c1c1e;
-  --color-ink: #e8e2d8;
-  --color-ink-2: #c5bfb5;
-  --color-ink-3: #a39d92;
-  --color-ink-4: #8f897f;
-  --color-rule: #3a3530;
-  --color-rule-light: #2e2a26;
-  --color-rust: #e07058;
-  --color-rust-dim: rgba(224, 112, 88, 0.12);
-  --color-slate: #6d8ab0;
-  --color-slate-dim: rgba(109, 138, 176, 0.12);
-  --color-charcoal: #e8e2d8;
-  --color-sage: #7a9a7a;
-  --color-sage-dim: rgba(122, 154, 122, 0.12);
-  --color-ochre: #d4aa4a;
-  --color-ochre-dim: rgba(212, 170, 74, 0.12);
-  --color-accept: #5cc48a;
-  --color-decline: #f0705f;
+
+/* Reading sections and the footer inherit the light root. */
+:root[data-theme="dark"],
+[data-tone="scene"] {
   color-scheme: dark;
-  --bg: var(--color-paper);
-  --bg-sub: var(--color-paper-warm);
-  --ink: var(--color-ink);
-  --ink-2: var(--color-ink-2);
-  --ink-3: var(--color-ink-3);
-  --ink-4: var(--color-ink-4);
-  --line: var(--color-rule);
-  --rust: var(--color-rust);
-  --sage: var(--color-sage);
-  --ochre: var(--color-ochre);
-  --rust-dim: var(--color-rust-dim);
-  --rust-edge: rgba(224, 112, 88, 0.42);
-  --blade-1: #d9603e;
-  --blade-2: #ef8261;
-  --blade-3: #e07058;
-  --glass-tint: color-mix(in srgb, var(--bg) 52%, transparent);
-  --glass-tint-strong: color-mix(in srgb, var(--bg) 78%, transparent);
-  --glass-border: color-mix(in srgb, #fff 11%, transparent);
-  --glass-highlight: rgba(255, 255, 255, 0.06);
-  --wash: 0.4;
+  --bg: #0b0b0c;
+  --bg-sub: #151517;
+  --ink: #f5f5f5;
+  --ink-2: #dcdcdc;
+  --ink-3: #b4b4b4;
+  --ink-4: #9a9a9a;
+  --line: #2c2c2e;
+  --accent: #f5f5f5;
+  --accent-dim: rgba(245, 245, 245, 0.08);
+  --codex: #7fa3d6;
+  --claude: #e0b45c;
+  --antigravity: #86b386;
+  --blade-1: #f5f5f5;
+  --blade-2: #c8c8c8;
+  --blade-3: #9a9a9a;
+}
+[data-agent="codex"] {
+  --hue: var(--codex);
+}
+[data-agent="claude"] {
+  --hue: var(--claude);
+}
+[data-agent="antigravity"] {
+  --hue: var(--antigravity);
 }
 
 * {
@@ -115,264 +61,95 @@ html {
   -webkit-text-size-adjust: 100%;
   scroll-behavior: smooth;
 }
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: var(--sans);
-  font-size: 16px;
-  line-height: 1.65;
+  font: 16px/1.65 var(--sans);
   -webkit-font-smoothing: antialiased;
 }
-/* Glass over a flat white is just a grey box: the tiers need something with
-   hue in it to blur. A fixed wash of the three accents, well under the text,
-   at an opacity that leaves body copy at full contrast. Fixed rather than
-   scrolling so it reads as light in the room rather than a decorated page. */
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  opacity: var(--wash);
-  background:
-    radial-gradient(62% 55% at 12% 0%, color-mix(in srgb, var(--rust) 34%, transparent), transparent 62%),
-    radial-gradient(58% 50% at 96% 6%, color-mix(in srgb, var(--sage) 26%, transparent), transparent 60%),
-    radial-gradient(64% 58% at 88% 96%, color-mix(in srgb, var(--rust) 22%, transparent), transparent 62%),
-    radial-gradient(54% 46% at 4% 92%, color-mix(in srgb, var(--ochre) 20%, transparent), transparent 62%);
-}
-
 .wrap {
-  max-width: 860px;
+  max-width: 1248px;
   margin: 0 auto;
-  padding: 0 24px;
+  padding: 0 clamp(20px, 4vw, 48px);
 }
-/* The rule under a link carries the colour and the text does not, so a
-   paragraph with six links in it still reads as a paragraph. Hovering moves
-   the colour up into the word. */
 a {
   color: var(--ink);
   text-decoration: none;
-  border-bottom: 1px solid var(--rust-edge);
+  border-bottom: 1px solid var(--line);
 }
 a:hover {
-  color: var(--rust);
-  border-bottom-color: var(--rust);
+  color: var(--accent);
+  border-bottom-color: var(--accent);
 }
-
-/* ---- masthead ---- */
-/* Translucent and blurred with no sheen, so it reads as part of the frame
-   rather than a card floating on it. Opaque, it cut a hard band across the
-   wash every time the page scrolled under it. */
-header {
-  border-bottom: 1px solid var(--glass-border);
-  position: sticky;
-  top: 0;
-  background: var(--glass-tint);
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  z-index: 10;
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 4px;
 }
-.bar {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  height: 62px;
+h1,
+h2,
+h3,
+p,
+figure,
+pre {
+  margin: 0;
 }
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  border: 0;
-}
-.brand svg {
-  width: 26px;
-  height: 26px;
-  display: block;
-}
-.brand span {
+h1,
+h2 {
   font-family: var(--serif);
-  font-size: 23px;
-  letter-spacing: -0.01em;
-}
-/* Scoped to the masthead. A bare `nav` also claimed the docs sidebar, which
-   is a nav too, and laid its three groups out in a row across the prose. */
-header nav {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-  gap: 22px;
-}
-header nav a {
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.06em;
-  color: var(--rust);
-  border: 0;
-}
-header nav a:hover {
-  color: var(--ink);
-}
-/* The mark, not the word: at 11px "github" reads as one more section anchor,
-   and it is the only link that leaves the site. */
-header nav a.icon {
-  display: flex;
-  align-items: center;
-}
-header nav a.icon svg {
-  width: 17px;
-  height: 17px;
-  display: block;
-  fill: currentColor;
-}
-#theme {
-  background: none;
-  border: 1px solid var(--line);
-  border-radius: 9999px;
-  color: var(--ink-3);
-  cursor: pointer;
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.1em;
-  padding: 5px 9px;
-}
-#theme:hover {
-  color: var(--rust);
-  border-color: var(--rust-edge);
-}
-/* At phone width the wordmark and six controls need about 476px, so the page
-   scrolled sideways and the theme button sat off screen. The section anchors
-   go first: they point down the page a phone is already scrolling. */
-@media (max-width: 520px) {
-  header nav {
-    gap: 16px;
-  }
-  header nav a.anchor {
-    display: none;
-  }
-}
-
-/* ---- hero ---- */
-.hero {
-  padding: 84px 0 56px;
-}
-
-.demo {
-  margin: 0 0 72px;
-}
-/* The embed sits on the frosted tier rather than a hairline box, so the app
-   inside reads as a running window and not a figure. No drop shadow: the
-   frame is overflow-hidden for its radius, which clips one into a square
-   halo on WebKit. */
-.demo-frame {
-  border-radius: 11px;
-  overflow: hidden;
-  background: var(--glass-tint);
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 0 var(--glass-highlight);
-}
-/* A window chrome, drawn rather than screenshotted, so the iframe below it
-   reads as an application and the reader knows to click into it. */
-.demo-bar {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--glass-border);
-}
-.demo-bar span {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--rust-edge);
-}
-.demo-bar em {
-  margin-left: 6px;
-  font-family: var(--mono);
-  font-size: 11px;
-  font-style: normal;
-  letter-spacing: 0.02em;
-  color: var(--ink-3);
-}
-.demo-frame iframe {
-  display: block;
-  width: 100%;
-  height: min(74vh, 660px);
-  border: 0;
-  background: var(--bg);
-}
-.demo figcaption {
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.02em;
-  color: var(--ink-3);
-  margin-top: 12px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
 }
 h1 {
-  font-family: var(--serif);
   font-size: clamp(44px, 8vw, 76px);
-  line-height: 1.02;
-  letter-spacing: -0.02em;
-  margin: 0 0 22px;
-  font-weight: 400;
 }
-.lede {
-  font-size: clamp(17px, 2.4vw, 20px);
+h2 {
+  font-size: 3rem;
+}
+h3 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+p {
+  margin-bottom: 18px;
   color: var(--ink-2);
-  max-width: 40em;
-  margin: 0 0 30px;
 }
-.claims {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 0 0 34px;
-  padding: 0;
-  list-style: none;
+p strong,
+li strong {
+  color: var(--ink);
 }
-.claims li {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.08em;
+code,
+pre {
+  font: 0.92em var(--mono);
+}
+p code,
+li code {
+  background: var(--bg-sub);
   border: 1px solid var(--line);
-  border-radius: 9999px;
-  padding: 6px 11px;
-  color: var(--ink-2);
-}
-/* The colour is a mark beside the claim rather than the claim itself: sage
-   at this size and weight does not clear AA once it sits on a tint. */
-.claims li::before {
-  content: "";
-  width: 5px;
-  height: 5px;
-  border-radius: 1px;
-  background: var(--sage);
-  flex: none;
-}
-.cta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--accent);
 }
 .btn {
   display: inline-flex;
+  justify-content: center;
   align-items: center;
   gap: 8px;
-  border: 1px solid var(--rust);
-  background: var(--rust);
+  padding: 12px 20px;
+  cursor: pointer;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
   color: var(--bg);
-  padding: 11px 20px;
-  border-radius: 9999px;
-  font-size: 14px;
-  font-weight: 500;
+  font: 500 14px/1.45 var(--sans);
 }
-/* The homepage draws a vendor mark inline rather than loading the vendor's own
-   button image: it inherits the theme and costs the landing page no second
-   origin. The docs keep the image, being markdown that GitHub renders too. */
 .btn svg {
   width: 12px;
   height: 12px;
@@ -382,198 +159,973 @@ h1 {
 .btn:hover {
   opacity: 0.84;
   color: var(--bg);
-  border-bottom-color: var(--rust);
 }
 .btn-ghost {
-  background: none;
+  background: transparent;
+  border-color: color-mix(in srgb, var(--ink) 32%, transparent);
   color: var(--ink);
-  border-color: var(--rust-edge);
 }
 .btn-ghost:hover {
-  color: var(--rust);
-  border-color: var(--rust);
+  border-color: var(--ink);
+  color: var(--ink);
   opacity: 1;
 }
-.note {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-3);
-}
 
-/* ---- sections ---- */
-section {
-  padding: 52px 0;
-  border-top: 1px solid var(--line);
-}
-h2 {
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.08em;
+/* ---- masthead ---- */
+header {
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 10;
   color: var(--ink);
-  font-weight: 500;
-  margin: 0 0 26px;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  backdrop-filter: blur(20px);
+  border-bottom: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
 }
-h3 {
-  font-size: 17px;
-  margin: 0 0 6px;
-  font-weight: 600;
+header:not([data-tone]) + main {
+  margin-top: 64px;
+}
+.bar,
+.brand,
+header nav,
+header nav .icon {
+  display: flex;
+  align-items: center;
+}
+.bar {
+  height: 63px;
+  justify-content: space-between;
+  gap: 12px;
+}
+.brand {
+  gap: 10px;
+  border: 0;
+  font: 24px var(--serif);
   letter-spacing: -0.01em;
 }
-p {
-  margin: 0 0 18px;
+.brand svg {
+  width: 26px;
+  height: 26px;
+}
+header nav {
+  gap: clamp(16px, 2.6vw, 32px);
+}
+header nav a {
+  font: 12px var(--mono);
   color: var(--ink-2);
-  max-width: 42em;
+  border: 0;
 }
-p strong,
-li strong {
+header nav a:hover {
   color: var(--ink);
-  font-weight: 600;
 }
-
-figure {
-  margin: 0;
+header nav .icon svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
 }
-figure img {
-  width: 100%;
-  height: auto;
-  display: block;
+#theme {
+  background: none;
   border: 1px solid var(--line);
-  border-radius: 6px;
-}
-/* The app has the page's own two themes, so the shot follows the toggle
-   rather than sitting on the wrong ground in one of them. Both files are
-   the same frame, so the swap changes colour and nothing else. */
-figure img.dark-only {
-  display: none;
-}
-:root[data-theme="dark"] figure img.light-only {
-  display: none;
-}
-:root[data-theme="dark"] figure img.dark-only {
-  display: block;
-}
-figcaption {
-  font-size: 13px;
+  border-radius: 999px;
   color: var(--ink-3);
-  margin-top: 11px;
-  max-width: 44em;
+  cursor: pointer;
+  font: 11px var(--mono);
+  letter-spacing: 0.1em;
+  padding: 5px 9px;
 }
-
-.grid {
-  display: grid;
-  gap: 1px;
-  background: var(--glass-border);
-  border: 1px solid var(--glass-border);
-  border-radius: 8px;
-  overflow: hidden;
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+#theme:hover {
+  color: var(--accent);
+  border-color: var(--accent);
 }
-@media (min-width: 640px) {
-  .grid {
-    grid-template-columns: 1fr 1fr;
+@media (max-width: 660px) {
+  header nav .anchor {
+    display: none;
+  }
+  header nav {
+    gap: 14px;
   }
 }
-/* An inset rule rather than a border-top: the grid draws its own hairlines
-   out of a 1px gap, and a real border would land beside one and read as two.
-   Three hues on a 3n cycle across two columns, so no cell sits next to its
-   own colour in either direction. */
-.cell {
-  background: var(--glass-tint-strong);
-  padding: 20px 22px;
-  box-shadow: inset 0 2px 0 var(--rust);
+@media (min-width: 352px) {
+  header nav a[href="#workflows"] {
+    display: inline;
+  }
 }
-.cell:nth-child(3n + 2) {
-  box-shadow: inset 0 2px 0 var(--sage);
+@media (max-width: 360px) {
+  .brand {
+    gap: 5px;
+    font-size: 21px;
+  }
+  header nav {
+    gap: 10px;
+  }
 }
-.cell:nth-child(3n) {
-  box-shadow: inset 0 2px 0 var(--ochre);
+
+.homepage > section {
+  color: var(--ink);
+  background: var(--bg);
+}
+
+/* ---- hero ---- */
+.hero {
+  padding: 84px 0 56px;
+}
+.hero h1 {
+  margin-bottom: 22px;
+}
+#top {
+  --p: 0;
+  position: relative;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  overflow: clip;
+  text-align: center;
+  padding: 112px 20px 104px;
+  isolation: isolate;
+}
+.glows,
+#top::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+#top::before {
+  content: "";
+  background: radial-gradient(circle, var(--ink) 0.7px, transparent 1px) center / 22px 22px;
+  mask-image: linear-gradient(black 62%, transparent);
+  opacity: 0.1;
+}
+.glows {
+  mask-image: linear-gradient(black 72%, transparent);
+}
+.glows span {
+  position: absolute;
+  width: 78vw;
+  height: 92%;
+  background: radial-gradient(closest-side, var(--hue), transparent);
+  opacity: 0.12;
+}
+.glows span:first-child {
+  left: -21%;
+  top: -19%;
+}
+.glows span:nth-child(2) {
+  right: -20%;
+  top: -7%;
+  animation-delay: -8s;
+}
+.glows span:last-child {
+  bottom: -35%;
+  left: 6%;
+  animation-delay: -14s;
+}
+[data-motion] .glows span {
+  animation-name: drift;
+  animation-duration: 19s;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+  animation-timing-function: ease-in-out;
+}
+@keyframes drift {
+  from {
+    transform: translate3d(-7%, -6%, 0);
+  }
+  to {
+    transform: translate3d(10%, 12%, 0);
+  }
+}
+.hero-copy {
+  width: 100%;
+  min-width: 0;
+}
+[data-motion] .hero-copy {
+  transform: translateY(calc(-8vh * var(--p))) scale(calc(1 - 0.08 * var(--p)));
+  opacity: calc(1 - var(--p));
+}
+.eyebrow {
+  display: inline-block;
+  background: var(--accent-dim);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 8px 15px;
+  font: 12px/1.5 var(--mono);
+  text-wrap: balance;
+}
+.eyebrow:hover {
+  border-color: var(--ink-3);
+}
+.hero-copy h1 {
+  width: fit-content;
+  margin: clamp(24px, 4vh, 44px) auto 24px;
+  font-size: clamp(3.5rem, 8vw, 7.5rem);
+  line-height: 0.95;
+  text-wrap: balance;
+}
+.lede {
+  font-size: clamp(17px, 1.45vw, 20px);
+  max-width: 40rem;
+  color: var(--ink-2);
+}
+.hero-copy .lede {
+  margin: 0 auto;
+  text-wrap: pretty;
+}
+.claims {
+  width: fit-content;
+  font: 12px/1.8 var(--mono);
+  margin: 22px auto 32px;
+  text-wrap: balance;
+}
+.cta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.note {
+  margin-left: 6px;
+  font: 11px var(--mono);
+  color: var(--ink-3);
+}
+.scroll-cue {
+  position: absolute;
+  bottom: 0;
+  font: 11px var(--mono);
+  color: var(--ink-3);
+  border: 0;
+  opacity: clamp(0, 1 - var(--p) * 12, 1);
+}
+.scroll-cue::after {
+  content: "";
+  display: block;
+  width: 1px;
+  height: clamp(24px, 5vh, 60px);
+  margin: 10px auto 0;
+  background: currentColor;
+}
+@media (max-width: 640px) {
+  #top {
+    padding-block: 92px 84px;
+  }
+  .cta {
+    gap: 8px;
+  }
+  .note {
+    margin: 6px 0 0;
+    flex-basis: 100%;
+  }
+  .cta .btn {
+    padding: 11px 10px;
+    font-size: 13px;
+  }
+  .eyebrow {
+    font-size: 11px;
+  }
+}
+@media (max-width: 364px) {
+  .cta .btn:first-child {
+    flex-basis: 100%;
+  }
+}
+
+/* ---- workflow ---- */
+.workflow-layout {
+  padding-block: 96px 48px;
+}
+.rail,
+.scene-cursors {
+  display: none;
+}
+.graph-scroll {
+  overflow-x: auto;
+  margin: 0 -20px;
+  padding: 32px 20px 12px;
+}
+.graph {
+  position: relative;
+  min-width: 42rem;
+  height: 416px;
+}
+.edges,
+.scene-cursors,
+.scene-cursor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.edges text {
+  fill: var(--ink-2);
+  font: 11px var(--mono);
+}
+.edges circle {
+  fill: var(--hue);
+  filter: drop-shadow(0 0 5px var(--hue));
+  opacity: 0;
+}
+.node-wrap {
+  position: absolute;
+  width: var(--card-w);
+  height: var(--card-h);
+}
+.node {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 100%;
+  padding: clamp(10px, 1.1vw, 18px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg-sub);
+}
+.kind,
+.step-number,
+.rail a,
+.workflow-layout figcaption {
+  font: 12px/1.5 var(--mono);
+  color: var(--ink-3);
+}
+.node strong {
+  font-size: clamp(20px, 1.8vw, 26px);
+  line-height: 1.2;
+  font-weight: 500;
+  margin: 2px 0 10px;
+  letter-spacing: -0.025em;
+}
+.node-summary {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+.provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 20px;
+  font: 10px/1.5 var(--mono);
+  background: var(--accent-dim);
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+.provider::before,
+.rail a::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hue);
+}
+.inspector {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 12px);
+  z-index: 3;
+  width: max-content;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 18px;
+  background: var(--bg-sub);
+  color: var(--ink);
+  box-shadow: 0 12px 36px rgb(0 0 0 / 16%);
+  font: 12px/1.45 var(--mono);
+  opacity: 0;
+  pointer-events: none;
+}
+.right .inspector {
+  left: auto;
+  right: calc(100% + 12px);
+}
+.bottom .inspector {
+  bottom: 0;
+  top: auto;
+}
+.node:is(:hover, :focus) + .inspector {
+  opacity: 1;
+}
+.graph:has(.node:hover) .node:not(:hover) + .inspector {
+  opacity: 0;
+}
+.workflow-layout figcaption {
+  margin: 14px auto 0;
+  text-align: center;
+  text-wrap: balance;
+  font-size: 11px;
+}
+.captions {
+  list-style: none;
+  padding: 0;
+  margin: 56px 0 0;
+}
+.captions li {
+  scroll-margin-top: 92px;
+  margin: 0 auto 48px;
+  max-width: 40rem;
+}
+.captions h3 {
+  font: 400 clamp(2.25rem, 3.8vw, 3.75rem)/1.02 var(--serif);
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+  margin: 16px 0 20px;
+}
+.captions p {
+  font-size: clamp(16px, 1.3vw, 19px);
+  text-wrap: pretty;
+}
+.workflow-actions {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 24px;
+}
+[data-copy] {
+  padding-inline: 14px;
+}
+[data-copy] code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+}
+[data-copy] svg {
+  stroke: currentColor;
+  stroke-width: 1.5;
+  fill: none;
+  width: 16px;
+  height: 16px;
+}
+.copy-status {
+  position: absolute;
+  top: calc(100% + 6px);
+  font: 11px var(--mono);
+}
+[data-motion] #workflows {
+  height: 600vh;
+  overflow-x: clip;
+}
+[data-motion] .stage {
+  position: sticky;
+  top: 0;
+  height: 100svh;
+  display: grid;
+  align-items: center;
+}
+[data-motion] .workflow-layout {
+  position: relative;
+  width: 100%;
+  display: grid;
+  align-items: center;
+  grid-template-columns: 36% minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  padding-block: 64px 0;
+}
+[data-motion] .rail {
+  position: absolute;
+  grid-area: 1 / 1 / 3;
+  right: calc(100% + 32px);
+  display: grid;
+  width: max-content;
+}
+.rail a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--ink-4);
+  font-size: 11px;
+  padding: 10px 0;
+  border: 0;
+}
+.rail a::before {
+  background: transparent;
+  border: 1px solid currentColor;
+}
+.rail a:is([aria-current], :hover) {
+  color: var(--ink);
+}
+.rail a[aria-current]::before {
+  background: currentColor;
+}
+@media (max-width: 1360px) {
+  [data-motion] .rail {
+    right: 100%;
+  }
+  .rail a {
+    width: min(4vw, 48px);
+    justify-content: center;
+    font-size: 0;
+    gap: 0;
+  }
+}
+[data-motion] .workflow-layout h2 {
+  grid-area: 1 / 1;
+  align-self: end;
+  font: 12px/1.5 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  margin-bottom: 8px;
+}
+[data-motion] .captions {
+  display: grid;
+  grid-area: 2 / 1;
+  align-self: start;
+  padding-right: clamp(28px, 4vw, 72px);
+  margin: 0;
+}
+[data-motion] .captions li {
+  grid-area: 1 / 1;
+  margin: 0;
+  opacity: 0;
+  transition: opacity 300ms;
+  pointer-events: none;
+}
+[data-motion] .captions .current {
+  opacity: 1;
+  pointer-events: auto;
+}
+[data-motion] .workflow-layout figure {
+  grid-area: 1 / 2 / 3;
+  min-width: 0;
+}
+[data-motion] .graph-scroll {
+  overflow: visible;
+  margin: 0;
+  padding: 0;
+}
+[data-motion] .graph {
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  aspect-ratio: var(--graph-ratio);
+}
+[data-motion] .node {
+  opacity: 0.28;
+  transition: opacity 300ms;
+}
+[data-motion] .node[aria-current] {
+  opacity: 1;
+}
+[data-motion] .node::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--hue);
+  border-radius: inherit;
+  box-shadow: 0 0 40px color-mix(in srgb, var(--hue) 30%, transparent);
+  opacity: 0;
+  transition: opacity 300ms;
+}
+[data-motion] .node[aria-current]::before {
+  opacity: 1;
+}
+[data-motion] .edges .current {
+  animation: handoff 700ms ease-in-out;
+}
+@keyframes handoff {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0);
+  }
+  12%,
+  88% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--dx), var(--dy));
+  }
+}
+
+/* Each pointer has a graph-sized coordinate system. A percentage transform
+   reaches the same corner of the card at every stage width. */
+[data-motion] .scene-cursors {
+  display: block;
+  z-index: 1;
+}
+.agent svg,
+.scene-cursor svg {
+  fill: var(--hue);
+  stroke: var(--bg);
+}
+.agent-tag,
+.cursor-note {
+  position: absolute;
+  white-space: nowrap;
+  font: 11px/1.5 var(--mono);
+}
+.agent-tag {
+  left: 15px;
+  top: 21px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--bg);
+  background: var(--hue);
+}
+.cursor-note {
+  left: 12px;
+  top: -32px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: var(--bg-sub);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.scene-cursor {
+  opacity: 0;
+  transform: translate(20%, 30%);
+  transition:
+    transform 600ms ease,
+    opacity 300ms;
+}
+.scene-cursor .cursor-note {
+  opacity: 0;
+}
+[data-step="1"] .scene-cursor:first-child {
+  opacity: 1;
+  transform: translate(53%, 32%);
+}
+[data-step="1"] .drafting {
+  top: 46px;
+  opacity: 1;
+}
+[data-step="2"] .scene-cursor {
+  opacity: 1;
+  transform: translate(84%, 1%);
+}
+[data-step="2"] .scene-cursor:nth-child(2) {
+  transform: translate(72%, 27%);
+}
+[data-step="2"] .scene-cursor:last-child {
+  transform: translate(93%, 34%);
+}
+.scene-cursor:not(:first-child) .agent-tag,
+.scene-cursor:not(:first-child) .cursor-note {
+  left: auto;
+  right: calc(100% - 4px);
+}
+.scene-cursor:last-child .cursor-note {
+  top: 46px;
+}
+[data-step="3"] .lead {
+  display: none;
+}
+[data-step="2"] .reviewing {
+  animation: comment 1.7s 600ms both;
+}
+[data-step="2"] .scene-cursor:nth-child(2) .reviewing {
+  animation-delay: 2.3s;
+}
+[data-step="2"] .scene-cursor:last-child .reviewing {
+  animation-delay: 4s;
+}
+@keyframes comment {
+  0%,
+  100% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  12%,
+  88% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+[data-step="3"] .scene-cursor:last-child {
+  opacity: 1;
+  transform: translate(92%, 82%);
+}
+
+/* ---- demo ---- */
+#demo {
+  --p: 0;
+  --bar: 36px;
+  /* Leave the static hint clear of the overlapping sheet. */
+  padding: 80px 0 76px;
+}
+#demo h2 {
+  text-align: center;
+  text-wrap: balance;
+  font-size: clamp(32px, 4vw, 52px);
+  margin: 0 20px 32px;
+}
+.demo-frame {
+  position: relative;
+  height: 70svh;
+  overflow: clip;
+  background: var(--bg-sub);
+}
+.demo-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: var(--bar);
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg-sub);
+}
+.demo-bar span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--line);
+}
+.demo-bar em,
+.demo-hint {
+  font: 11px var(--mono);
+  color: var(--ink-3);
+}
+.demo-bar em {
+  margin-left: 6px;
+}
+.demo-frame iframe {
+  display: block;
+  width: 100%;
+  height: calc(100% - var(--bar));
+  border: 0;
+  background: var(--bg);
+}
+.demo-hint {
+  display: block;
+  text-align: center;
+  margin-top: 12px;
+  pointer-events: none;
+}
+[data-motion] #demo {
+  height: 260vh;
+  padding: 0;
+  --window-top: calc(50svh * (1 - var(--scale)));
+}
+[data-motion] #demo h2 {
+  position: absolute;
+  inset: calc(7vh + 32px) 0 auto;
+  transform: translateY(calc(-50% + var(--window-top) - 14svh));
+  font-size: clamp(16px, min(4vh, 14vh - 72px), 48px);
+  opacity: clamp(0, 1 - var(--p) * 8, 1);
+  margin: 0;
+}
+[data-motion] .demo-frame {
+  position: absolute;
+  inset: 0;
+  height: 100svh;
+  transform: scale(var(--scale));
+  border-radius: var(--radius);
+}
+[data-motion] .demo-bar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
+  transform: translateY(var(--bar-top));
+}
+[data-motion] .demo-frame iframe {
+  height: 100svh;
+  pointer-events: none;
+}
+[data-motion] .demo-hint {
+  position: absolute;
+  bottom: 20px;
+  justify-self: center;
+  padding: 7px 14px;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  opacity: 0;
+  transition: opacity 300ms;
+}
+[data-motion] [data-interactive] iframe {
+  pointer-events: auto;
+}
+[data-motion] [data-interactive] .demo-hint {
+  opacity: 1;
+}
+
+/* ---- reading sections ---- */
+#what {
+  position: relative;
+  z-index: 2;
+  margin-top: -40px;
+  border-radius: 36px 36px 0 0;
+  background: var(--bg);
+  box-shadow: 0 -24px 60px rgba(0, 0, 0, 0.28);
+}
+.homepage > [data-tone="read"] {
+  padding: clamp(72px, 10vw, 144px) 0;
+}
+.homepage > [data-tone="read"] + section {
+  border-top: 1px solid var(--line);
+}
+.homepage > [data-tone="read"] h2 {
+  width: fit-content;
+  margin-bottom: 36px;
+  text-wrap: balance;
+}
+.grid,
+.setup-cards {
+  display: grid;
+  gap: 16px;
+}
+.cell,
+.setup-card {
+  background: var(--bg-sub);
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  padding: 24px;
+}
+.cell:hover {
+  border-color: var(--ink);
+  transform: translateY(-2px);
+}
+.cell svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  margin-bottom: 24px;
+}
+.cell h3 {
+  width: fit-content;
+  margin-bottom: 8px;
 }
 .cell p {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 15px;
 }
-
-pre {
-  background: var(--glass-tint-strong);
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  border: 1px solid var(--glass-border);
-  border-radius: 8px;
-  padding: 16px 18px;
-  overflow-x: auto;
-  font-family: var(--mono);
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--ink);
-  margin: 0 0 18px;
+.new {
+  display: inline-block;
+  padding: 2px 7px;
+  margin-left: 6px;
+  color: var(--bg);
+  background: var(--accent);
+  border-radius: 999px;
+  font: 11px var(--mono);
+  vertical-align: middle;
 }
-code {
-  font-family: var(--mono);
-  font-size: 0.92em;
+.story,
+.setup-intro {
+  max-width: 40rem;
+  font-size: 18px;
 }
-p code,
-li code {
-  background: var(--bg-sub);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 1px 5px;
-  color: var(--rust);
+.story h3 {
+  margin: 42px 0 12px;
+  font-size: 21px;
 }
-
+.story strong {
+  display: block;
+  margin: 24px 0 6px;
+  font: 400 1.6rem/1.2 var(--serif);
+}
+.story ul {
+  list-style: none;
+  color: var(--ink-2);
+  margin: 0;
+  padding: 0;
+}
+.setup-intro {
+  margin-bottom: 40px;
+}
+.setup-card {
+  padding: clamp(24px, 3.6vw, 48px);
+}
+.setup-card h3 {
+  font: 400 2rem/1.1 var(--serif);
+  margin-bottom: 24px;
+}
+.setup-card p:last-child {
+  margin: 0;
+}
+#faq .wrap {
+  max-width: 920px;
+}
 details {
   border-bottom: 1px solid var(--line);
-  padding: 15px 0;
+  padding: 24px 0;
 }
 details:first-of-type {
   border-top: 1px solid var(--line);
 }
 summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
   cursor: pointer;
-  font-weight: 600;
-  font-size: 15.5px;
+  font-weight: 500;
+  font-size: 19px;
   list-style: none;
 }
 summary::-webkit-details-marker {
   display: none;
 }
-summary::before {
+summary::after {
   content: "+";
-  font-family: var(--mono);
-  color: var(--rust);
-  margin-right: 11px;
+  font: 22px var(--mono);
+  color: var(--ink-3);
 }
-details[open] summary::before {
+details[open] summary::after {
   content: "−";
 }
 details p {
-  margin: 12px 0 0 25px;
-  font-size: 15px;
+  max-width: 40rem;
+  margin: 16px 0 0;
 }
-
-ul.plain {
-  padding-left: 20px;
-  color: var(--ink-2);
-  margin: 0 0 18px;
-  max-width: 42em;
+[data-motion] [data-reveal] {
+  transition:
+    transform 540ms ease,
+    opacity 540ms ease;
 }
-ul.plain li {
-  margin-bottom: 9px;
+[data-motion] [data-reveal]:not(.in) {
+  opacity: 0;
+  transform: translateY(16px);
 }
-
+[data-motion] .cell.in {
+  transition:
+    transform 240ms ease,
+    opacity 540ms ease;
+}
+@media (min-width: 640px) {
+  .grid,
+  .setup-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 1000px) {
+  .grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  :is(#why, #no-subscription) .wrap {
+    display: grid;
+    grid-template-columns: 1fr minmax(0, 40rem);
+    gap: 6vw;
+  }
+  :is(#why, #no-subscription) h2 {
+    position: sticky;
+    top: 108px;
+    align-self: start;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cell:hover {
+    transform: none;
+  }
+}
 footer {
   border-top: 1px solid var(--line);
   padding: 34px 0 56px;
 }
 footer p {
-  font-family: var(--mono);
-  font-size: 11.5px;
+  font: 11.5px/1.65 var(--mono);
   color: var(--ink-3);
   margin: 0 0 6px;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  html {
-    scroll-behavior: auto;
-  }
+body:not(:has(.homepage)) footer .wrap {
+  max-width: 860px;
+  padding-inline: 24px;
 }
 
 /* ---------- docs ---------- */
@@ -585,8 +1137,6 @@ footer p {
   display: grid;
   grid-template-columns: 210px minmax(0, 1fr);
   gap: 52px;
-  /* Its own width, not .wrap's 860px: that measure is right for one column of
-     prose and leaves the sidebar nothing once it is subtracted. */
   max-width: 1120px;
   margin: 0 auto;
   padding: 52px 24px 0;
@@ -602,22 +1152,13 @@ footer p {
   margin-bottom: 26px;
 }
 
-/* One hue per group, in the order the sidebar runs, so a reader lands on a
-   page and the colour says which of the three parts of the docs it is in. */
 .docnav-label {
   font-family: var(--mono);
   font-size: 11px;
   letter-spacing: 0.06em;
-  color: var(--sage);
+  color: var(--ink-3);
   margin-bottom: 8px;
 }
-.docnav-group:nth-child(2) .docnav-label {
-  color: var(--rust);
-}
-.docnav-group:nth-child(3) .docnav-label {
-  color: var(--ochre);
-}
-
 .docnav ul {
   list-style: none;
   margin: 0;
@@ -635,28 +1176,20 @@ footer p {
 }
 
 .docnav a:hover {
-  color: var(--rust);
+  color: var(--accent);
 }
 
 .docnav a.on {
-  border-color: var(--rust-edge);
-  background: var(--rust-dim);
+  border-color: var(--line);
+  background: var(--accent-dim);
   color: var(--ink);
   font-weight: 600;
 }
 
 .prose {
+  min-width: 0;
   max-width: 72ch;
   padding-bottom: 72px;
-}
-
-/* The docs index groups its cards in <section>s, which the homepage's own
-   section rule was also claiming: its border and 52px padding landed on top
-   of the h2's, drawing two hairlines with an empty band between them. The
-   heading already separates them here. */
-.prose section {
-  border-top: 0;
-  padding: 0;
 }
 
 .prose h1 {
@@ -671,6 +1204,7 @@ footer p {
 .prose h2 {
   font-family: var(--serif);
   font-size: 27px;
+  line-height: 1.65;
   font-weight: 400;
   letter-spacing: -0.01em;
   margin: 52px 0 14px;
@@ -717,7 +1251,7 @@ footer p {
   font-family: var(--mono);
   font-size: 10.5px;
   letter-spacing: 0.1em;
-  color: var(--rust);
+  color: var(--accent);
   font-weight: 400;
 }
 
@@ -728,7 +1262,7 @@ footer p {
   border: 1px solid var(--line);
   border-radius: 4px;
   padding: 1px 5px;
-  color: var(--rust);
+  color: var(--accent);
 }
 
 .prose pre {
@@ -736,13 +1270,13 @@ footer p {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 16px 18px;
+  margin: 0 0 18px;
   overflow-x: auto;
   font-size: 13px;
   line-height: 1.6;
 }
 
-/* Inline code is rust; a fenced block is not, or the rule would repaint
-   every Shiki token that has no colour of its own. */
+/* Fenced blocks inherit the syntax colours from Shiki. */
 .prose pre code {
   background: none;
   border: 0;
@@ -777,8 +1311,8 @@ footer p {
 }
 
 .doc-card:hover {
-  border-color: var(--rust-edge);
-  background: var(--rust-dim);
+  border-color: var(--accent);
+  background: var(--accent-dim);
 }
 
 .doc-card strong {

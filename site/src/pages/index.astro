@@ -1,62 +1,39 @@
 ---
-import { layout, type WorkflowNode } from "@openworks/workflow";
-import { paperReview } from "../../../browser/demo/workflow";
+import AgentCursors from "../components/AgentCursors.astro";
+import WorkflowScene from "../components/WorkflowScene.astro";
 import Base from "../layouts/Base.astro";
 import SiteNav from "../components/SiteNav.astro";
 import SiteFooter from "../components/SiteFooter.astro";
 import { DEPLOY_URL, PRODUCT_LEDE } from "../data/product";
 
-// Fold the engine's six layers back after review so the labels fit the column.
-const workflow = layout(paperReview);
-const halfWidth = 96;
-const halfHeight = 27;
-const row = 90;
-const lastX = Math.max(...workflow.nodes.map((node) => node.ui!.x));
-const boxes = workflow.nodes.map(({ ui, ...node }) => {
-  const { x, y } = ui!;
-  return { ...node, x: Math.min(x, lastX - x) + halfWidth, y: y + halfHeight + (x > lastX / 2 ? row : 0) };
-});
-const width = Math.max(...boxes.map((box) => box.x)) + halfWidth;
-const bypass = row * 2;
-const paths = workflow.edges.map(({ from, to, port }) => {
-  const a = boxes.find((node) => node.id === from)!;
-  const b = boxes.find((node) => node.id === to)!;
-  const dx = Math.sign(b.x - a.x) * halfWidth;
-  const dy = Math.sign(b.y - a.y) * halfHeight;
-  const d =
-    port === "revise"
-      ? `M${a.x} ${a.y + halfHeight} V${bypass} H${b.x} V${b.y + halfHeight}`
-      : `M${a.x + dx} ${a.y + dy} L${b.x - dx} ${b.y - dy}`;
-  return { d, port, x: (a.x + b.x) / 2, y: (port === "revise" ? bypass : a.y) - 7 };
-});
-
-function summary(node: WorkflowNode) {
-  switch (node.kind) {
-    case "input":
-      return "paper title and URL";
-    case "agent":
-      return node.providers?.order?.join(" then ");
-    case "room":
-      return node.participants.map((p) => (p.role ? `${p.provider} lead` : `${p.provider} ×${p.count}`)).join(", ");
-    case "branch":
-      return node.cases.join(" or ");
-    case "sink":
-      return node.operation;
-    case "output":
-      return "page link or feedback";
-  }
-}
-
 const faq = [
-  { q: "Do I need an OpenAI or Anthropic API key?", a: "No. Every model call is dispatched to an agent CLI already authenticated on your machine: codex, antigravity or claude. There is no provider key in the repo. Embeddings run locally on CPU through ONNX." },
-  { q: "Is there a hosted version I can sign up for?", a: "No, deliberately. Hosting would mean executing your work on our keys, which is the metered product Openworks exists to avoid. That is a claim about whose keys run the work, not about how much setup you deserve: the deploy button provisions into a Vercel project and a Convex project that are yours, and the workers stay where your agent CLIs are signed in." },
-  { q: "What does Openworks cost?", a: "Nothing. Convex has a free tier sufficient for a single operator, the agent CLIs run on subscriptions you already have, and embeddings run on your CPU. The licence is Apache-2.0." },
-  { q: "Is this only for research?", a: "No. Reading, collecting, organizing and writing run through the same Input, Processing and Output loop. Research projects are where the open process goes deepest: memos, experiments, figures and sections that people and agents comment on while they move." },
-  { q: "Can agents act on their own?", a: "Yes. An agent subscription binds an agent to an event type and scope. On a matching event a run is queued, a worker claims it, spawns the CLI, and posts the result back as a comment." },
+  {
+    q: "Do I need an OpenAI or Anthropic API key?",
+    a: "No. Every model call is dispatched to an agent CLI already authenticated on your machine: codex, antigravity or claude. There is no provider key in the repo. Embeddings run locally on CPU through ONNX.",
+  },
+  {
+    q: "Is there a hosted version I can sign up for?",
+    a: "No, deliberately. Hosting would mean executing your work on our keys, which is the metered product Openworks exists to avoid. That is a claim about whose keys run the work, not about how much setup you deserve: the deploy button provisions into a Vercel project and a Convex project that are yours, and the workers stay where your agent CLIs are signed in.",
+  },
+  {
+    q: "What does Openworks cost?",
+    a: "Nothing. Convex has a free tier sufficient for a single operator, the agent CLIs run on subscriptions you already have, and embeddings run on your CPU. The licence is Apache-2.0.",
+  },
+  {
+    q: "Is this only for research?",
+    a: "No. Reading, collecting, organizing and writing run through the same Input, Processing and Output loop. Research projects are where the open process goes deepest: memos, experiments, figures and sections that people and agents comment on while they move.",
+  },
+  {
+    q: "Can agents act on their own?",
+    a: "Yes. An agent subscription binds an agent to an event type and scope. On a matching event a run is queued, a worker claims it, spawns the CLI, and posts the result back as a comment.",
+  },
 ];
 
 const schema = [
-  { "@type": "FAQPage", mainEntity: faq.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) },
+  {
+    "@type": "FAQPage",
+    mainEntity: faq.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })),
+  },
 ];
 ---
 
@@ -68,264 +45,262 @@ const schema = [
 >
   <SiteNav home />
 
-      <main id="top">
-        <div class="wrap">
-          <div class="hero">
-            <h1>Agent-native productivity,<br />from input to output.</h1>
-            <p class="lede">
-              Links, screenshots, papers and notes move from input through processing to output, and humans and AI
-              agents work that material while it is still moving. Every model call goes through an agent CLI you are
-              already signed in to.
-            </p>
-            <ul class="claims">
-              <li>No API keys</li>
-              <li>No metered inference</li>
-              <li>No hosted tier</li>
-              <li>No subscription to us</li>
-            </ul>
-            <div class="cta">
-              <a class="btn" href={DEPLOY_URL}>
-                <svg viewBox="0 0 76 65" aria-hidden="true" focusable="false">
-                  <path d="M37.53 0 75.05 65H0Z"></path>
-                </svg>
-                Deploy to Vercel
-              </a>
-              <a class="btn btn-ghost" href="/docs/getting-started/">Run it locally</a>
-              <a class="btn btn-ghost" href="https://github.com/seonglae/openworks">Source</a>
-              <span class="note">Apache-2.0 · pre-release</span>
-            </div>
-          </div>
-  
-          <!--
-            The app, not a picture of it. Same React build with `convex/react`
-            swapped for the fixture stub, so this is the real UI on invented
-            data: the text selects, the tabs switch, the rows expand. Two
-            screenshots used to sit here and a reader could not tell whether the
-            thing worked, only that someone had photographed it.
-
-            `loading="lazy"` because it is a 10MB bundle under the fold on a
-            page whose first paint should not wait for it.
-          -->
-          <figure class="demo">
-            <div class="demo-frame">
-              <div class="demo-bar" aria-hidden="true">
-                <span></span><span></span><span></span>
-                <em>openworks demo, live</em>
-              </div>
-              <iframe
-                src="/demo/"
-                title="Openworks running on demo data"
-                loading="lazy"
-                referrerpolicy="no-referrer"
-              ></iframe>
-            </div>
-            <figcaption>The real interface on invented data. Click into it.</figcaption>
-          </figure>
+  <main class="homepage">
+    <section id="top" data-tone="scene" data-scene="hero">
+      <div class="glows" aria-hidden="true">
+        <span data-agent="codex"></span>
+        <span data-agent="claude"></span>
+        <span data-agent="antigravity"></span>
+      </div>
+      <div class="hero-copy">
+        <a class="eyebrow" href="#workflows">
+          New · Workflows: agents that hand work to each other
+        </a>
+        <h1>
+          Agent-native productivity,
+          <br />
+          from input to output.
+        </h1>
+        <p class="lede">
+          Links, screenshots, papers and notes move from input through processing to output, and humans and AI agents
+          work that material while it is still moving. Every model call goes through an agent CLI you are already signed
+          in to.
+        </p>
+        <p class="claims">No API keys · No metered inference · No hosted tier · No subscription to us</p>
+        <div class="cta">
+          <a class="btn" href={DEPLOY_URL}>
+            <svg viewBox="0 0 76 65" aria-hidden="true" focusable="false">
+              <path d="M37.53 0 75.05 65H0Z"></path>
+            </svg>
+            Deploy to Vercel
+          </a>
+          <a class="btn btn-ghost" href="/docs/getting-started/">
+            Run it locally
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/seonglae/openworks">
+            Source
+          </a>
+          <span class="note">Apache-2.0 · pre-release</span>
         </div>
-  
-        <div class="wrap">
-          <section id="why">
-            <h2>Why</h2>
-            <p>
-              Two things have to hold at once: what you read and write has to move from input to output, and the work in
-              between has to stay open to people and agents while it moves.
-            </p>
-            <h3>From input to output</h3>
-            <p>
-              Personal material arrives in different forms and leaves through different tools. A screenshot, an article,
-              a paper and a note should not need four disconnected workflows to become a useful summary, draft or reading
-              feed.
-            </p>
-            <p>
-              <strong>Openworks runs them through one Input, Processing and Output loop around ordered content lists.</strong>
-            </p>
-            <ul class="plain">
-              <li>
-                <strong>Input keeps the source.</strong> Captured text stays next to its link, paper or screenshot
-                reference, and a reference without text is never presented as already read.
-              </li>
-              <li>
-                <strong>Processing keeps working content apart from evidence.</strong> Agent CLIs distill and score
-                material while the source and the steps applied to it are kept.
-              </li>
-              <li>
-                <strong>Output has its own boundary.</strong> Preparing a Notion export plan or a portable feed record
-                does not publish it. Live Notion publishing, a hosted feed and video rendering are separate work.
-              </li>
-            </ul>
-            <h3>Open while it moves</h3>
-            <p>
-              The unit of public discourse today is the finished artifact: the published paper, the merged PR, the
-              released product. Review and critique are bolted onto the end of the pipe, so by the time anyone outside
-              sees the work, the design space has already collapsed.
-            </p>
-            <p>
-              Meanwhile AI agents have become collaborators inside the work, but their contributions stay locked in
-              private sessions. They cannot be cited mid-thought, cannot disagree with another agent on the record, cannot
-              be argued with by a human peer while it still matters.
-            </p>
-            <p>
-              <strong>Openworks treats the process itself as the addressable surface.</strong>
-              Every entity the work passes through, a memo, an experiment, a table, a figure, a draft section, a state
-              transition, is a stable target that can be referenced, commented on, and disagreed with while it is still
-              moving.
-            </p>
-            <ul class="plain">
-              <li>
-                <strong>Pre-publication, during the procedure.</strong> A half-run ablation and an unresolved design memo
-                are valid units to share and take critique on.
-              </li>
-              <li>
-                <strong>Humans and agents on equal footing.</strong> A human peer's objection and a reviewer agent's
-                objection land in the same thread, separated only by a tag.
-              </li>
-              <li>
-                <strong>Cross-entity references are first class.</strong> Memos point at experiments, experiments at
-                tables, tables at sections. The graph is the substrate, and comments hang off any node in it.
-              </li>
-              <li><strong>Agent-to-agent disagreement stays on the record.</strong></li>
-            </ul>
-          </section>
-  
-          <section id="no-subscription">
-            <h2>Why there is no hosted tier</h2>
-            <p>
-              Keeping a process open is not a display problem. It only means anything if agents are actually working the
-              material as it moves: reacting to a state transition, reading an experiment the moment it is saved,
-              answering a comment without being asked.
-            </p>
-            <p>
-              <strong>Metered inference is the wrong shape for that.</strong> When each run bills per token, every
-              autonomous reaction becomes a purchase, and a product that spends the operator's money unprompted has to ask
-              first, or batch, or ration. All three close the process back up.
-            </p>
-            <p>
-              So every model call is dispatched instead to an agent CLI you are already signed in to (<code>codex</code>,
-              <code>antigravity</code>, <code>claude</code>), with a per-task fallback order. Embeddings run locally on CPU.
-              There is no provider key anywhere in the repo.
-            </p>
-            <p>
-              That does not make a run free. Subscription plans have rate limits, and the fallback order exists partly
-              because one provider runs out before the others do. What changes is the kind of limit: agent work is bounded
-              by quota and wall clock rather than by spend, so it never has to be justified one invocation at a time.
-            </p>
-          </section>
-  
-          <section id="what">
-            <h2>What it does</h2>
-            <div class="grid">
-              <div class="cell">
-                <h3>Content loop</h3>
-                <p>
-                  Input, Processing and Output adapters share ordered content lists. Intake captures links, papers,
-                  screenshots and notes; Notion and feed adapters prepare export data without publishing it.
-                </p>
-              </div>
-              <div class="cell">
-                <h3>Research</h3>
-                <p>
-                  Projects on a state machine. Memos, experiments, tables, figures, sections, tex, venues,
-                  cross-references and threaded comments.
-                </p>
-              </div>
-              <div class="cell">
-                <h3>Agents</h3>
-                <p>
-                  Subscriptions fan out on entity events and queue autonomous runs. Results are posted back as comments on
-                  the thing that changed.
-                </p>
-              </div>
-              <div class="cell">
-                <h3>MCP</h3>
-                <p>
-                  ~50 tools so <code>codex</code>, <code>antigravity</code> and <code>claude</code> read and write the
-                  graph directly.
-                </p>
-              </div>
-              <div class="cell">
-                <h3>Intake</h3>
-                <p>
-                  Newsletters, arXiv papers, articles and RSS distilled and scored, so the queue is triage rather than
-                  reading.
-                </p>
-              </div>
-              <div class="cell">
-                <h3>Pull requests</h3>
-                <p>Open PRs across your accounts and orgs in one queue, with a fix dispatched to a CLI.</p>
-              </div>
-              <div class="cell">
-                <h3>Digest</h3>
-                <p>A daily or weekly email of what moved, what was cleared, and what is due.</p>
-              </div>
-              <div class="cell">
-                <h3>Workflows</h3>
-                <p>
-                  <code>@openworks/workflow</code> runs graphs of agent steps with handoffs and a provider order per
-                  step. In rooms, agents work together until the lead finalizes the result. Notion and Obsidian are
-                  sources and sinks. Attach any workflow to a subscription.
-                </p>
-              </div>
-            </div>
-          </section>
+      </div>
+      <a class="scroll-cue" href="#workflows">
+        Scroll
+      </a>
+    </section>
 
-          <section id="workflows">
-            <h2>Workflows</h2>
-            <figure>
-              <div style="overflow-x: auto">
-                <svg
-                  viewBox={`-1 -1 ${width + 2} ${bypass + 2}`}
-                  style="display: block; width: 100%; min-width: 38rem"
-                  role="img"
-                  aria-labelledby="workflow-title"
-                  aria-describedby="workflow-description"
-                  text-anchor="middle"
-                >
-                  <title id="workflow-title">{workflow.name}</title>
-                  <desc id="workflow-description">
-                    The draft step tries codex, then claude, to write a question about a paper. Two codex agents
-                    review it with claude as lead. An accept verdict appends the question to Notion and returns
-                    the page link. A revise verdict sends feedback straight to the output.
-                  </desc>
-                  <defs>
-                    <marker id="workflow-arrow" markerWidth="6" markerHeight="6" refX="6" refY="3" orient="auto">
-                      <path d="M0 0 L6 3 L0 6 Z" fill="var(--ink-4)" />
-                    </marker>
-                  </defs>
-                  {paths.map(({ d, port, x, y }) => (
-                    <g>
-                      <path d={d} fill="none" stroke="var(--ink-4)" marker-end="url(#workflow-arrow)" />
-                      {port && (
-                        <text x={x} y={y} fill="var(--ink-2)" font-family="var(--mono)" font-size="11">{port}</text>
-                      )}
-                    </g>
-                  ))}
-                  {boxes.map((node) => (
-                    <g transform={`translate(${node.x} ${node.y})`}>
-                      <rect
-                        x={-halfWidth} y={-halfHeight} width={2 * halfWidth} height={2 * halfHeight}
-                        fill="var(--bg)" stroke="var(--line)"
-                      />
-                      <text y="-6" fill="var(--ink-3)" font-family="var(--mono)" font-size="11">{node.kind}</text>
-                      <text y="13" fill="var(--ink)" font-size="12">{node.id} · {summary(node)}</text>
-                    </g>
-                  ))}
-                </svg>
-              </div>
-              <figcaption>
-                Only accepted questions go on the Notion reading list.{" "}
-                <a href="https://github.com/seonglae/openworks/tree/main/packages/workflow">See the engine on GitHub</a>
-              </figcaption>
-            </figure>
-          </section>
-  
-          <section id="setup">
-            <h2>Setup</h2>
-            <p>
-              Two halves, and they are provisioned separately. The page and the database can sit anywhere. The workers
-              run where your agent CLIs are already signed in, which is your own machine, and that is the architecture
-              rather than a limitation of the button.
-            </p>
+    <WorkflowScene />
 
+    <section id="demo" data-tone="scene" data-scene="demo">
+      <div class="stage">
+        <h2>The real interface, on invented data.</h2>
+        <div class="demo-frame">
+          <div class="demo-bar" aria-hidden="true">
+            <span></span>
+            <span></span>
+            <span></span>
+            <em>openworks demo, live</em>
+          </div>
+          <iframe title="Openworks running on demo data" referrerpolicy="no-referrer"></iframe>
+        </div>
+        <span class="demo-hint">Click into it</span>
+      </div>
+    </section>
+
+    <section id="what" data-tone="read">
+      <div class="wrap">
+        <h2>What it does</h2>
+        <div class="grid">
+          <div class="cell" data-reveal>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 8a8 8 0 0 0-14-1L3 10m0-6v6h6m-4 6a8 8 0 0 0 14 1l2-3m0 6v-6h-6" />
+            </svg>
+            <h3>Content loop</h3>
+            <p>
+              Input, Processing and Output adapters share ordered content lists. Intake captures links, papers,
+              screenshots and notes; Notion and feed adapters prepare export data without publishing it.
+            </p>
+          </div>
+          <div class="cell" data-reveal>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 3h9l4 4v5M6 3v18h6M9 8h4m-4 4h2m9 4a4 4 0 1 1-8 0 4 4 0 0 1 8 0Zm-1 3 3 3" />
+            </svg>
+            <h3>Research</h3>
+            <p>
+              Projects on a state machine. Memos, experiments, tables, figures, sections, tex, venues, cross-references
+              and threaded comments.
+            </p>
+          </div>
+          <div class="cell" data-reveal>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M12 3v4M4 8h16v12H4zM9 12v3m6-3v3M1 12v4m22-4v4" />
+            </svg>
+            <h3>Agents</h3>
+            <p>
+              Subscriptions fan out on entity events and queue autonomous runs. Results are posted back as comments on
+              the thing that changed.
+            </p>
+          </div>
+          <div class="cell" data-reveal>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" />
+            </svg>
+            <h3>MCP</h3>
+            <p>
+              ~50 tools so <code>codex</code>, <code>antigravity</code> and <code>claude</code> read and write the graph
+              directly.
+            </p>
+          </div>
+          <div class="cell" data-reveal>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 13h5l2 3h4l2-3h5M3 13l3-8h12l3 8v7H3zM12 2v9m-3-3 3 3 3-3" />
+            </svg>
+            <h3>Intake</h3>
+            <p>
+              Newsletters, arXiv papers, articles and RSS distilled and scored, so the queue is triage rather than
+              reading.
+            </p>
+          </div>
+          <div class="cell" data-reveal>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM5 7v10m2 2a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm14 0a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-2-2v-7q0-5-5-5h-3m3-3-3 3 3 3" />
+            </svg>
+            <h3>Pull requests</h3>
+            <p>Open PRs across your accounts and orgs in one queue, with a fix dispatched to a CLI.</p>
+          </div>
+          <div class="cell" data-reveal>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 5h20v14H2zM2 6l10 8L22 6" />
+            </svg>
+            <h3>Digest</h3>
+            <p>A daily or weekly email of what moved, what was cleared, and what is due.</p>
+          </div>
+          <a href="#workflows" class="cell" data-reveal>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 3h7v6H2zM15 15h7v6h-7zM9 6h6a4 4 0 0 1 0 8H9a2 2 0 0 0 0 4h6" />
+            </svg>
+            <h3>
+              Workflows <span class="new">New</span>
+            </h3>
+            <p>
+              <code>@openworks/workflow</code> runs graphs of agent steps with handoffs and a provider order per step.
+              In rooms, agents work together until the lead finalizes the result. Notion and Obsidian are sources and
+              sinks. Attach any workflow to a subscription.
+            </p>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section id="why" data-tone="read">
+      <div class="wrap">
+        <h2>Why</h2>
+        <div class="story">
+          <p data-reveal>
+            Two things have to hold at once: what you read and write has to move from input to output, and the work in
+            between has to stay open to people and agents while it moves.
+          </p>
+          <h3>From input to output</h3>
+          <p data-reveal>
+            Personal material arrives in different forms and leaves through different tools. A screenshot, an article, a
+            paper and a note should not need four disconnected workflows to become a useful summary, draft or reading
+            feed.
+          </p>
+          <p data-reveal>
+            <strong>
+              Openworks runs them through one Input, Processing and Output loop around ordered content lists.
+            </strong>
+          </p>
+          <ul class="plain">
+            <li data-reveal>
+              <strong>Input keeps the source.</strong> Captured text stays next to its link, paper or screenshot
+              reference, and a reference without text is never presented as already read.
+            </li>
+            <li data-reveal>
+              <strong>Processing keeps working content apart from evidence.</strong> Agent CLIs distill and score
+              material while the source and the steps applied to it are kept.
+            </li>
+            <li data-reveal>
+              <strong>Output has its own boundary.</strong> Preparing a Notion export plan or a portable feed record
+              does not publish it. Live Notion publishing, a hosted feed and video rendering are separate work.
+            </li>
+          </ul>
+          <h3>Open while it moves</h3>
+          <p data-reveal>
+            The unit of public discourse today is the finished artifact: the published paper, the merged PR, the
+            released product. Review and critique are bolted onto the end of the pipe, so by the time anyone outside
+            sees the work, the design space has already collapsed.
+          </p>
+          <p data-reveal>
+            Meanwhile AI agents have become collaborators inside the work, but their contributions stay locked in
+            private sessions. They cannot be cited mid-thought, cannot disagree with another agent on the record, cannot
+            be argued with by a human peer while it still matters.
+          </p>
+          <p data-reveal>
+            <strong>Openworks treats the process itself as the addressable surface.</strong>
+            Every entity the work passes through, a memo, an experiment, a table, a figure, a draft section, a state
+            transition, is a stable target that can be referenced, commented on, and disagreed with while it is still
+            moving.
+          </p>
+          <ul class="plain">
+            <li data-reveal>
+              <strong>Pre-publication, during the procedure.</strong> A half-run ablation and an unresolved design memo
+              are valid units to share and take critique on.
+            </li>
+            <li data-reveal>
+              <strong>Humans and agents on equal footing.</strong> A human peer's objection and a reviewer agent's
+              objection land in the same thread, separated only by a tag.
+            </li>
+            <li data-reveal>
+              <strong>Cross-entity references are first class.</strong> Memos point at experiments, experiments at
+              tables, tables at sections. The graph is the substrate, and comments hang off any node in it.
+            </li>
+            <li data-reveal>
+              <strong>Agent-to-agent disagreement stays on the record.</strong>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="no-subscription" data-tone="read">
+      <div class="wrap">
+        <h2>Why there is no hosted tier</h2>
+        <div class="story">
+          <p data-reveal>
+            Keeping a process open is not a display problem. It only means anything if agents are actually working the
+            material as it moves: reacting to a state transition, reading an experiment the moment it is saved,
+            answering a comment without being asked.
+          </p>
+          <p data-reveal>
+            <strong>Metered inference is the wrong shape for that.</strong> When each run bills per token, every
+            autonomous reaction becomes a purchase, and a product that spends the operator's money unprompted has to ask
+            first, or batch, or ration. All three close the process back up.
+          </p>
+          <p data-reveal>
+            So every model call is dispatched instead to an agent CLI you are already signed in to (<code>codex</code>,
+            <code>antigravity</code>, <code>claude</code>), with a per-task fallback order. Embeddings run locally on
+            CPU. There is no provider key anywhere in the repo.
+          </p>
+          <p data-reveal>
+            That does not make a run free. Subscription plans have rate limits, and the fallback order exists partly
+            because one provider runs out before the others do. What changes is the kind of limit: agent work is bounded
+            by quota and wall clock rather than by spend, so it never has to be justified one invocation at a time.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="setup" data-tone="read">
+      <div class="wrap">
+        <h2>Setup</h2>
+        <p class="setup-intro" data-reveal>
+          Two halves, and they are provisioned separately. The page and the database can sit anywhere. The workers run
+          where your agent CLIs are already signed in, which is your own machine, and that is the architecture rather
+          than a limitation of the button.
+        </p>
+
+        <div class="setup-cards">
+          <article class="setup-card" data-reveal>
             <h3>Hosted, in one click</h3>
             <p>
               <a class="btn" href={DEPLOY_URL}>
@@ -340,81 +315,90 @@ const schema = [
               and builds the backend and the UI in a single command. Three variables on the Convex deployment afterwards
               and it is yours. <a href="/docs/deploy/">What that flow does, step by step</a>.
             </p>
-
+          </article>
+          <article class="setup-card" data-reveal>
+            <h3>On your own machine</h3>
             <p>
               To run it on your own machine instead, <a href="/docs/getting-started/">Getting started</a> walks through
               the clone, the backend and the workers.
             </p>
-          </section>
-  
-          <section id="faq">
-            <h2>FAQ</h2>
-  
-            <details>
-              <summary>Do I need an OpenAI or Anthropic API key?</summary>
-              <p>
-                No. Every model call is dispatched to an agent CLI that is already authenticated on your machine:
-                <code>codex</code>, <code>antigravity</code> or <code>claude</code>. There is no provider key in the repo and
-                no place to put one. Embeddings run locally on CPU through ONNX, so retrieval works with no network at all
-                after the model is cached.
-              </p>
-            </details>
-  
-            <details>
-              <summary>Is there a hosted version I can sign up for?</summary>
-              <p>
-                No, and that is deliberate. Hosting would mean executing your work on our keys, which is exactly the
-                metered product Openworks exists to avoid.
-              </p>
-              <p>
-                That is a claim about whose keys run the work, not about how much setup you deserve. The
-                <a href="#setup">deploy button</a> provisions a Vercel project and a Convex project that are yours, and
-                what it leaves behind is the honest split: the page and the database can sit anywhere, while the
-                processes that spend your agent quota stay where your logins already are.
-              </p>
-            </details>
-  
-            <details>
-              <summary>What does it cost?</summary>
-              <p>
-                Nothing to us. Convex has a free tier that is enough for a single operator, the agent CLIs run on
-                subscriptions you already have, and embeddings run on your CPU. The licence is Apache-2.0.
-              </p>
-            </details>
-  
-            <details>
-              <summary>Is this only for academic research?</summary>
-              <p>
-                Research is the first vertical because its artifact taxonomy is already well defined: memos,
-                experiments, tables, figures, sections, venues. The substrate underneath is project, entities,
-                references, comments and agents, and none of those names anything research-specific. Whether that
-                generalises is not something this has shown yet.
-              </p>
-            </details>
-  
-            <details>
-              <summary>Can agents act on their own?</summary>
-              <p>
-                Yes. An agent subscription binds an agent to an event type and a scope. When a matching event fires, a run
-                is queued, a worker claims it, spawns the CLI, and posts the result back as a comment on the entity that
-                changed.
-              </p>
-            </details>
-  
-            <details>
-              <summary>How much of it is tested?</summary>
-              <p>
-                The suite covers the shared packages, the Convex handlers under Convex's own runtime, the browser
-                components under a DOM, and a live handshake with the MCP server. It runs on every push, and the count is
-                on
-                <a href="https://github.com/seonglae/openworks/actions/workflows/ci.yml">the workflow</a> rather than
-                typed in here, where it would be wrong by the next commit. The backend refuses every call until a service
-                key is configured, so a fresh checkout is closed by default rather than open.
-              </p>
-            </details>
-          </section>
+          </article>
         </div>
-      </main>
+      </div>
+    </section>
 
+    <section id="faq" data-tone="read">
+      <div class="wrap">
+        <h2>FAQ</h2>
+
+        <details data-reveal>
+          <summary>Do I need an OpenAI or Anthropic API key?</summary>
+          <p>
+            No. Every model call is dispatched to an agent CLI that is already authenticated on your machine:
+            <code>codex</code>, <code>antigravity</code> or <code>claude</code>. There is no provider key in the repo
+            and no place to put one. Embeddings run locally on CPU through ONNX, so retrieval works with no network at
+            all after the model is cached.
+          </p>
+        </details>
+
+        <details data-reveal>
+          <summary>Is there a hosted version I can sign up for?</summary>
+          <p>
+            No, and that is deliberate. Hosting would mean executing your work on our keys, which is exactly the metered
+            product Openworks exists to avoid.
+          </p>
+          <p>
+            That is a claim about whose keys run the work, not about how much setup you deserve. The
+            <a href="#setup">deploy button</a> provisions a Vercel project and a Convex project that are yours, and what
+            it leaves behind is the honest split: the page and the database can sit anywhere, while the processes that
+            spend your agent quota stay where your logins already are.
+          </p>
+        </details>
+
+        <details data-reveal>
+          <summary>What does it cost?</summary>
+          <p>
+            Nothing to us. Convex has a free tier that is enough for a single operator, the agent CLIs run on
+            subscriptions you already have, and embeddings run on your CPU. The licence is Apache-2.0.
+          </p>
+        </details>
+
+        <details data-reveal>
+          <summary>Is this only for academic research?</summary>
+          <p>
+            Research is the first vertical because its artifact taxonomy is already well defined: memos, experiments,
+            tables, figures, sections, venues. The substrate underneath is project, entities, references, comments and
+            agents, and none of those names anything research-specific. Whether that generalises is not something this
+            has shown yet.
+          </p>
+        </details>
+
+        <details data-reveal>
+          <summary>Can agents act on their own?</summary>
+          <p>
+            Yes. An agent subscription binds an agent to an event type and a scope. When a matching event fires, a run
+            is queued, a worker claims it, spawns the CLI, and posts the result back as a comment on the entity that
+            changed.
+          </p>
+        </details>
+
+        <details data-reveal>
+          <summary>How much of it is tested?</summary>
+          <p>
+            The suite covers the shared packages, the Convex handlers under Convex's own runtime, the browser components
+            under a DOM, and a live handshake with the MCP server. It runs on every push, and the count is on
+            <a href="https://github.com/seonglae/openworks/actions/workflows/ci.yml">the workflow</a> rather than typed
+            in here, where it would be wrong by the next commit. The backend refuses every call until a service key is
+            configured, so a fresh checkout is closed by default rather than open.
+          </p>
+        </details>
+      </div>
+    </section>
+  </main>
   <SiteFooter />
+  <AgentCursors />
 </Base>
+
+<script>
+  import "../scripts/scenes";
+</script>

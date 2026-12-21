@@ -20,6 +20,10 @@ if (import.meta.env.PROD && !isFramed()) {
   document.head.append(script);
 }
 
+if (new URLSearchParams(location.search).get("theme") === "dark") {
+  document.documentElement.classList.add("dark");
+}
+
 // No provider and no Clerk: `convex/react` is aliased to the fixture stub for
 // this build, so the shell mounts straight into the app it would render for a
 // signed-in owner. The real entry point is src/main.tsx.

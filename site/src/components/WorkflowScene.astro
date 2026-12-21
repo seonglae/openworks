@@ -1,0 +1,245 @@
+---
+import { layout } from "@openworks/workflow";
+import { paperReview } from "../../../browser/demo/workflow";
+
+const steps = [
+  {
+    id: "in",
+    title: "A workflow is a graph you can read",
+    body: "Each box is a step and each arrow a handoff. This one turns a paper into a question worth asking on a first read.",
+    agent: "codex",
+  },
+  {
+    id: "draft",
+    title: "Each step names its providers",
+    body: "The draft step tries codex, then claude, through the CLIs you are already signed in to. If the first is out of quota, the next one takes the step.",
+    agent: "codex",
+  },
+  {
+    id: "review",
+    title: "A room puts several agents on one step",
+    body: "Two codex agents argue over the draft in a room. The claude lead posts FINAL when it has a verdict, and the step ends there.",
+    agent: "claude",
+  },
+  {
+    id: "verdict",
+    title: "A branch reads the verdict",
+    body: "accept goes on to Notion. revise skips it and returns the feedback.",
+    agent: "claude",
+  },
+  {
+    id: "notion",
+    title: "Sources and sinks are connectors",
+    body: "Notion and Obsidian pages are read in and written out. An accepted question is appended to a reading list.",
+    agent: "antigravity",
+  },
+  {
+    id: "out",
+    title: "Attach it wherever events happen",
+    body: "A subscription can run a workflow in place of a single agent. Subscribe this one to summarized papers and every new paper gets a question without anyone asking.",
+    agent: "antigravity",
+  },
+];
+
+// Fold the engine's layers back after review. The cards and SVG share the
+// same coordinates so resizing the graph never requires measuring the DOM.
+const workflow = layout(paperReview);
+const lastX = Math.max(...workflow.nodes.map((node) => node.ui!.x));
+const cardWidth = 192;
+const cardHeight = 144;
+const boxes = steps.map(({ id, agent }) => {
+  const node = workflow.nodes.find((n) => n.id === id)!;
+  const { x } = node.ui!;
+  return { node, agent, x: Math.min(x, lastX - x), y: x > lastX / 2 ? 218 : 0 };
+});
+const width = Math.max(...boxes.map((box) => box.x)) + cardWidth;
+const height = 416;
+const paths = workflow.edges.map(({ from, to, port }) => {
+  const a = boxes.find((box) => box.node.id === from)!;
+  const b = boxes.find((box) => box.node.id === to)!;
+  const dx = Math.sign(b.x - a.x);
+  const dy = port === "revise" ? 1 : Math.sign(b.y - a.y);
+  const x1 = a.x + ((dy ? 1 : 1 + dx) * cardWidth) / 2;
+  const x2 = b.x + ((dy ? 1 : 1 - dx) * cardWidth) / 2;
+  const y1 = a.y + ((1 + dy) * cardHeight) / 2;
+  const y2 = port === "revise" ? y1 : b.y + ((1 - dy) * cardHeight) / 2;
+  const d = port === "revise" ? `M${x1} ${y1} V${height - 4} H${x2} V${y2}` : `M${x1} ${y1} L${x2} ${y2}`;
+  return { d, port, x1, y1, x2, y2, step: boxes.indexOf(b), agent: b.agent };
+});
+
+const fields = [
+  "kind",
+  "id",
+  "providers",
+  "order",
+  "participants",
+  "provider",
+  "count",
+  "role",
+  "cases",
+  "connector",
+  "operation",
+];
+const cursors = [
+  { agent: "codex", note: "too broad" },
+  { agent: "codex", note: "narrow it to the method" },
+  { agent: "claude", note: "FINAL: accept" },
+];
+---
+
+<section id="workflows" data-scene="workflow" data-tone="scene" data-step="0" data-workflow={paperReview.id}>
+  <div class="stage">
+    <div class="wrap workflow-layout">
+      <nav class="rail" aria-label="Workflow steps">
+        {steps.map(({ id }, i) => (
+          <a href={`#step-${id}`} data-jump={i} title={id}>
+            {id}
+          </a>
+        ))}
+      </nav>
+
+      <h2>Workflows</h2>
+      <figure aria-label={workflow.name} aria-describedby="workflow-description">
+        <div class="graph-scroll">
+          <div
+            class="graph"
+            style={`--graph-ratio:${width}/${height};--card-w:${(100 * cardWidth) / width}%;--card-h:${(100 * cardHeight) / height}%`}
+          >
+            <svg
+              class="edges"
+              viewBox={`0 0 ${width} ${height}`}
+              preserveAspectRatio="none"
+              role="img"
+              aria-labelledby="workflow-title"
+            >
+              <title id="workflow-title">{workflow.name}</title>
+              <desc id="workflow-description">
+                The draft step tries codex, then claude, to write a question about a paper. Two codex agents review it
+                with claude as lead. An accept verdict appends the question to Notion and returns the page link. A
+                revise verdict sends feedback straight to the output.
+              </desc>
+              <defs>
+                <marker id="workflow-arrow" markerWidth="7" markerHeight="8" refX="7" refY="4" orient="auto">
+                  <path d="M0 0 L7 4 L0 8 Z" fill="var(--ink-4)" />
+                </marker>
+              </defs>
+              {paths.map(({ d, port, x1, y1, x2, y2, step, agent }) => (
+                <g>
+                  <path d={d} fill="none" stroke="var(--ink-4)" marker-end="url(#workflow-arrow)" />
+                  {port && (
+                    <text x={(x1 + x2) / 2} y={(port === "revise" ? height - 4 : y1) - 9} text-anchor="middle">
+                      {port}
+                    </text>
+                  )}
+                  {port !== "revise" && (
+                    <circle
+                      data-incoming={step}
+                      data-agent={agent}
+                      cx={x1}
+                      cy={y1}
+                      r="4"
+                      style={`--dx:${x2 - x1}px;--dy:${y2 - y1}px`}
+                    />
+                  )}
+                </g>
+              ))}
+            </svg>
+            {boxes.map(({ node, agent, x, y }, i) => (
+              <div
+                class:list={["node-wrap", { right: x > width / 2, bottom: y > 0 }]}
+                style={`left:${(100 * x) / width}%;top:${(100 * y) / height}%`}
+              >
+                <a
+                  class="node"
+                  data-agent={agent}
+                  data-jump={i}
+                  data-node={node.id}
+                  href={`#step-${node.id}`}
+                  aria-describedby={`inspect-${node.id}`}
+                >
+                  <span class="kind">{node.kind}</span>
+                  <strong>{node.id}</strong>
+                  <span class="node-summary">
+                    {node.kind === "input" && "paper title and URL"}
+                    {node.kind === "output" && "page link or feedback"}
+                    {node.kind === "branch" && node.cases.join(" or ")}
+                    {node.kind === "sink" && node.operation}
+                    {node.kind === "agent" &&
+                      node.providers?.order?.map((provider, index) => (
+                        <>
+                          {index > 0 && " then "}
+                          <span class="provider" data-agent={provider}>
+                            {provider}
+                          </span>
+                        </>
+                      ))}
+                    {node.kind === "room" &&
+                      node.participants.map(({ provider, role, count }, index) => (
+                        <>
+                          {index > 0 && ", "}
+                          <span class="provider" data-agent={provider}>
+                            {provider} {role || `×${count}`}
+                          </span>
+                        </>
+                      ))}
+                  </span>
+                </a>
+                <pre id={`inspect-${node.id}`} class="inspector" role="tooltip">{JSON.stringify(node, fields, 2)}</pre>
+              </div>
+            ))}
+            <div class="scene-cursors" aria-hidden="true">
+              {cursors.map(({ agent, note }, i) => (
+                <div class="scene-cursor" data-agent={agent}>
+                  <svg viewBox="0 0 40 70" width="17" height="24">
+                    <path
+                      d="M1.5 1.5V53.5L15.5 56.5L21.5 67.5H29.5L28.5 46.5L38.5 39.5Z"
+                      stroke-width="3"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span class="agent-tag">
+                    {agent}
+                    {agent === "claude" && <span class="lead"> · lead</span>}
+                  </span>
+                  {i === 0 && <span class="cursor-note drafting">drafting…</span>}
+                  <span class="cursor-note reviewing">{note}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+        <figcaption>
+          Only accepted questions go on the Notion reading list.{" "}
+          <a href="https://github.com/seonglae/openworks/tree/main/packages/workflow">See the engine on GitHub</a>
+        </figcaption>
+      </figure>
+
+      <ol class="captions">
+        {steps.map(({ id, title, body }, i) => (
+          <li id={`step-${id}`}>
+            <span class="step-number">
+              0{i + 1} · {id}
+            </span>
+            <h3>{title}</h3>
+            <p>{body}</p>
+            {id === "out" && (
+              <div class="workflow-actions">
+                <a href="#demo" class="btn">
+                  Open it in the demo
+                </a>
+                <button type="button" class="btn btn-ghost" data-copy aria-label="Copy npm i @openworks/workflow">
+                  <code>npm i @openworks/workflow</code>
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <rect x="6" y="6" width="11" height="12" rx="2" />
+                    <path d="M13 3V2H2v12h1" />
+                  </svg>
+                </button>
+                <span class="copy-status" role="status"></span>
+              </div>
+            )}
+          </li>
+        ))}
+      </ol>
+    </div>
+  </div>
+</section>
