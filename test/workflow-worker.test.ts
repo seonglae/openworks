@@ -107,11 +107,43 @@ describe("workflow step poller", () => {
     expect(b.runActor.mock.calls[1][0]).toMatchObject({ mode: "chat", skipMcp: true });
     expect(b.convexFetch.mock.calls).toEqual([
       ["workflows:claimStep", owner],
-      ["workflows:completeStep", { ...owner, stepId: "one", output: "Plain reply\n" }],
+      ["workflows:completeStep", { ...owner, stepId: "one", output: "Plain reply" }],
       ["workflows:claimStep", owner],
       ["workflows:completeStep", { ...owner, stepId: "two", output: '{"verdict":"yes"}' }],
       ["workflows:claimStep", owner],
     ]);
+  });
+
+  it("hands on Claude chat's answer as trimmed text, never its result envelope", async () => {
+    const b = batch([{ ...step, mode: "chat" }]);
+    b.runActor.mockResolvedValue({ provider: "claude", stdout: `${JSON.stringify({ result: "accept\n" })}\n` });
+    await b.poll();
+    expect(b.convexFetch).toHaveBeenCalledWith("workflows:completeStep", { ...owner, stepId: "one", output: "accept" });
+  });
+
+  it("fails a step whose Claude chat reports an error on a zero exit", async () => {
+    const b = batch([{ ...step, mode: "chat" }]);
+    b.runActor.mockResolvedValue({
+      provider: "claude",
+      stdout: JSON.stringify({ is_error: true, result: "usage limit reached" }),
+    });
+    await b.poll();
+    expect(b.convexFetch).toHaveBeenCalledWith("workflows:failStep", {
+      ...owner,
+      stepId: "one",
+      error: "usage limit reached",
+    });
+  });
+
+  it.each([
+    ['Here: [{"a":1}]', '[{"a":1}]'],
+    ['Here: [{"a":1}, 2].', '[{"a":1}, 2]'],
+    ['As in [1]: {"a":[1]}', '{"a":[1]}'],
+  ])("keeps the array around an object when it reads %s", async (stdout, output) => {
+    const b = batch([{ ...step, outputKind: "json" }]);
+    b.runActor.mockResolvedValue({ stdout });
+    await b.poll();
+    expect(b.convexFetch).toHaveBeenCalledWith("workflows:completeStep", { ...owner, stepId: "one", output });
   });
 
   it("preserves a fenced JSON array inside Claude chat's result envelope", async () => {

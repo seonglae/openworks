@@ -89,6 +89,19 @@ console.log(next(doc, state));
 Run state is plain JSON. Store it anywhere and resume with the same document version and the latest state.
 The engine has no clocks. The host handles scheduling, provider fallback, retries and cancellation of external work.
 
+### Agent answers
+
+Report the agent's final answer, without what it said on the way.
+
+- For `text`, trim the answer. A `branch` compares strings exactly, and command-line agents end their output with a newline.
+- For `json`, report the parsed value. It can be any JSON type. Take the whole answer if it parses, otherwise the first fenced block, otherwise the text from the first `{` to the last `}`. When that `{` directly follows a `[`, take the text from that `[` to the last `]` instead, so that an array stays an array. If the text you took does not parse, or there is none, report `failed`.
+
+### Interrupted runs
+
+After `started`, `next` does not offer a node again. If the host dies during a step, the stored state still shows the node as `running` with its rendered `input`. Run it again from that `input`, or report it as `failed`. The host decides whether to do so by itself or to ask someone first.
+
+`stopped` is final. It closes every open node, and later events change nothing. To go on with a stopped run, start a new one and report the stored results again, failures included, in the order they first arrived. With `join: "any"`, a different order can open a different path.
+
 ## Nodes
 
 Each node has a unique string `id` and a `kind`. Optional fields shared by all nodes are `ui` (numeric `x` and `y`
@@ -98,8 +111,10 @@ coordinates), `join` and `onError`. Every node must be reachable from the input.
 - `output` collects incoming values. A document needs at least one exit.
 - `agent` runs a rendered `prompt`. Set `providers` to `{ "order": ["first", "second"] }` for fallback or
   `{ "pin": "first" }` to use only one provider.
-  Omit `providers` for the host's default order. Optional settings are `mode` (`chat` or `agent`), `tools` (boolean),
-  `output` (`text` or `json`) and `schema`.
+  Omit `providers` for the host's default order. Optional settings are `mode` (`agent` by default, or `chat`),
+  `tools` (`false` by default), `output` (`text` by default, or `json`) and `schema`.
+  `mode` is a hint: `chat` marks a step that only has to answer. `tools` gives the agent the host's own MCP tools.
+  Neither one limits the tools built into the agent.
 - `room` gives a rendered `brief` to `participants` and returns the lead's final answer. Each group names a
   `provider` and a positive integer `count`. At most one person may have `role: "lead"`. Otherwise the first
   participant leads. Optional `output` is `text` or `json`.
@@ -159,6 +174,8 @@ Each edit returns a new document. Call `validate` on the edited graph before run
 
 Openworks and Quire are hosts for this format. A host written in Rust can validate the same JSON documents
 with the schema and use the TypeScript engine as a reference for execution.
+
+Provider names are chosen by the host. Openworks and Quire use `codex`, `antigravity` and `claude`. Use the same name for the same agent so that a document runs on every host that has it. A host can add names of its own, but `validate` rejects a document that names a provider the host does not list, even as a later choice in `order`. List every provider the host knows, and when one cannot start right now, go on to the next in `order`. A `pin` has no substitute.
 
 ## License
 

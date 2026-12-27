@@ -87,11 +87,15 @@ export function createWorkflowWorker({
             if (reply.is_error) throw new Error(reply.result || "Claude chat failed");
             if (typeof reply.result === "string") output = reply.result;
           }
+          // Every CLI ends its answer with a newline, and a branch compares text exactly.
+          output = output.trim();
           if (step.outputKind === "json") {
             try {
               JSON.parse(output);
             } catch {
-              const json = output.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? output.match(/\{[\s\S]*\}/)?.[0];
+              // An object straight after "[" belongs to an array. Taking it alone would change the answer.
+              const json =
+                output.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] ?? output.match(/\[\s*\{[\s\S]*\]|\{[\s\S]*\}/)?.[0];
               if (!json) throw new Error("No JSON in workflow step output");
               JSON.parse(json);
               output = json.trim();
