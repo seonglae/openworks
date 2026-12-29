@@ -1,78 +1,77 @@
 # Research
 
-A research project is a slug, a title, a kind, and a position in a state
-machine. Everything else hangs off it.
+## Register a project
+
+1. Open **Research**. Choose **My Research** for your own work or
+   **Reviews** for work you are reviewing.
+2. Enter an unused slug and a title below the diagram. The venue is optional.
+   Choose **register**. Reusing a slug can update an existing project, even
+   on the other board, and reset its phase.
+3. Select the row to highlight its path in the diagram. Use the arrow
+   beside the slug to expand the row and see the timeline, related work,
+   [visibility](/docs/auth/#sharing-a-project) and comments.
 
 ## The lifecycle
 
-Projects of kind `own` move through nineteen states:
+Use the phase menu on the row to choose any phase on that board. A change
+adds a timeline entry. Selecting the current phase again leaves the timeline
+alone.
 
-```
-ideation -> literature -> poc -> exp_plan -> design -> setup -> run
-  -> analysis -> writing -> pre_submit_check
-  -> submit_workshop | submit_main -> reviews -> rebuttal
-  -> accepted | rejected -> takeaway -> slide -> poster
-```
+**My Research** (`own`) has 19 phases. A typical path to submission is
+`ideation`, `literature`, `poc`, `exp_plan`, `design`, `setup`, `run`,
+`analysis`, `writing` and `pre_submit_check`.
 
-`pre_submit_check` replaced three separate states that were each a checklist of
-the same kind; its sub-items are what used to be those states.
+- Return to `writing` or choose `submit_workshop` or `submit_main`.
+  Both submissions lead to `reviews`.
+- From `reviews` you can go to `rebuttal` or straight to `accepted` or
+  `rejected`. A rebuttal can also lead back to `writing`.
+- After rejection, revisit `ideation`, `literature`, `exp_plan`, `design`,
+  `analysis` or `writing`, or move on to `takeaway`. Acceptance leads to
+  `takeaway`, then `slide` and `poster`.
 
-`rejected` is not a dead end and does not fan back only to `writing`. It goes
-to whichever of seven earlier states the rejection actually implicates:
-`ideation`, `literature`, `exp_plan`, `design`, `analysis`, `writing` or
-`takeaway`. A rejection that means "the idea is wrong" and one that means "the
-prose is unclear" are not the same rejection.
+For **Reviews** (`review`), the phases are `setup`, `lit_review`, `drafting`,
+`ranking`, `submitted`, `rebuttal_audit` and `final`. From `ranking` you can
+also return to `drafting`.
 
-Projects of kind `review` move through seven:
-
-```
-setup -> lit_review -> drafting -> ranking -> submitted -> rebuttal_audit -> final
-```
-
-State vocabulary is validated on the server. `advance` also checks adjacency;
-`force: true` can bypass adjacency, never the kind’s vocabulary. The UI’s direct
-phase selection intentionally accepts any valid state of that kind.
-
-## Entities on a project
-
-Memos, experiments, tables, figures, sections, tex and venues, described in
-[Concepts](/docs/concepts/). Memo, section, TeX and experiment writes keep their existing upsert identities,
-but versioned rows require the caller’s `expectedRevision` read token. A stale
-request fails rather than silently overwriting newer content. See
-[Content integrity](/docs/content-integrity/) for the migration and retry contract.
+With [MCP](/docs/mcp/), call `get_state` with the slug. Choose a state from
+`next` and call `advance` with `slug` and `state`. Pass `stateVersion` as
+`expectedStateVersion` to catch intervening changes. If it is stale, read
+the project again before deciding where to move. To skip steps, pass
+`force: true` and choose a phase from `allStates`.
 
 ## Venues
 
-A venue is a submission target. Sections and tex can be scoped to one, which is
-how the same work carries a four-page workshop version and a nine-page main
-version without either being a copy that drifts. `fork_section` and `fork_tex`
-make the copy explicit at the moment you decide the two should differ.
+Use `save_venue` with `researchSlug` and `venueSlug` to record a submission
+target. Leave out `venueSlug` when saving a shared section or TeX file.
+To adapt it, use `fork_section` or `fork_tex` with the destination's
+`toVenueSlug`. The copy changes independently.
+[Check both revisions before forking](/docs/content-integrity/#copy-between-venues).
+Use `includeAllVenues: true` with `list_sections` or `list_tex` to see all
+versions side by side.
 
 ## Phase inference
 
-The dropdown, advance, changed upsert/kind registration, legacy migration and
-inference share state validation, audit and event handling. A repeated current-state
-selection does not append a phantom transition. Existing human history is retained.
-Legacy migration respects the project kind (for example, review `submitted` is
-still valid and must not be converted to an own-project state).
+**infer phases all** queues every project on the selected board except
+those being deleted.
+The [agent worker](/docs/workers/) looks for folders under `~/Projects`
+on its computer. It tries variations of each slug and can fall back to
+the first folder matching the slug's first four characters. Check folder
+names first. The worker uses the folder listing and recent Git history
+and can change the phase automatically.
 
-Inference runs pin project ID, kind, phase and state version when queued. A late
-result cannot overwrite a newer human transition, including an away-and-back
-change to the same phase. All proposed history entries and timestamps are validated
-before any write; malformed entries are rejected atomically. New inference history
-is bounded to 256 entries and 128 KiB of serialized history; oversized results fail
-without partial application. Completion retains the server-applied history rather
-than trusting a replacement transcript supplied by the worker. Valid historical
-observations append without rewriting prior records. Rewording a note or omitting
-a timestamp on a repeated observation does not manufacture another transition.
-Applying the same run again is idempotent. Legacy queued runs without input snapshots
-must be requested again. Recovery/reaping of abandoned `researchPhaseRuns` is not
-added here; the existing `agentRuns` reaper is unchanged. Local filesystem/git evidence collected by the worker is
-labeled as a current observation, not an immutable historical capture.
+Look for `phase-infer` entries in the timeline. They leave existing entries
+intact. The worker accepts up to 200 history entries per result. The
+server allows up to 256 entries and 128 KiB of serialized history.
+A change to the project's kind or phase after queuing invalidates
+the result, even if you move back. An interrupted run can be reclaimed
+when its worker's claim expires. If nothing changes, check the agent worker
+log for a missing folder or stale result. Correct the phase manually or
+request a fresh inference.
 
 ## Related work
 
-Each project surfaces related jobs and plan items by vector similarity over the
-summaries already in your corpus, falling back to a keyword match when nothing
-is embedded yet. This is why intake and research are the same deployment: the
-papers you read are the corpus the projects search.
+Expand the row to see related papers, articles and plan items. Select a
+paper or article to open it. The app looks for similar summaries and plan
+items separately. For each empty result set it tries matching words.
+If matches are missing, choose **edit** beside **keywords**, enter terms
+separated by commas and choose **save**.

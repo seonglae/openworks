@@ -1,56 +1,109 @@
 # iPhone app
 
-A native app for the same workspace, for iOS 18 and later. It reads and changes the same data as the web app, straight from your own deployment.
-
-It is not in the App Store. You build it in Xcode from [`ios/Openworks`](https://github.com/seonglae/openworks/tree/main/ios/Openworks) with your own Apple account.
+A native app for the same workspace. It is not in the App Store. Build it
+on a Mac with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+It runs on iOS 18 or later and connects directly to your Convex deployment.
 
 ## Build it
 
-You need a Mac with Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
+From the checkout root, create the local settings file.
 
 ```bash
 cd ios/Openworks
-cp Secrets.xcconfig.example Secrets.xcconfig
-xcodegen generate
-open Openworks.xcodeproj
+cp -n Secrets.xcconfig.example Secrets.xcconfig
 ```
 
-Fill in three values in `Secrets.xcconfig`: your deployment's URL, its service key and your Apple team. The file is ignored by git. Then choose your phone in Xcode and press Run.
+For a device build, set `OPENWORKS_TEAM_ID` in `Secrets.xcconfig` to your
+Apple development team. You can leave `OPENWORKS_SERVICE_KEY` blank and
+enter it on the phone. If you set `OPENWORKS_CONVEX_URL` in this file,
+keep the template's `https:/$()/` prefix. A literal `//` starts a comment.
 
-The URL and the key can also be changed later in the app, under **Settings**, **Server connection**. The key stays on the phone and is sent only to the server you name. Anyone who has it can read and change everything in the deployment, so do not hand out a build that contains it.
+```bash
+xcodegen generate
+```
 
-To look around first, add `-OpenworksDemo` to the scheme's launch arguments. The app then runs on invented data and contacts nothing.
+Open `Openworks.xcodeproj` in Xcode and let it resolve the SwiftMath
+package. Select the **Openworks** scheme and your iPhone, then press
+**Run**. If signing fails, check the team, bundle ID and Push Notifications
+capability. The app target includes a push entitlement.
 
-## What it does
+To try sample data, add `-OpenworksDemo` to the scheme's launch arguments.
+Demo mode answers backend calls locally and skips push registration.
+Remove the argument and relaunch to use your deployment.
 
-The first four tabs you have switched on are at the bottom, and **More** has the rest. The app opens on the [Feed](/docs/feed/).
+## Connect your phone
 
-- Read newsletters, papers and articles, decide on suggested Notion edits, search, and add a link or text.
-- Check pull requests, merge or close them, and talk to the agent about one.
-- See plans, research projects, insights, vocabulary, meals, authors and usage.
+Open **More**, **Settings**, then **Server connection**. Enter the
+deployment URL in **Server URL** and the [service key](/docs/auth/#the-service-key)
+in **Service key**. Use a normal `https://` prefix here. For Convex Cloud,
+the URL ends in `.convex.cloud`. Choose **Save and test connection**.
+**Connected** and a count of unarchived newsletters confirm access.
+Zero is a valid count.
 
-Drawings can be looked at, renamed and deleted there. Making one takes the web app, and so do [workflows](/docs/workflows/).
+The app saves both fields on the device before testing them. If the test
+fails, check both values and save again. Nonempty saved values override
+the build settings. Git ignores `Secrets.xcconfig`, but a key supplied at
+build time goes into the app bundle. Keep that build private.
 
-The app speaks English or Korean. That is separate from the language your agents write in; both are in Settings.
+## Find your work
+
+[Feed](/docs/feed/#on-the-phone) is the default when enabled. The first four
+visible lists in the phone's order have their own tabs. **More** lists all
+visible tabs plus **Dashboard**, **Mailbox**, **Drawings**, **Search** and
+**Settings**.
+
+- Add a link or text from a reading list. Open the **Papers** menu for
+  **Authors**.
+- In **PRs**, read the conversation, ask for work, close a pull request
+  or squash merge a mergeable, non-draft pull request.
+- Use **Drawings** to view thumbnails, rename or delete drawings. Create
+  drawings and manage [workflows](/docs/workflows/) on the web.
+- In **Settings**, choose English or Korean under **Display language**.
+  Set **Agents write in** separately. The **Tabs** switches update shared
+  settings. After switching tabs on or off, check the order on the web too.
 
 ## Notifications
 
-Turn them on in the app's Settings. The deployment needs an Apple push key: make one in Apple's developer portal under **Keys**, then set it.
+1. Join the Apple Developer Program. A free account cannot send push
+   notifications. Use an App ID and signing profile with Push Notifications
+   enabled.
+2. Make a push key in Apple's developer portal under **Keys**. Set it on
+   Convex from the checkout root.
 
-```bash
-npx convex env set APNS_KEY_ID <key id>
-npx convex env set APNS_TEAM_ID <team id>
-npx convex env set APNS_AUTH_KEY "$(cat AuthKey_XXXXXXXXXX.p8)"
-```
+   ```bash
+   npx convex env set APNS_KEY_ID <key id>
+   npx convex env set APNS_TEAM_ID <team id>
+   npx convex env set APNS_AUTH_KEY "$(cat AuthKey_XXXXXXXXXX.p8)"
+   ```
 
-Without these the web app still gets its own notifications and the phone gets none. A free Apple account cannot send push notifications.
+3. In the app's **Settings**, choose **Turn on notifications** and grant
+   permission. **On** means the phone registered. If you denied permission,
+   enable notifications for Openworks in iOS Settings.
+4. Send yourself one.
+
+   ```bash
+   npx convex run push:sendTest '{"serviceKey":"<your service key>"}'
+   ```
+
+   `sent` counts the devices it reached. If the phone gets nothing, `apns`
+   holds what Apple answered. Check the key and the signing profile.
+
+You get a notification when an agent gives a new paper or article an
+overall score of 8 or more. Browsers need [their own keys](/docs/configuration/#optional).
 
 ## Screenshots from a shortcut
 
-Anything that can send a picture over HTTPS can add one to your queue, for example an iOS Shortcut on the share sheet. Set a secret:
+Run `openssl rand -hex 32` and keep the result for your shortcut. Set it as
+`SCREENSHOT_INGEST_SECRET` on Convex. The deployment also needs its
+`OPENWORKS_SERVICE_KEY` to create jobs. Give the shortcut only the ingest
+secret.
 
-```bash
-npx convex env set SCREENSHOT_INGEST_SECRET "$(openssl rand -hex 32)"
-```
+Send an HTTPS POST to `/screenshot` on the deployment's `.convex.site`
+address. Send the raw image bytes with the image's `Content-Type` and
+`Authorization: Bearer <ingest secret>`. Use a different `X-Screenshot-Id`
+for each image. Reusing it returns the same job ID, but the server still
+stores the new upload.
 
-Then POST the image to `https://<your deployment>.convex.site/screenshot` with the header `Authorization: Bearer <the secret>`. It arrives as an article, and the agent works out what it shows. A header `X-Screenshot-Id` with your own id stops the same picture from being added twice.
+The response contains `jobId`. Look for the new item in **Articles**.
+For HTTP 503 check the ingest secret on Convex. For 401 check the bearer
+header. For 400 check that the body contains image data.

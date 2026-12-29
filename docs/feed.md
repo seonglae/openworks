@@ -1,24 +1,46 @@
 # Feed
 
-The Feed is where the app opens. It shows one item per screen, newest first, and you move through it by scrolling.
+The web app opens on **Feed** by default. Scroll down to read one item at
+a time, newest first by creation date. The browser requests batches of
+12 as you scroll. You cannot hide this tab in the web app yet.
 
-A newsletter, paper or article appears once it has a summary and stays until you archive it. An insight appears when an agent has found a place for it in Notion.
+## Read an item
 
-## On a page
+- Unarchived newsletters, papers and articles appear when they have a
+  short summary (`tldr`). You see up to three lines. Choose **Open** to
+  read the full item in its tab. **Original** opens the source when there
+  is a URL.
+- An [insight](/docs/everyday/#insights) appears when its status is
+  `suggested`, even if the agent found no Notion page for it. **Open**
+  takes you to Insights.
+- For a job, you can review up to two suggested edits at a time. Open
+  the item for the rest. Use the check to **Apply** or the cross to
+  **Reject** and choose a reason. See [Suggested Notion edits](/docs/intake/#suggested-notion-edits)
+  for setup and retries.
 
-- The title, what kind of item it is and how old it is.
-- The summary, whole. Nothing is cut off.
-- Suggested Notion edits, up to two, each with a check to apply it and a cross to turn it down. If there are more, a link opens the item.
-- **Open** goes to the item in its own tab, **Original** opens the source, and **Archive** takes it out of the Feed. An insight has **Dismiss** instead.
+## Clear the Feed
 
-What applying an edit does, and what it needs, is in [Intake](/docs/intake/).
+On the web, use **Archive** to remove a reading item, even after deciding
+all its edits. To get it back, open the item's reading tab, choose
+**Archived** and use **Unarchive**. For an insight, use **Dismiss** or
+apply its proposed placement.
 
 ## On the phone
 
-The [iPhone app](/docs/iphone/) opens on the same Feed, a screenful at a time. It shuffles the items on the first load and when you pull down, so the same three do not greet you every morning. A picture opens full screen on a tap.
+The [iPhone app](/docs/iphone/) requests eight items first, then batches
+of 12. It shuffles each batch. Pull down to reshuffle.
+Returning after more than ten minutes in the background also reshuffles
+the Feed. A paper shows up to two summary lines. When edits need space,
+you may see only the second line. Tap the job to read more.
 
-## Nothing there?
+When the phone finds no more edits after you apply or reject one in Feed,
+it archives that job automatically. If an item disappears too soon, check
+**Archived** in the web app.
 
-"Nothing new yet" means that no item has a summary, or that you have archived them all. Add a link in any tab. If the item then stays at `pending` in its list, look at [Workers](/docs/workers/).
+## Nothing new yet
 
-You can hide the Feed, or any other tab, in Settings.
+Check the item's own tab. Older items can be missing from the Feed.
+An item with a detailed summary can still lack the short version the Feed
+uses. Look in **Archived** for items you removed.
+To add something, use [Add](/docs/intake/). If it stays `pending`, check
+[Workers](/docs/workers/#read-a-waiting-job).

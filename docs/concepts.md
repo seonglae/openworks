@@ -1,72 +1,57 @@
 # Concepts
 
-Openworks has two halves that work together. A content loop takes links, screenshots, papers and notes from input through processing to output. A project graph keeps work open while it moves: everything there is a project, an entity hanging off it, a reference between two of them, or a comment on any of them. Features are views over those two rather than separate systems.
+## Reading and projects
 
-## Content loop
+Use [Add](/docs/intake/) to send a link or text to **Newsletter**, **Paper**
+or **Article**. This creates a **job** for a worker. Read the short summary
+in [Feed](/docs/feed/) or open the job in its tab. Developers can also prepare
+ordered lists of content for export with the [content adapters](/docs/content-management/).
 
-The shared domain contracts use an ordered `ContentList` of `Content` records. Input adapters capture text or source references, Processing adapters transform working text while keeping the source, and Output adapters prepare destination-specific data. The stages are separate interfaces; source and output variants are discriminated unions rather than one large parent class.
-
-These contracts connect to intake prompt construction and standalone export preparation today. Project, digest and agent workflows have not all moved onto them. See [Content input/output](/docs/content-management/) for the exact boundaries.
-
-## Projects
-
-A project is the unit of work. It has a slug, a title, a kind, and a phase in
-a state machine. There are two kinds:
-
-- **own**: research you are doing. Nineteen states, from `ideation` to
-  `poster`.
-- **review**: reviewing someone else's. Seven states, from `setup` to `final`.
-
-The phase is validated server-side against the transition table in
-`packages/domain/src/fsm.ts`, which is the only copy. It used to be written out
-once per consumer, and the copies disagreed about which transitions existed.
+Use [Research](/docs/research/) to track a longer piece of work. A project
+has a title and a **slug**, the short name you use to find it again. Its
+kind determines which phases you can choose. Use `own` for your research
+and `review` for work you are reviewing.
 
 ## Entities
 
-Eight types, all addressable, all attached to a project:
+An entity is something you can link to or comment on. Use these names with
+the [MCP tools](/docs/mcp/).
 
-| Type         | What it holds                                            |
-| ------------ | -------------------------------------------------------- |
-| `research`   | the project itself                                       |
-| `memo`       | a note, a decision, an unresolved question               |
-| `experiment` | a run, with a status of planned, running, done or failed |
-| `table`      | results, as data rather than as an image of data         |
-| `figure`     | a plot, with the artifact it was generated from          |
-| `venue`      | a target: a conference, a workshop, a journal            |
-| `section`    | a draft section of the paper                             |
-| `tex`        | LaTeX source                                             |
+| Type         | What it holds                                                      |
+| ------------ | ------------------------------------------------------------------ |
+| `research`   | The project itself                                                 |
+| `memo`       | A note with a title, text and optional tags                        |
+| `experiment` | A run with status `planned`, `running`, `done` or `failed`         |
+| `table`      | Results in CSV, Markdown or LaTeX                                  |
+| `figure`     | Details of a figure, such as a path, URL, caption or experiment    |
+| `venue`      | A submission target with details such as a deadline and page limit |
+| `section`    | A draft in Markdown or LaTeX                                       |
+| `tex`        | A LaTeX file identified by its path                                |
 
-Memos, experiments, tables and figures are venue-independent: the same ablation
-is the same ablation whichever paper it ends up in. Sections and tex carry an
-optional venue, where null means canonical and anything else means scoped to
-that submission. `fork_section` and `fork_tex` copy one across.
+Memos, experiments, tables and figures belong to the project as a whole.
+Sections and TeX files can have [separate versions for each venue](/docs/research/#venues).
 
 ## References
 
-A reference is a typed edge between two entities: a memo points at the
-experiment that settled it, a section points at the table it reports, an
-experiment points at the figure drawn from it. The graph is the substrate, and
-it is what makes a half-finished piece of work addressable instead of buried.
+Use `add_reference` to link two entities in a project. Supply `researchSlug`,
+`fromType`, `fromKey`, `toType` and `toKey`. Add `fromVenueSlug` or
+`toVenueSlug` for a venue-specific draft. For example, link a section to
+the table it describes. Use `list_references` on the section to find its
+tables or `list_backlinks` on the table to find sections that cite it.
 
 ## Comments
 
-Comments are polymorphic and threaded: any entity can carry one, and a reply is
-a comment whose parent is another comment. Each carries an author type of
-`user` or `agent` and an author id, so a reviewer agent's objection and a human
-peer's objection land in the same thread separated only by a tag.
+Expand a project in **Research**. Under **Comments**, enter text and choose
+**post**, or choose **reply** on a comment first. If comments are read-only,
+check [Clerk sign-in](/docs/auth/).
 
-Deletion is soft. A thread with a hole in it reads as though nothing was ever
-said there.
+Comments identify the author as a `user` or an `agent`. Deleting a comment
+clears its text. The web thread shows `[deleted]` and keeps the replies.
+The `list_comments` tool hides deleted entries unless you pass
+`includeDeleted: true`.
 
-## Events
+## Events and workflows
 
-Five event types reach subscribed agents. Four come from projects:
-`entity.created`, `entity.updated`, `state.transitioned` and `comment.posted`.
-The fifth, `job.summarized`, says that a newsletter, paper or article has been
-read. See [Agents](/docs/agents/).
-
-## Workflows
-
-A [workflow](/docs/workflows/) joins the two halves. It is a saved graph of
-steps, agents among them, that can start from any of these events, read from and
-write to your tools, and leave its result as a memo on a project.
+An event can start an [agent](/docs/agents/) or a saved
+[workflow](/docs/workflows/). For example, have an agent review a new
+experiment, or run a series of steps when a paper gets a summary.

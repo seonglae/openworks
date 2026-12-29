@@ -1,53 +1,51 @@
 # Auth and sharing
 
-Openworks is a single-operator deployment. The backend is closed by default and
-opens along exactly two paths: an owner identity, or a service key.
+Use Clerk to sign in to the hosted web app. Workers, the capture command,
+the iPhone app and the MCP server use a shared service key.
 
-## Closed by default
+## Sign in as the owner
 
-With neither `OPENWORKS_OWNER_EMAIL` nor `OPENWORKS_OWNER_USER_ID` set, every
-public function rejects any caller that does not present the service key. It
-used to let everyone through on the theory that a fresh checkout is a local
-one, which is not true: the deployment URL ships inside the browser bundle, so
-the first time the UI is reachable the backend is too, by anyone who loads the
-page.
+1. In Clerk, set up the `convex` JWT template. Use its issuer URL for
+   `CLERK_ISSUER_URL` on the Convex deployment.
+2. On that deployment, set `OPENWORKS_OWNER_EMAIL` to the exact `email` claim
+   in your token, or set `OPENWORKS_OWNER_USER_ID` to your Clerk subject.
+   If you set both, **either match grants access**. Remove any value that
+   should no longer grant access.
+3. Build the [web app](/docs/deploy/) with the same Clerk application's
+   `VITE_CLERK_PUBLISHABLE_KEY`. Sign in to open the workspace.
 
-With no service key either, every call fails as `unconfigured`. That is the one
-state a deployment should never be silently usable in.
+If you see **Signed in, but this account does not have access**, check the
+email and subject on that screen. The `settings:whoami` query shows the
+caller's own identity even without owner access. If the email is missing,
+add the claim to the template or use the subject. If the screen says
+`(not signed in)`, check the issuer and template. Sign out and back in.
 
 ## The service key
 
-A shared secret the workers and the MCP server present instead of a session.
-Generate it with `openssl rand -hex 32`, and give the same value to the
-deployment and to the worker environment.
+Run `openssl rand -hex 32` once. Set `OPENWORKS_SERVICE_KEY` to the result
+on Convex and in the checkout's `.env.local`. Keep it out of source control
+and hosted browser builds. See [Getting started](/docs/getting-started/#start-the-ui)
+for local development. If you use the local service key in the browser,
+leave `VITE_CLERK_PUBLISHABLE_KEY` unset in that build.
 
-It is a bearer credential with full access. Never commit it, and rotate it if
-it leaks.
+Anyone with the key can read and change workspace data. If it leaks,
+replace it on Convex, update each client and restart the workers and MCP
+server. Posting a comment as a user also needs that user's signed-in
+identity. Keep the key private even when sharing a project link.
 
-## The owner
+## Access errors
 
-Set an owner before the deployment is reachable from the internet:
-
-```bash
-npx convex env set CLERK_ISSUER_URL https://your-app.clerk.accounts.dev
-npx convex env set OPENWORKS_OWNER_EMAIL you@example.com
-```
-
-Prefer the email over the Clerk user id. It survives a Clerk instance change or
-a user-id change, and it is the one of the two you already know. It requires
-the JWT template to carry an `email` claim; `settings:whoami` prints what the
-signed-in identity actually carries.
-
-Flip this on only after every worker and MCP call site passes the service key,
-or the automation loses backend access at the same moment you gain the lock.
+| Message         | What to check                                                                                                                |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `unconfigured`  | The owner check has neither an owner setting nor a service key. Configure the deployment you are calling.                    |
+| `auth required` | With no owner configured, only the matching service key works. Otherwise sign in or check that the key and deployment match. |
+| `forbidden`     | Check the signed-in account against the owner settings.                                                                      |
 
 ## Sharing a project
 
-Each project has a visibility label: `private`, `workspace`, `unlisted` or `public`.
-These labels and the membership records do not bypass the deployment-wide owner
-gate. The browser link `<origin>/?research=<slug>` still requires owner access.
-It is an owner navigation link, not anonymous publication or an invitation.
-
-Legacy project rows without an owner remain behind the same deployment gate.
-Do not share a service key to grant project-level access. A future multi-user
-sharing feature needs an explicit end-to-end permission design and tests.
+Expand a project in **Research** to change **visibility**. The choices are
+`private`, `workspace`, `unlisted` and `public`. The last two show an
+owner-only link such as `/?research=my-project`. Use it to reopen the project.
+Neither the label nor project membership grants access past the owner check.
+If changing visibility is forbidden, sign in as the project's owner or an
+editor who also has deployment access.

@@ -30,11 +30,11 @@ unless that folder is the checkout itself.
 
 ## Locking it down
 
-| Variable                  | What it does                                                                                 |
-| ------------------------- | -------------------------------------------------------------------------------------------- |
-| `CLERK_ISSUER_URL`        | Clerk JWT issuer. Deployment.                                                                |
-| `OPENWORKS_OWNER_EMAIL`   | Matches the owner's email in the Clerk token. Takes precedence over the user ID. Deployment. |
-| `OPENWORKS_OWNER_USER_ID` | Identifies the owner by Clerk user ID when the token has no email. Deployment.               |
+| Variable                  | What it does                                                                                    |
+| ------------------------- | ----------------------------------------------------------------------------------------------- |
+| `CLERK_ISSUER_URL`        | Clerk JWT issuer. Deployment.                                                                   |
+| `OPENWORKS_OWNER_EMAIL`   | Lets in the account with this email in its Clerk token. Deployment.                             |
+| `OPENWORKS_OWNER_USER_ID` | Lets in the account with this Clerk user ID. If you set both, either one is enough. Deployment. |
 
 See [Auth and sharing](/docs/auth/).
 

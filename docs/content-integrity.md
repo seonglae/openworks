@@ -1,113 +1,80 @@
 # Content integrity
 
-This guide covers durable content and processing records: persisted revisions,
-stale-write checks, pinned agent inputs and audited state changes.
+Openworks keeps revision history for memos, experiments, sections and TeX
+files. Tables, figures, venues and reports use separate save tools without
+these revision checks.
 
-## Revisions and concurrent writes
+## Save or delete an item
 
-Memos, sections, TeX and experiments retain immutable persisted snapshots. Separate
-head and chunk tables leave the original content-table payloads backward compatible.
-A live `get_*` or `list_*` result adds `revision` and optional `revisionId`.
+1. Use the [MCP tools](/docs/mcp/) to read the item. For example, call
+   `get_memo` with `researchSlug` and `memoSlug`. Keep the numeric
+   `revision` with the text you read.
+2. Pass that number as `expectedRevision` to `save_memo` or `delete_memo`.
+   Use the same pattern for the other three kinds.
+3. Keep the returned `revision` for your next change. The `revisionId`
+   identifies the stored snapshot.
 
-- New content starts at revision 1. Unversioned legacy content reads as revision 0.
-- First legacy save, delete or fork preserves its full prior snapshot as revision 0.
-- Updates, deletion tombstones and recreations advance the same head monotonically within that content lifecycle.
-  Deletion does not reset its token, preventing stale delete/recreate overwrites.
-- Once a head exists, save/delete require `expectedRevision` from the caller’s read.
-  Fork additionally checks `expectedSourceRevision` and records that exact source.
-- A missing or stale token fails atomically. Do not automatically refresh it and
-  resend an old edit. Read, reconcile and submit a deliberate new write.
-- Same-content saves keep the exact stored revision ID and timestamp and emit no
-  event. Changing only storage timestamps or database IDs does not define new content.
+If you see **Stale content revision**, read the item again, compare the
+changes and merge your edit before saving. Retrying the old text with a
+fresh number can overwrite someone else's changes.
 
-This intentionally changes blind-overwrite clients: upgrade MCP callers before
-using these write paths. Initial creation and first unversioned adoption may omit
-the token or use 0; a second concurrent legacy writer cannot overwrite the first.
-Existing table, figure, venue and report tools are not yet revisioned.
+New items start at revision 1. An existing item without history reads as
+revision 0. Its first save, delete or fork preserves the original at 0.
+A comment that triggers an agent can also create this first snapshot.
+Until a history record exists you may omit the number or pass 0. After
+that, even a revision of 0 must be supplied. Saving unchanged content
+keeps the revision and timestamp and sends no update event.
 
-`get_content_head` also reads deleted identities. `list_content_revisions` returns
-at most 100 metadata records newest-first; pass the last version as `beforeVersion`
-to page. `get_content_revision` reconstructs a full exact snapshot by its ID.
-There is no mutation API for editing an old revision and no automatic restore UI;
-a reviewed restore is a new save with the current read token.
+## Read history and restore content
 
-## Large existing content
+For `get_content_head` and `list_content_revisions`, pass `researchSlug`,
+`kind` and `key`. For `memo`, `experiment` or `section`, the key is the
+item's slug. For `tex`, use its path. Include `venueSlug` for a
+venue-specific copy.
 
-The versioned UTF-16-field binary codec preserves text code units exactly, including
-valid control characters, BOMs and astral characters. Codec-only tests also cover
-lone surrogate code units, but Convex does not accept unpaired-surrogate strings in
-stored documents; that is not a database persistence claim. Keys are canonical;
-arrays, nulls, booleans and Convex numeric special values are retained in binary
-storage and direct Convex reads. The existing JSON MCP transport normalizes special
-numbers (`NaN`/infinities to `null`, negative zero to zero); it is not a lossless
-transport for those legacy numeric edge cases. Ordinary content text is unaffected. Snapshot bytes
-are split into 128 KiB chunks, with a 3 MiB encoded-snapshot safety bound. This avoids
-JSON’s sixfold expansion of control characters and never truncates legacy text.
-Malformed, missing, extra or truncated chunks fail reconstruction explicitly.
+- `get_content_head` returns the latest record, including its **version**
+  and `deleted` flag. A null result can mean the item has no history yet.
+  Check the live item too.
+- `list_content_revisions` returns metadata, newest first. The default is
+  50 entries. Set `limit` from 1 to 100. Pass the last row's `version` as
+  `beforeVersion` for the next page.
+- Pass a row's `_id` or a saved `revisionId` as `id` to
+  `get_content_revision` to read its `snapshot`.
 
-Strict local transaction-limit tests exercise 900,000-character control-text
-legacy first saves/deletes for all four content kinds, and first section/TeX forks
-with both source and target near that size. They verify the complete original
-snapshots, not excerpts. Convex currently documents 1 MiB per document and 16 MiB
-per transaction read/write; production CPU, contention and throughput remain
-separate constraints. [Convex limits](https://docs.convex.dev/production/state/limits).
+Deleting an item advances its version and keeps the history. To restore
+it, review the snapshot, copy the desired fields into a new save and use
+the **current** head's `version` as `expectedRevision`. This also applies
+when reusing a deleted item's name.
 
-Revision history increases stored bytes and write work; it grows with each real edit.
-No automatic history compression, retention quota or pruning policy is added here.
-Individual content deletion
-retains its history. Explicit whole-project deletion remains permanent: its resumable,
-bounded cascade removes heads, revisions, binary chunks and live rows. Size accounting
-uses Convex’s document-size utility, including binary data. While deletion is in
-progress, versioned content cannot be rewritten to reset its head. Back up before
-whole-project deletion; immutable history is not a backup against that operation.
-Reusing a slug after complete project deletion starts a new lifecycle. A numeric
-revision alone is not a global incarnation token and can repeat across that reset;
-old clients must discard their cached tokens and read the new project/content.
+## Copy between venues
 
-## Processing and output attribution
+Read both the source and destination before using `fork_section` or
+`fork_tex`. Use different venues. Omit `fromVenueSlug` or `toVenueSlug`
+for the shared version at that end. A fork can replace an existing draft.
 
-Global, project and workspace subscriptions all resolve against the event’s project.
-Canonical config, trigger identity and exact source revision IDs are frozen when a
-run is queued. State and comment events also preserve their event snapshots; text
-is not squeezed into a lossy preview. Later source/config edits cannot substitute
-new content into an old run. See [Agents](/docs/agents/) for configuration limits.
+Pass the source's `revision` as `expectedSourceRevision` and the destination's
+as `expectedRevision`. Use the deletion version for a deleted destination.
+A changed copy records the source revision. If either side has changed
+since your read, review both again.
 
-Derived content may name up to 32 distinct, existing, non-deleted source revisions
-from the same project. Attributed outputs must match a running run’s exact queued
-input set. An attributed comment must also match that run’s agent, target and venue.
-Its immutable output snapshot records the run and sources. Claimed runs finish only
-with an attributed comment or explicit `NO_ACTION`; an unclaimed/reaped run cannot
-be marked successful. Legacy missing-snapshot rows cannot manufacture audited output.
+## Record the sources of an edit
 
-These checks establish storage and attribution integrity, not factual correctness,
-provider quality or permission to publish. Agent config and source text remain
-untrusted prompt data. Live providers, OCR, direct Notion publishing, hosted feed
-publishing and video generation were not exercised by these local tests.
+Supply up to 32 distinct `sourceRevisionIds` from the same project. Each
+revision must exist and must not be a deletion record. With a `runId`, the
+set must match the inputs saved for that run. The run must be in
+`running` or `workflow` status. An attributed fork must include its source
+among those inputs. See [Agents](/docs/agents/) for comment attribution.
 
-## State audit and access
+## Storage and deletion
 
-Server paths share kind-aware state validation, history and trigger handling. Direct
-UI selection accepts any valid state; `advance` additionally enforces adjacency.
-Inference appends validated evidence without deleting human history and cannot apply
-against a stale queued state version. Repeated same-state actions are no-ops.
-[Research](/docs/research/) describes the lifecycle-specific details.
+The backend stores encoded snapshots in 128 KiB chunks, up to 3 MiB per
+encoded snapshot. A snapshot over that limit fails to save. If a read
+reports an incomplete or invalid snapshot, check the stored revision and
+its chunks before trying to restore it.
 
-All revision and content APIs retain the deployment-wide owner/service-key gate.
-A project’s `public` label is not an anonymous read grant; see [Access](/docs/auth/).
-The in-memory domain `ContentList` and these persisted revisions are separate layers.
-
-## Reproducible checks
-
-Run frozen installation, `pnpm test`, `pnpm typecheck`, `pnpm build:app` and
-`pnpm site:build`. Newly added tests are coverage, not a product-quality percentage.
-
-For the local synthetic benchmark, run:
-
-```sh
-INTEGRITY_BENCH_OUTPUT=/tmp/openworks-integrity \
-  pnpm exec vitest run --config scripts/benchmark-integrity.config.mts
-```
-
-This writes one JSON file per content kind. It measures the in-memory convex-test
-read/modify/write workload with 10 warmups and 100 samples of 1 KiB text, not network,
-provider latency, production CPU limits or end-to-end user benefit.
+**Deleting the whole project permanently removes its revision history.**
+Back up anything you need first. Deletion runs in batches and blocks
+versioned writes. If it stops early, hover over the remaining row in
+Research and use **Delete project** again to finish. If you reuse the
+project slug, discard cached versions and read the new items first.
+Revision numbers can repeat.

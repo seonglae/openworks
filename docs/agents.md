@@ -1,99 +1,96 @@
 # Agents
 
-An agent subscription binds an agent to an event, so that work in the app gets
-a response without anyone asking for one. A project moves to its next phase and
-a reviewer reads it; an experiment is saved and gets a comment; a paper is
-summarized and a [workflow](/docs/workflows/) starts.
+A subscription asks an agent to respond to a specific event. For example,
+you can ask for a review whenever you add an experiment to a project.
 
-## Subscriptions
+## Make a subscription
 
-A subscription is a row binding four things:
+Start the [agent worker](/docs/workers/) and ask an
+[MCP client](/docs/mcp/) to call `subscribe_agent` with these arguments.
+Replace `my-project` with your project slug.
 
-- an **agent id**, which is just a name you choose: `codex`, `reviewer`,
-  whatever the agent calls itself when it posts
-- an **event type**: `entity.created`, `entity.updated`, `state.transitioned`,
-  `comment.posted` or `job.summarized`
-- an optional **target type**: one of the eight entity types, or for
-  `job.summarized` a kind of item, such as `paper`
-- a **scope**: `global`, `project`, or `workspace`. `job.summarized` is always
-  `global`, since a paper or newsletter belongs to no project
+```json
+{
+  "agentId": "reviewer",
+  "eventType": "entity.created",
+  "targetType": "experiment",
+  "scope": "project",
+  "scopeId": "my-project"
+}
+```
 
-Subscribe to `state.transitioned` on one project and that agent wakes up
-whenever the project moves. Subscribe globally to `entity.created` with target
-`experiment` and it reads every matching experiment saved in this owner-gated deployment.
-Workspace scope resolves the project’s workspace ID; an existing workspace slug
-is accepted as an alias on subscription and list calls.
+The tool returns a subscription ID. Subscriptions start enabled unless
+you pass `enabled: false`. Each call creates a new subscription. Check
+`list_subscriptions` before adding another. Use `set_subscription_enabled`
+to pause one or `unsubscribe_agent` to remove it.
 
-You make one with the `subscribe_agent` [MCP tool](/docs/mcp/), so in practice by
-asking an agent to. Attaching a workflow in the Workflows tab makes one too.
+`agentId` names the author of the comment. Use a short, nonblank name.
+The worker chooses a CLI using
+the [provider order](/docs/agent-clis/#provider-order). Omit `targetType`
+to match all targets for the event.
+
+- Use `project` with the project slug as `scopeId`.
+- Use `workspace` with an existing workspace ID or slug. Only projects
+  assigned to that workspace match.
+- Use `global` without a `scopeId` to listen across the deployment.
+  Reading jobs always use this scope.
 
 ## What fires an event
 
-Content writes, immutable input snapshots and queued runs commit in one transaction.
-A failed write queues no run. The events that fire today:
+| Event                | Trigger and optional target filter                                                                                                          |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `entity.created`     | A new `memo`, `experiment`, `section` or `tex` file, including a fork to a new destination                                                  |
+| `entity.updated`     | A change to one of those four, including a fork over an existing destination                                                                |
+| `state.transitioned` | An existing project's phase or kind changes. The target is `research`.                                                                      |
+| `comment.posted`     | A user posts a comment or reply. Filter by the [entity](/docs/concepts/#entities) being discussed.                                          |
+| `job.summarized`     | A `newsletter`, `paper`, `article` or `pr-fix` first reaches `suggested`, `executing` or `done`. This can happen without a written summary. |
 
-| Mutation                                                                                                         | Event                                |
-| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------ |
-| `research:advance`                                                                                               | `state.transitioned`                 |
-| `research:updatePhase`, changed `research:upsert` / kind registration, valid legacy migration, applied inference | `state.transitioned`                 |
-| `comments:post`                                                                                                  | `comment.posted`                     |
-| Memo, section, TeX and experiment save/fork                                                                      | `entity.created` or `entity.updated` |
-| A newsletter, paper, article or pull request fix reaching its summary or its end                                 | `job.summarized`                     |
+A job records the event even if nobody is listening. Reprocessing it
+does not send the event again. Deletions, unchanged saves, agent comments,
+writes attributed to a run and workflow memo steps do not trigger new runs.
 
-Same-content saves and repeated selections of the current state do not create
-revisions or events. Agent-authored comments do not trigger another agent, and
-content deletion does not impersonate an update event.
+## Configure the response
 
-## Runs
+Pass `config` as a string containing a JSON object. For example, use
+`{"instructions":"Check the sample size","maxCommentChars":500}`.
+Optional fields include `version` (1), `instructions` (text), `language`
+(nonblank, up to 80 UTF-16 code units) and `maxCommentChars` (an integer
+from 1 to 16,000 Unicode code points). Additional fields are kept.
+Stay within 32 KiB of UTF-8, 20 levels of nesting and 4,096 values.
 
-A matching subscription queues an `agentRuns` row as `pending`. The agent
-worker polls for pending runs every five seconds, claims one, spawns an agent
-CLI with the MCP server attached, and writes the result back.
+To start a saved [workflow](/docs/workflows/#start-one-from-an-event),
+use a nonblank slug, for example `{"workflow":"check-results"}`.
+The agent worker can hand this off without a ready CLI. The run shows
+`workflow` until the workflow supplies its result or error.
 
-Claiming is atomic. Two workers on the same queue cannot take the same run,
-which matters because the usual way to end up with two workers is to start one
-by hand next to the supervised one.
+## Check a run
 
-The agent is instructed to post a single substantive comment through
-`post_comment` with `authorType: "agent"`. One comment, because an agent that
-posts five is an agent nobody reads. A run started by `job.summarized` has no
-project to comment on, so its answer is kept on the run instead.
+Create a matching item, then call `list_agent_runs`. It returns the 100
+newest runs by default. Look for the subscription ID. To filter by
+`agentId`, include `status` and omit `researchSlug`.
 
-## Starting a workflow instead
+The worker normally listens for queue changes. A run starts as `pending`
+and changes to `running` when claimed. If it stays pending, check the
+[agent worker](/docs/workers/) and CLI sign-in. If no run appears,
+check the event, scope, target and enabled
+setting. An abandoned agent run can show `error`. Check its error and
+any saved comment before triggering new work.
 
-Put `{"workflow": "<slug>"}` in the subscription's config and the event starts
-that workflow rather than one agent. The run then follows the workflow: it is
-done when the workflow is done, and carries its answer or its error.
-[Workflows](/docs/workflows/) lists what the workflow receives.
+The run keeps the configuration and trigger details from when it was
+queued. An invalid stored configuration leaves a `configDiagnostic` and
+uses defaults.
 
-## Configuration and exact inputs
+- For a project event, the agent should read the saved inputs with
+  `get_content_revision`. To finish with `commented` it must save one
+  nonblank `post_comment` with `authorType` set to `agent`, the matching
+  `authorId`, project, target, venue, `runId` and exact `sourceRevisionIds`.
+  The output comment cannot be edited. Its snapshot survives deletion of
+  the comment. For `no_action`, return exactly `NO_ACTION` without posting.
+- For a job event, the prompt includes job metadata such as title, URL and
+  type. The agent returns a short answer or `NO_ACTION`. Look in the run's
+  `result` for up to 4,000 UTF-16 code units of the response.
 
-`config` is an optional JSON object string, canonicalized at subscription time.
-Arbitrary keys are retained within 32 KiB UTF-8, 20 nesting levels and 4,096 values.
-Known optional fields are `version: 1`, `instructions` (text), `language` (a nonblank
-string up to 80 characters) and `maxCommentChars` (an integer from 1 to 16,000).
-The latter is enforced on attributed output comments, counting Unicode code points.
-Configuration is prompt data, never executable CLI flags. Invalid old stored configs
-use defaults and a content-free diagnostic; they do not break the triggering save.
-
-A run freezes its canonical config, trigger identity and immutable source revision
-IDs when queued. Later content or subscription edits do not replace those inputs.
-The worker directs the agent to `get_content_revision` for each pinned ID and to
-post its output with `runId` and exactly those `sourceRevisionIds`. Author, project,
-target and venue must match the running run. One attributed output comment is
-immutable and retry-safe; its full snapshot remains available after soft deletion.
-
-Only a claimed, running run can finish. Successful completion requires either a
-persisted attributed comment (`commented`) or the exact `NO_ACTION` result with no
-comment (`no_action`). Legacy runs without pinned inputs cannot claim an audited
-comment; they can report no action or fail and be requested again. Reaped runs
-cannot be revived by a late completion. Worker-side completion failures are isolated
-so the queue continues. [Content integrity](/docs/content-integrity/) covers storage,
-concurrency, migration and limits.
-
-## Cost
-
-A run costs a CLI invocation against a subscription you already pay for, not a
-metered API call, and quota and wall clock are what bound it. That is the whole
-reason subscriptions can fire without asking you first;
-[Agent CLIs](/docs/agent-clis/) has the argument.
+If a run reports **Run has no attributed output comment**, check that
+the CLI has the [MCP tools](/docs/mcp/#registering-it) and supplied the
+[matching sources](/docs/content-integrity/#record-the-sources-of-an-edit).
+Printing a comment in the terminal does not save it.

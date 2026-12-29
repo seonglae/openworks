@@ -1,36 +1,58 @@
 # MCP server
 
-`mcp/research-server.mjs` lets agent CLIs read and change your research projects,
-workflows and reading, over stdio.
+Use `mcp/research-server.mjs` to give a local agent access to your
+projects, workflows and reading over standard input and output.
 
 ## Registering it
 
-Run the line for each CLI you use, from the checkout:
+1. Install dependencies in the checkout with `pnpm install --frozen-lockfile`.
+   Make sure the CLI can find `node` on its PATH.
+2. Set `CONVEX_DEPLOYMENT` and [`OPENWORKS_SERVICE_KEY`](/docs/auth/#the-service-key)
+   in the checkout's `.env.local`. Put the key on its own line as
+   `OPENWORKS_SERVICE_KEY=value`, without quotes or a trailing comment.
+   Exported values can override the file.
+3. Make sure the local Convex CLI has access to that deployment. The MCP
+   server calls the checkout's Convex CLI from the repository root.
+   Setting only the worker's `CONVEX_URL` does not select a project for it.
+4. From the checkout root, run the line for the client you use.
 
 ```bash
 claude mcp add --scope user openworks -- node "$PWD/mcp/research-server.mjs"
 codex mcp add openworks -- node "$PWD/mcp/research-server.mjs"
 ```
 
-Any other CLI needs the same two things in its MCP settings: the command `node`,
-and the full path of `mcp/research-server.mjs` as its argument.
+For another stdio client, set the command to `node` and give it the
+absolute path to `mcp/research-server.mjs` as its argument. Only register
+it with clients you trust to change workspace data.
 
-After that an agent can use the tools from any folder, which is the point: the
-one working in a project elsewhere on your disk is the one that reports on it.
-The agents that Openworks starts itself have the tools already.
+The worker supplies this server to Codex and Claude when tools are
+enabled. It does not add the server to the `agy` command. Configure that
+client separately if it needs the tools.
 
-The server takes `OPENWORKS_SERVICE_KEY` and the deployment from the checkout's
-`.env.local`, so there is no key to copy into a CLI's settings.
+## Check that it works
+
+Start a new client session and ask the agent to call `list_projects`.
+You should get the projects or an empty list. If the tool is missing,
+check the registered path and start the server from the checkout.
+
+```bash
+node mcp/research-server.mjs
+```
+
+It waits silently for a client. Press Ctrl+C to exit. If a package is
+missing, install dependencies again. If a tool returns `auth required`,
+check the deployment, the key and any overrides in the client's
+environment. Restart the MCP server after changing them.
 
 ## The tools
 
 | What        | Tools                                                                                                        |
 | ----------- | ------------------------------------------------------------------------------------------------------------ |
-| Projects    | `register`, `get_state`, `advance`, `list_projects`, `timeline`                                              |
+| Projects    | `register`, `get_state`, `advance`, `list_projects`, `timeline`, `log_artifact`                              |
 | Memos       | `save_memo`, `get_memo`, `list_memos`, `delete_memo`                                                         |
 | Experiments | `save_experiment`, `get_experiment`, `list_experiments`, `delete_experiment`                                 |
 | Tables      | `save_table`, `get_table`, `list_tables`, `delete_table`                                                     |
-| Figures     | `save_figure`, `get_figure`, `list_figures`, `delete_figure`, `log_artifact`                                 |
+| Figures     | `save_figure`, `get_figure`, `list_figures`, `delete_figure`                                                 |
 | Sections    | `save_section`, `get_section`, `list_sections`, `delete_section`, `fork_section`                             |
 | TeX         | `save_tex`, `get_tex`, `list_tex`, `delete_tex`, `fork_tex`                                                  |
 | Venues      | `save_venue`, `get_venue`, `list_venues`, `delete_venue`                                                     |
@@ -42,26 +64,15 @@ The server takes `OPENWORKS_SERVICE_KEY` and the deployment from the checkout's
 | Workflows   | `list_workflows`, `get_workflow`, `save_workflow`, `run_workflow`, `get_workflow_run`, `cancel_workflow_run` |
 | Reading     | `similar_articles`                                                                                           |
 
-For memo, experiment, section and TeX writes, first call `get_*`, then pass its
-`revision` as `expectedRevision` on save/delete. Forks also need the source read’s
-`expectedSourceRevision`. `get_content_head` exposes the deletion tombstone token
-when recreating a deleted identity. Initial creation and unversioned legacy adoption
-accept version 0; once a head exists, a missing token is rejected. A stale response
-requires rereading and reconciling the caller’s edits, never an automatic blind retry.
-Every one of these ten write/delete/fork tool schemas exposes the token and optional
-`runId`/`sourceRevisionIds` provenance fields. See [Content integrity](/docs/content-integrity/).
+Use `get_state` before [advancing a project](/docs/research/#the-lifecycle).
+To record a file or URL on the timeline without changing phase, call
+`log_artifact` with `slug` and `artifactRef`.
 
-`post_comment` accepts run/source IDs for validated agent attribution. A worker’s
-plain stdout is not evidence that an output comment was saved.
+For memos, experiments, sections and TeX, read the
+[revision before saving, deleting or forking](/docs/content-integrity/).
+When posting as an agent, pass `authorType` set to `agent` and your
+`authorId`. A [subscription run](/docs/agents/#check-a-run) also needs
+the run and source IDs.
 
-## Check that it works
-
-Ask the agent to list your projects. If it says it has no such tool, the server did not start, and most CLIs do not mention that. Start it by hand in the checkout to see why:
-
-```bash
-node mcp/research-server.mjs
-```
-
-It should print nothing and wait. An error about a missing package means that `pnpm install` has not run there.
-
-If the tools are there but answer `auth required`, the `OPENWORKS_SERVICE_KEY` in `.env.local` is not the one set on the deployment.
+For related reading, give `similar_articles` a text `query`, a `jobId`
+or both. The default limit is 8 and the maximum is 25.
