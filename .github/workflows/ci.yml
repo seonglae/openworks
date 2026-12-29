@@ -38,6 +38,8 @@ jobs:
       - run: pnpm site:build
       # openworksai.app is published from these files, so what passed here is
       # what goes live and nobody has to build it a second time.
+      # The site answers /version.txt with the commit it was built from.
+      - run: git rev-parse HEAD > site/dist/version.txt
       - uses: actions/upload-artifact@v7
         if: github.ref == 'refs/heads/main'
         with:

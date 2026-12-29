@@ -91,8 +91,9 @@ gh run download <run id> -n site -D dist
 wrangler pages deploy dist --project-name=openworks --branch=main --commit-hash=<commit>
 ```
 
-Wrangler compiles `functions/` on the way. Cloudflare keeps the commit hash, and
-`wrangler pages deployment list --project-name=openworks` shows which one is live.
+Wrangler compiles `functions/` on the way. It takes up to half a minute until
+readers get the new version, and `https://openworksai.app/version.txt` says which
+commit they get.
 
 `pnpm site:deploy` at the root builds and publishes in one step, for a change
 that cannot wait for CI.

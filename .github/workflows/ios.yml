@@ -1,0 +1,36 @@
+name: iphone
+
+# The iPhone app needs Xcode, which the runner of the other workflow does not
+# have. No signing and no secrets: it builds for the simulator, against the
+# example configuration, and runs the unit tests.
+on:
+  push:
+    branches: [main]
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["ios/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: ios/Openworks
+    steps:
+      - uses: actions/checkout@v7
+      - run: brew install xcodegen
+      - run: |
+          cp Secrets.xcconfig.example Secrets.xcconfig
+          xcodegen generate
+      # Which phones a runner has changes with its Xcode, so take one it has.
+      - run: |
+          phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcodebuild test -project Openworks.xcodeproj -scheme Openworks -only-testing:OpenworksTests \
+            -destination "id=$phone" CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || {
+            grep -E "error:|failed" build.log | sort -u | head -n 60
+            tail -n 40 build.log
+            exit 1
+          }
+          grep -E "Executed [0-9]+ tests" build.log | tail -n 1
