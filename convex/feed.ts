@@ -38,6 +38,96 @@ const firstLine = (text: string) =>
     ?.trim()
     .slice(0, 160) ?? "";
 
+type JobKind = "paper" | "article" | "newsletter";
+type Source =
+  { type: "insight"; key: "insight" } | { type: JobKind; key: JobKind | `${JobKind}:unset`; archived?: false };
+type Mark = { at: number; ids: string[] };
+type Cursor = Partial<Record<Source["key"], Mark | null>>;
+
+function jobSources(type: JobKind): Source[] {
+  // Jobs saved without an archive flag have their own unarchived index range.
+  return [
+    { type, key: type, archived: false },
+    { type, key: `${type}:unset` },
+  ];
+}
+
+function readCursor(raw: string | undefined, sources: Source[]): { cursor: Cursor; before?: number } {
+  const cursor: Cursor = {};
+  if (!raw) return { cursor };
+  try {
+    const value = JSON.parse(raw);
+    // A phone can still have a timestamp from a page loaded before the update.
+    if (Number.isFinite(value)) return { cursor, before: value };
+    for (const { key } of sources) {
+      const mark = value?.[key];
+      if (mark === null || (Number.isFinite(mark?.at) && Array.isArray(mark.ids))) cursor[key] = mark;
+    }
+  } catch {
+    return { cursor: {} };
+  }
+  return { cursor };
+}
+
+async function* unread(ctx: QueryCtx, source: Source, mark?: Mark, before = Number.MAX_SAFE_INTEGER) {
+  const rows =
+    source.type === "insight"
+      ? ctx.db.query("insights").withIndex("by_status_createdAt", (q) => {
+          const suggested = q.eq("status", "suggested");
+          return mark ? suggested.lte("createdAt", mark.at) : suggested.lt("createdAt", before);
+        })
+      : ctx.db.query("jobs").withIndex("by_type_archived_createdAt", (q) => {
+          const active = q.eq("type", source.type).eq("archived", source.archived);
+          return mark ? active.lte("createdAt", mark.at) : active.lt("createdAt", before);
+        });
+  const seen = new Set(mark?.ids);
+  for await (const row of rows.order("desc")) {
+    if (row.createdAt === mark?.at && seen.has(row._id)) continue;
+    yield row;
+  }
+}
+
+async function scanPage(ctx: QueryCtx, sources: Source[], limit: number, raw?: string) {
+  const { cursor, before } = readCursor(raw, sources);
+  const streams = await Promise.all(
+    sources
+      .filter(({ key }) => cursor[key] !== null)
+      .map(async (source) => {
+        const rows = unread(ctx, source, cursor[source.key] ?? undefined, before);
+        return { key: source.key, rows, head: (await rows.next()).value };
+      }),
+  );
+
+  // Only advance the newest source. Even an unsummarized job can have a
+  // newer summary behind it than the first row of another source.
+  const page: (Doc<"jobs"> | Doc<"insights">)[] = [];
+  for (let scanned = 0; scanned < limit * 4 && page.length < limit; scanned++) {
+    let newest: (typeof streams)[number] | undefined;
+    for (const stream of streams) {
+      if (stream.head && (!newest?.head || stream.head.createdAt > newest.head.createdAt)) newest = stream;
+    }
+    if (!newest?.head) break;
+    const head = newest.head;
+    const mark = cursor[newest.key];
+    if (mark?.at === head.createdAt) mark.ids.push(head._id);
+    else cursor[newest.key] = { at: head.createdAt, ids: [head._id] };
+    if ("text" in head || head.tldr?.length) page.push(head);
+    newest.head = (await newest.rows.next()).value;
+  }
+
+  for (const { key, rows, head } of streams) {
+    if (!head) {
+      cursor[key] = null;
+      continue;
+    }
+    // Bound even untouched sources so new arrivals stay above this page.
+    // Only an import split at the same timestamp needs its earlier ids.
+    if (cursor[key]?.at !== head.createdAt) cursor[key] = { at: head.createdAt, ids: [] };
+    await rows.return();
+  }
+  return { page, cursor: streams.some((s) => s.head) ? JSON.stringify(cursor) : null };
+}
+
 export const list = query({
   args: {
     today: v.optional(v.string()),
@@ -49,33 +139,23 @@ export const list = query({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const limit = Math.max(1, Math.min(args.limit ?? 12, 40));
-    // The cursor is the creation time the previous page ended on.
-    const before = args.cursor ? Number(args.cursor) : Number.MAX_SAFE_INTEGER;
+    const limit = Math.max(1, Math.min(Math.floor(args.limit ?? 12), 40));
     const settings = await ctx.db.query("appSettings").first();
     const lang = asUiLanguage(settings?.uiLanguage);
     const want = (island: string) => !args.island || args.island === island;
 
-    // Archived and unsummarized rows are skipped after the read, so more are read than shown.
-    const jobs = await ctx.db
-      .query("jobs")
-      .withIndex("by_createdAt", (q) => q.lt("createdAt", before))
-      .order("desc")
-      .take(limit * 4);
-    const insights = await ctx.db
-      .query("insights")
-      .withIndex("by_status_createdAt", (q) => q.eq("status", "suggested").lt("createdAt", before))
-      .order("desc")
-      .take(limit);
+    const sources: Source[] = [];
+    if (want("research")) sources.push(...jobSources("paper"));
+    if (want("productivity"))
+      sources.push(...jobSources("article"), ...jobSources("newsletter"), { type: "insight", key: "insight" });
+    const { page, cursor } = await scanPage(ctx, sources, limit, args.cursor);
 
     const items: FeedItem[] = [];
-    for (const j of jobs) {
-      const kind = j.type ? KINDS[j.type] : undefined;
-      if (!kind || j.archived || !j.tldr?.length || !want(kind.island)) continue;
-      items.push(await jobRow(ctx, j, kind));
-    }
-    for (const r of insights) {
-      if (!want("productivity")) break;
+    for (const r of page) {
+      if ("url" in r) {
+        items.push(await jobRow(ctx, r, KINDS[r.type!]));
+        continue;
+      }
       items.push({
         key: `insight:${r._id}`,
         kind: "insight",
@@ -99,18 +179,15 @@ export const list = query({
       });
     }
 
-    items.sort((a, b) => b.at - a.at);
-    const page = items.slice(0, limit);
-    const more = items.length > limit || jobs.length === limit * 4;
     return {
       upcoming: [] as FeedItem[],
-      items: page.map((item) => {
+      items: items.map((item) => {
         const card = feedCard(item, lang);
         return card ? { ...item, card } : item;
       }),
       shorts: [] as FeedItem[],
-      more,
-      cursor: more && page.length ? String(page[page.length - 1].at) : null,
+      more: cursor !== null,
+      cursor,
     };
   },
 });

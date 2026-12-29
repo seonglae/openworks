@@ -2,7 +2,9 @@
 
 The web app opens on **Feed** by default. Scroll down to read one item at
 a time, newest first by creation date. The browser requests batches of
-12 as you scroll. You cannot hide this tab in the web app yet.
+12 as you scroll. If a batch has nothing to show, the browser checks for
+older items automatically. You can keep reading the items already loaded
+as new summaries arrive. You cannot hide this tab in the web app yet.
 
 ## Read an item
 
@@ -40,7 +42,7 @@ disappears. Pull down to check again.
 
 ## Nothing new yet
 
-Check the item's own tab. Older items can be missing from the Feed.
+Check the item's own tab.
 An item with a detailed summary can still lack the short version the Feed
 uses. Look in **Archived** for items you removed.
 To add something, use [Add](/docs/intake/). If it stays `pending`, check

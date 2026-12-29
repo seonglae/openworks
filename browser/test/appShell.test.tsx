@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "../src/App";
 
 const convex = vi.hoisted(() => ({
@@ -9,9 +9,10 @@ const convex = vi.hoisted(() => ({
 vi.mock("convex/react", async () => {
   const { getFunctionName } = await import("convex/server");
   return {
-    useQuery: (ref: never, args: "skip" | { type?: string }) => {
+    useQuery: (ref: never, args: "skip" | { type?: string; cursor?: string }) => {
       if (args === "skip") return undefined;
       const name = getFunctionName(ref);
+      if (name === "feed:list" && args?.cursor) return convex.queries.get(`feed:list:${args.cursor}`);
       if (name === "jobs:searchWithContent" && args.type !== "newsletter") return [];
       return convex.queries.get(name);
     },
@@ -35,6 +36,24 @@ beforeEach(() => {
   convex.queries.set("jobs:count", 0);
   convex.queries.set("jobs:newsletterStats", { count: 0, done: 0, elements: 0, byDate: [], bySource: {} });
 });
+
+function watchFeedEnd() {
+  let reachEnd: () => void;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        reachEnd = () => callback([{ isIntersecting: true }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  return () => act(() => reachEnd());
+}
 
 describe("app shell", () => {
   const issue = { _id: "j1", type: "newsletter", title: "Chosen issue", status: "suggested", createdAt: 1 };
@@ -126,6 +145,152 @@ describe("app shell", () => {
     expect(screen.getByRole("heading", { name: "A paper worth reading" })).toBeInTheDocument();
     expect(screen.getByText("What it found, in plain words.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Original" })).toBeInTheDocument();
+  });
+
+  it("follows empty Feed pages without scrolling and waits for the last reply before saying there is nothing new", () => {
+    convex.queries.set("feed:list", { items: [], cursor: "next" });
+    convex.queries.set("feed:list:next", { items: [], cursor: "last" });
+    const view = render(<App />);
+    expect(screen.queryByText("Nothing new yet")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading…")).toBeVisible();
+
+    convex.queries.set("feed:list:last", { items: [], cursor: null });
+    view.rerender(<App />);
+    expect(screen.getByText("Nothing new yet")).toBeVisible();
+  });
+
+  it("shows an older item past empty Feed pages as soon as the last visible job is archived", () => {
+    convex.queries.set("feed:list", {
+      items: [{ key: "job:j1", kind: "job", jobId: "j1", at: 2, title: "Read this" }],
+      cursor: "middle",
+    });
+    convex.queries.set("feed:list:middle", { items: [], cursor: "last" });
+    convex.queries.set("feed:list:last", {
+      items: [{ key: "insight:i1", kind: "insight", insightId: "i1", at: 1, title: "Older thought" }],
+      cursor: null,
+    });
+    render(<App />);
+    expect(screen.queryByText("Older thought")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    expect(screen.getByRole("heading", { name: "Older thought" })).toBeVisible();
+    expect(screen.queryByText("Nothing new yet")).not.toBeInTheDocument();
+  });
+
+  it("needs only one scroll to cross an empty batch between two visible Feed items", () => {
+    const reachEnd = watchFeedEnd();
+    convex.queries.set("feed:list", {
+      items: [{ key: "insight:i1", kind: "insight", insightId: "i1", at: 2, title: "Newer note" }],
+      cursor: "middle",
+    });
+    convex.queries.set("feed:list:middle", { items: [], cursor: "last" });
+    convex.queries.set("feed:list:last", {
+      items: [{ key: "job:j1", kind: "job", jobId: "j1", at: 1, title: "Older paper" }],
+      cursor: null,
+    });
+    render(<App />);
+    expect(screen.queryByText("Older paper")).not.toBeInTheDocument();
+    reachEnd();
+    expect(screen.getByText("Newer note")).toBeVisible();
+    expect(screen.getByText("Older paper")).toBeVisible();
+    expect(screen.queryByText("Nothing new yet")).not.toBeInTheDocument();
+  });
+
+  it("keeps later Feed items mounted while a new summary moves the first page boundary", () => {
+    const reachEnd = watchFeedEnd();
+    const paper = { key: "job:j1", kind: "job", jobId: "j1", at: 3, title: "Paper" };
+    const note = { key: "insight:i1", kind: "insight", insightId: "i1", at: 2, title: "Note" };
+    const article = { key: "job:j2", kind: "job", jobId: "j2", at: 1, title: "Older article" };
+    convex.queries.set("feed:list", { items: [paper], cursor: "middle" });
+    convex.queries.set("feed:list:middle", { items: [note], cursor: "last" });
+    convex.queries.set("feed:list:last", { items: [article], cursor: null });
+    const view = render(<App />);
+    reachEnd();
+    reachEnd();
+    const displaced = screen.getByRole("heading", { name: paper.title });
+    const reading = screen.getByText(article.title);
+
+    convex.queries.set("feed:list", {
+      items: [{ key: "job:j3", kind: "job", jobId: "j3", at: 4, title: "New summary" }],
+      cursor: "shifted",
+    });
+    view.rerender(<App />);
+    expect(displaced).toBeVisible();
+    expect(screen.getByText(note.title)).toBeVisible();
+    expect(reading).toBeVisible();
+
+    convex.queries.set("feed:list:shifted", { items: [paper], cursor: "middle" });
+    view.rerender(<App />);
+    expect(displaced).toBeVisible();
+    expect(reading).toBeVisible();
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+      "New summary",
+      paper.title,
+      note.title,
+      article.title,
+    ]);
+  });
+
+  it("replaces overlapping Feed batches as more summaries arrive without losing the next scroll", () => {
+    const reachEnd = watchFeedEnd();
+    const job = (at: number) => ({ key: `job:${at}`, kind: "job", jobId: `j${at}`, at, title: `Paper ${at}` });
+    convex.queries.set("feed:list", { items: [job(6), job(5), job(4)], cursor: "three" });
+    convex.queries.set("feed:list:three", { items: [job(3), job(2), job(1)], cursor: "last" });
+    const view = render(<App />);
+    reachEnd();
+    const reading = screen.getByText("Paper 2");
+
+    convex.queries.set("feed:list", { items: [job(7), job(6), job(5)], cursor: "four" });
+    convex.queries.set("feed:list:four", { items: [job(4), job(3), job(2)], cursor: "one" });
+    view.rerender(<App />);
+    convex.queries.set("feed:list", { items: [job(8), job(7), job(6)], cursor: "five" });
+    convex.queries.set("feed:list:five", { items: [job(5), job(4), job(3)], cursor: "two" });
+    view.rerender(<App />);
+    expect(reading).toBeVisible();
+
+    convex.queries.set("feed:list:last", { items: [job(0)], cursor: null });
+    reachEnd();
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(
+      [8, 7, 6, 5, 4, 3, 2, 1, 0].map((at) => job(at).title),
+    );
+  });
+
+  it("keeps an automatically loaded batch visible once when an archive moves its first row up", () => {
+    const note = { key: "insight:i1", kind: "insight", insightId: "i1", at: 2, title: "First note" };
+    const older = { key: "insight:i2", kind: "insight", insightId: "i2", at: 1, title: "Second note" };
+    convex.queries.set("feed:list", {
+      items: [{ key: "job:j1", kind: "job", jobId: "j1", at: 3, title: "Paper" }],
+      cursor: "next",
+    });
+    convex.queries.set("feed:list:next", { items: [note, older], cursor: null });
+    const view = render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    const reading = screen.getByText(older.title);
+
+    convex.queries.set("feed:list", { items: [note], cursor: "after-note" });
+    view.rerender(<App />);
+    expect(screen.getByText(note.title)).toBeVisible();
+    expect(reading).toBeVisible();
+    expect(screen.queryByText("Nothing new yet")).not.toBeInTheDocument();
+  });
+
+  it("keeps the last item in view when a suggested insight pushes it onto a new page", () => {
+    const paper = { key: "job:j1", kind: "job", jobId: "j1", at: 1, title: "Last paper" };
+    convex.queries.set("feed:list", { items: [paper], cursor: null });
+    const view = render(<App />);
+    const reading = screen.getByText(paper.title);
+
+    convex.queries.set("feed:list", {
+      items: [{ key: "insight:i1", kind: "insight", insightId: "i1", at: 2, title: "New thought" }],
+      cursor: "older",
+    });
+    view.rerender(<App />);
+    expect(screen.getByText("New thought")).toBeVisible();
+    expect(reading).toBeVisible();
+
+    convex.queries.set("feed:list:older", { items: [{ ...paper, lines: ["Updated summary"] }], cursor: null });
+    view.rerender(<App />);
+    expect(screen.getByText("Updated summary")).toBeVisible();
+    expect(reading).toBeVisible();
   });
 
   it("opens capture with c, closes with Escape and does not steal input keystrokes", () => {
