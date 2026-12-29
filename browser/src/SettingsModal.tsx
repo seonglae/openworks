@@ -116,7 +116,10 @@ const TAB_META: Record<TabKey, TabMeta> = {
     icon: Calendar,
     blurb: "Trips, conferences and todos on one calendar.",
     requirements: [
-      { label: "Plan files (optional)", detail: "node scripts/sync-plans.mjs reads every plan.md under your PR root." },
+      {
+        label: "Plan files (optional)",
+        detail: "npx tsx scripts/sync-plans.mjs reads every plan.md under your PR root.",
+      },
       {
         label: "Outlook (optional)",
         detail: "The sync button on a day reads its events through the Microsoft Graph CLI.",

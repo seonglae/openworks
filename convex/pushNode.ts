@@ -73,58 +73,69 @@ async function sendApns(
   }
 }
 
-// Encrypt + deliver one Web Push payload to every stored subscription. Runs in
-// the Node runtime because web-push uses Node crypto/https. Dead subscriptions
-// (404/410 from the push service) are pruned so the list stays clean.
+type Notice = { title: string; body: string; url: string };
+type Ctx = { runQuery: (ref: any, args: any) => Promise<any>; runMutation: (ref: any, args: any) => Promise<any> };
+type Delivered = { sent: number; failed: number; reasons: string[] };
+
+// Browsers and phones are set up separately, and a deployment may have only one
+// of them. The half without its keys is left out. Having neither is an error.
 export const broadcast = internalAction({
   args: { title: v.string(), body: v.string(), url: v.string() },
   handler: async (ctx, args): Promise<{ sent: number; failed: number; apns: string[] }> => {
-    const publicKey = process.env.VAPID_PUBLIC_KEY;
-    const privateKey = process.env.VAPID_PRIVATE_KEY;
-    // The subject is the contact a push service complains to, so it has to be
-    // this deployment's own address. There is no sensible default to fall back
-    // on: anything hardcoded here would point complaints at a stranger.
-    const subject = process.env.VAPID_SUBJECT;
-    if (!publicKey || !privateKey || !subject)
-      throw new Error("push not configured: set VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT");
-    webpush.setVapidDetails(subject, publicKey, privateKey);
-
-    const subs = await ctx.runQuery(internal.push.listSubscriptions, {});
-    const payload = JSON.stringify({ title: args.title, body: args.body, url: args.url });
-    let sent = 0;
-    let failed = 0;
-    for (const s of subs) {
-      try {
-        await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload);
-        sent++;
-      } catch (e: any) {
-        failed++;
-        const code = e?.statusCode;
-        if (code === 404 || code === 410) {
-          await ctx.runMutation(internal.push.removeByEndpoint, { endpoint: s.endpoint });
-        }
-      }
-    }
-    const apns = await deliverApns(ctx, args);
-    return { sent: sent + apns.sent, failed: failed + apns.failed, apns: apns.reasons };
+    const web = await deliverWebPush(ctx, args);
+    const phones = await deliverApns(ctx, args);
+    if (!web && !phones)
+      throw new Error(
+        "push not configured: set VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT for browsers, or APNS_KEY_ID, APNS_TEAM_ID and APNS_AUTH_KEY for the iPhone app",
+      );
+    return {
+      sent: (web?.sent ?? 0) + (phones?.sent ?? 0),
+      failed: (web?.failed ?? 0) + (phones?.failed ?? 0),
+      apns: phones?.reasons ?? [],
+    };
   },
 });
+
+// Encrypt + deliver one Web Push payload to every stored subscription. Runs in
+// the Node runtime because web-push uses Node crypto/https. Dead subscriptions
+// (404/410 from the push service) are pruned so the list stays clean.
+async function deliverWebPush(ctx: Ctx, args: Notice): Promise<Delivered | null> {
+  const publicKey = process.env.VAPID_PUBLIC_KEY;
+  const privateKey = process.env.VAPID_PRIVATE_KEY;
+  // The subject is the contact a push service complains to, so it has to be
+  // this deployment's own address. There is no sensible default to fall back
+  // on: anything hardcoded here would point complaints at a stranger.
+  const subject = process.env.VAPID_SUBJECT;
+  if (!publicKey || !privateKey || !subject) return null;
+  webpush.setVapidDetails(subject, publicKey, privateKey);
+
+  const subs = await ctx.runQuery(internal.push.listSubscriptions, {});
+  const payload = JSON.stringify({ title: args.title, body: args.body, url: args.url });
+  let sent = 0;
+  let failed = 0;
+  for (const s of subs) {
+    try {
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, payload);
+      sent++;
+    } catch (e: any) {
+      failed++;
+      const code = e?.statusCode;
+      if (code === 404 || code === 410) {
+        await ctx.runMutation(internal.push.removeByEndpoint, { endpoint: s.endpoint });
+      }
+    }
+  }
+  return { sent, failed, reasons: [] };
+}
 
 // The phones, delivered from the same broadcast so every existing caller
 // reaches them with no new call site: a summary landing already schedules this,
 // and the settings test button already runs it.
-//
-// Unconfigured is not a failure. A deployment with no APNs key is the normal
-// state for anyone who has not built the iOS app, and throwing here would take
-// the Web Push half down with it.
-async function deliverApns(
-  ctx: { runQuery: (ref: any, args: any) => Promise<any>; runMutation: (ref: any, args: any) => Promise<any> },
-  args: { title: string; body: string; url: string },
-): Promise<{ sent: number; failed: number; reasons: string[] }> {
+async function deliverApns(ctx: Ctx, args: Notice): Promise<Delivered | null> {
   const keyId = process.env.APNS_KEY_ID;
   const teamId = process.env.APNS_TEAM_ID;
   const p8 = process.env.APNS_AUTH_KEY;
-  if (!keyId || !teamId || !p8) return { sent: 0, failed: 0, reasons: [] };
+  if (!keyId || !teamId || !p8) return null;
 
   const devices: { token: string; environment: "sandbox" | "production"; bundleId: string }[] = await ctx.runQuery(
     internal.push.listDeviceTokens,

@@ -39,7 +39,7 @@ export function PlansView() {
   if (allPlans.length === 0) {
     return (
       <div className="text-ink-4 mono text-xs py-8">
-        No plans found. Run <code className="text-ink-2">node scripts/sync-plans.mjs</code> to sync from
+        No plans found. Run <code className="text-ink-2">npx tsx scripts/sync-plans.mjs</code> to sync from
         ../PR/**/plan.md
       </div>
     );

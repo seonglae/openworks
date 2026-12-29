@@ -1,6 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import { discoverProjects } from "../scripts/config.mjs";
@@ -26,6 +30,47 @@ describe("the operator scripts", () => {
     for (const spec of specifiers) {
       expect(existsSync(resolve(dirname(file), spec)), `${name} imports ${spec}`).toBe(true);
     }
+  });
+});
+
+// The app points people without a plan at this script. It left out the service
+// key, so all it could do was fail.
+it("imports plan files with the service key", async () => {
+  const root = mkdtempSync(join(tmpdir(), "openworks-plans-"));
+  mkdirSync(join(root, "trip"));
+  writeFileSync(
+    join(root, "trip", "plan.md"),
+    "---\ntitle: Spring trip\n---\n\n## 2027-05-04 Arrival\n\n### todos\n\n- [ ] Buy a ticket\n",
+  );
+  const calls: { path: string; args: Record<string, unknown> }[] = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    calls.push(JSON.parse(body));
+    response.end(JSON.stringify({ status: "success", value: null }));
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    await promisify(execFile)(resolve("node_modules/.bin/tsx"), [join(SCRIPTS, "sync-plans.mjs")], {
+      env: {
+        PATH: process.env.PATH,
+        HOME: root,
+        CONVEX_URL: url,
+        OPENWORKS_SERVICE_KEY: "key",
+        OPENWORKS_PR_ROOT: root,
+      },
+    });
+  } finally {
+    server.close();
+  }
+  expect(calls).toEqual([{ path: "plans:upsertPlan", args: expect.anything(), format: "json" }]);
+  expect(calls[0].args).toMatchObject({
+    serviceKey: "key",
+    slug: "trip",
+    title: "Spring trip",
+    days: [{ date: "2027-05-04", dayLabel: "Arrival" }],
+    items: [{ kind: "todo", title: "Buy a ticket", done: false }],
   });
 });
 

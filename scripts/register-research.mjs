@@ -1,15 +1,12 @@
 #!/usr/bin/env node
 // Register a research project: walk folder, classify files, push to Convex
-// Usage: node register-research.mjs <slug> [path]
+// Usage: npx tsx scripts/register-research.mjs <slug> [path]
 
-import { readFileSync, readdirSync, statSync, writeFileSync, unlinkSync } from "fs";
+import { readFileSync, readdirSync, statSync } from "fs";
 import { resolve, join, relative, extname, basename } from "path";
-import { execSync } from "child_process";
 import { createHash } from "crypto";
 import { getProjectPath, listKnownProjects } from "./config.mjs";
-
-const DEPLOYMENT = process.env.CONVEX_DEPLOYMENT;
-if (!DEPLOYMENT) throw new Error("CONVEX_DEPLOYMENT is unset; set it or run through a shell that exports it");
+import { convex } from "./convex.mjs";
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -131,27 +128,11 @@ function walk(dir, baseDir, out = []) {
   return out;
 }
 
-function convexRun(fn, argsObj) {
-  const tmp = `/tmp/research-args-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-  writeFileSync(tmp, JSON.stringify(argsObj));
-  try {
-    execSync(`CONVEX_DEPLOYMENT=${DEPLOYMENT} ./node_modules/.bin/convex run ${fn} "$(cat ${tmp})"`, {
-      stdio: "inherit",
-      timeout: 120_000,
-      maxBuffer: 100 * 1024 * 1024,
-    });
-  } finally {
-    try {
-      unlinkSync(tmp);
-    } catch {}
-  }
-}
-
 async function main() {
   const [, , slug, providedPath] = process.argv;
   if (!slug) {
-    console.error("Usage: node register-research.mjs <slug> [path]");
-    console.error("Or: node register-research.mjs --all");
+    console.error("Usage: npx tsx scripts/register-research.mjs <slug> [path]");
+    console.error("Or: npx tsx scripts/register-research.mjs --all");
     process.exit(1);
   }
 
@@ -216,14 +197,14 @@ async function registerOne(slug, rootPath) {
   console.log(`  Types: ${JSON.stringify(typeCounts)}`);
   console.log(`  Pushing ${filesData.length}/${all.length} files (${(totalSize / 1024).toFixed(0)} KB excerpt)`);
 
-  // Clear + batch insert (50 at a time to stay under ARG_MAX)
-  convexRun("researchFiles:clearResearch", { researchSlug: slug });
+  // Clear, then insert a few at a time so that no request grows too large
+  await convex("researchFiles:clearResearch", { researchSlug: slug });
   const BATCH = 15;
   for (let i = 0; i < filesData.length; i += BATCH) {
     const batch = filesData.slice(i, i + BATCH);
-    convexRun("researchFiles:insertBatch", { researchSlug: slug, files: batch });
+    await convex("researchFiles:insertBatch", { researchSlug: slug, files: batch });
   }
-  convexRun("researchFiles:finalizeSync", { researchSlug: slug });
+  await convex("researchFiles:finalizeSync", { researchSlug: slug });
   console.log(`  ✓ ${slug}`);
 }
 

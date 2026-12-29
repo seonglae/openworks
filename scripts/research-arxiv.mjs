@@ -1,30 +1,13 @@
 #!/usr/bin/env node
 // Search arXiv via Semantic Scholar for research project keywords, store top papers
-// Usage: node research-arxiv.mjs <slug>
-//        node research-arxiv.mjs --all
+// Usage: npx tsx scripts/research-arxiv.mjs <slug>
+//        npx tsx scripts/research-arxiv.mjs --all
 
-import { execSync } from "child_process";
-import { writeFileSync, unlinkSync } from "fs";
+import { convex } from "./convex.mjs";
 
-const DEPLOYMENT = process.env.CONVEX_DEPLOYMENT;
-if (!DEPLOYMENT) throw new Error("CONVEX_DEPLOYMENT is unset; set it or run through a shell that exports it");
 const S2_BASE = "https://api.semanticscholar.org/graph/v1/paper/search";
 const FIELDS = "title,authors,abstract,externalIds,url,year,citationCount";
 const LIMIT_PER_QUERY = 10;
-
-function convexRun(fn, argsObj, captureOutput = false) {
-  const tmp = `/tmp/arxiv-args-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-  writeFileSync(tmp, JSON.stringify(argsObj));
-  try {
-    const opts = { encoding: "utf8", timeout: 60_000, maxBuffer: 50 * 1024 * 1024 };
-    if (!captureOutput) opts.stdio = "inherit";
-    return execSync(`CONVEX_DEPLOYMENT=${DEPLOYMENT} ./node_modules/.bin/convex run ${fn} "$(cat ${tmp})"`, opts);
-  } finally {
-    try {
-      unlinkSync(tmp);
-    } catch {}
-  }
-}
 
 async function searchSemantic(query, retries = 3) {
   const url = `${S2_BASE}?query=${encodeURIComponent(query)}&limit=${LIMIT_PER_QUERY}&fields=${FIELDS}`;
@@ -62,11 +45,7 @@ function paperToRecord(p) {
 
 async function importForProject(slug) {
   // Get project info
-  const out = execSync(
-    `CONVEX_DEPLOYMENT=${DEPLOYMENT} ./node_modules/.bin/convex run research:listByKind '{"kind":"own"}' 2>/dev/null`,
-    { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 },
-  );
-  const projects = JSON.parse(out);
+  const projects = await convex("research:listByKind", { kind: "own" });
   const project = projects.find((p) => p.slug === slug);
   if (!project) {
     console.error(`Project not found: ${slug}`);
@@ -105,24 +84,20 @@ async function importForProject(slug) {
   console.log(`  ${papers.length} unique arXiv papers`);
 
   // Replace
-  convexRun("researchPapers:replaceForResearch", { researchSlug: slug, papers });
+  await convex("researchPapers:replaceForResearch", { researchSlug: slug, papers });
   console.log(`  ✓ ${slug}`);
 }
 
 async function main() {
   const [, , slug] = process.argv;
   if (!slug) {
-    console.error("Usage: node research-arxiv.mjs <slug>");
-    console.error("Or: node research-arxiv.mjs --all");
+    console.error("Usage: npx tsx scripts/research-arxiv.mjs <slug>");
+    console.error("Or: npx tsx scripts/research-arxiv.mjs --all");
     process.exit(1);
   }
 
   if (slug === "--all") {
-    const out = execSync(
-      `CONVEX_DEPLOYMENT=${DEPLOYMENT} ./node_modules/.bin/convex run research:listByKind '{"kind":"own"}' 2>/dev/null`,
-      { encoding: "utf8", maxBuffer: 50 * 1024 * 1024 },
-    );
-    const projects = JSON.parse(out);
+    const projects = await convex("research:listByKind", { kind: "own" });
     for (const p of projects) {
       await importForProject(p.slug);
     }

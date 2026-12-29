@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 // Sync plan markdown files from ../PR/**/plan.md to Convex
+// Usage: npx tsx scripts/sync-plans.mjs
 
-import { readFileSync, readdirSync, statSync, writeFileSync, unlinkSync } from "fs";
+import { readFileSync, readdirSync, statSync } from "fs";
 import { resolve, join, basename, dirname } from "path";
-import { execSync } from "child_process";
 import { loadConfig } from "./config.mjs";
+import { convex } from "./convex.mjs";
 
-const DEPLOYMENT = process.env.CONVEX_DEPLOYMENT;
-if (!DEPLOYMENT) throw new Error("CONVEX_DEPLOYMENT is unset; set it or run through a shell that exports it");
 const PR_ROOT = resolve(loadConfig()?.prRoot ?? process.env.OPENWORKS_PR_ROOT ?? join(process.cwd(), "..", "PR"));
 
 function findPlanFiles(dir, out = []) {
@@ -191,22 +190,7 @@ function parsePlan(raw) {
   return { docMeta, days, items };
 }
 
-function convexRun(fn, argsObj) {
-  const tmp = `/tmp/plan-args-${Date.now()}.json`;
-  writeFileSync(tmp, JSON.stringify(argsObj));
-  try {
-    execSync(`CONVEX_DEPLOYMENT=${DEPLOYMENT} npx convex run ${fn} "$(cat ${tmp})"`, {
-      stdio: "inherit",
-      timeout: 30_000,
-    });
-  } finally {
-    try {
-      unlinkSync(tmp);
-    } catch {}
-  }
-}
-
-function main() {
+async function main() {
   const files = findPlanFiles(PR_ROOT);
   console.log(`[sync-plans] Found ${files.length} plan files`);
 
@@ -217,7 +201,7 @@ function main() {
 
     console.log(`[sync-plans] ${slug}: ${days.length} days, ${items.length} items`);
 
-    convexRun("plans:upsertPlan", {
+    await convex("plans:upsertPlan", {
       slug,
       title: docMeta.title || slug,
       timezone: docMeta.timezone,
@@ -233,4 +217,4 @@ function main() {
   console.log("[sync-plans] done");
 }
 
-main();
+await main();
