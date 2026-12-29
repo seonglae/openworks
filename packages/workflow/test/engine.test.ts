@@ -11,13 +11,15 @@ import {
   type RunState,
   type WorkflowDocument,
 } from "../src/index.ts";
-import { matchesDocumentSchema } from "./document-schema.ts";
+import { matchesDocumentSchema, matchesRunSchema } from "./document-schema.ts";
 import { agent, host, workflow } from "./fixtures.ts";
 
 function resume(state: RunState): RunState {
   const saved = JSON.parse(JSON.stringify(state));
   // A node named "constructor" is data. A prototype check compares its identity.
   expect(saved).toEqual(state);
+  // Every state any test here passes through is one another host can read.
+  expect(matchesRunSchema(saved)).toBe(true);
   return saved;
 }
 

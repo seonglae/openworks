@@ -1,6 +1,6 @@
 {
   "name": "@openworks/workflow",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "JSON Schema and TypeScript reference engine for workflow/v1 documents.",
   "license": "Apache-2.0",
   "keywords": [
@@ -18,11 +18,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./schema/workflow-v1.schema.json": "./schema/workflow-v1.schema.json"
+    "./schema/workflow-v1.schema.json": "./schema/workflow-v1.schema.json",
+    "./schema/run-v1.schema.json": "./schema/run-v1.schema.json"
   },
   "files": [
     "dist",
-    "schema/workflow-v1.schema.json",
+    "schema",
     "README.md",
     "LICENSE"
   ],
@@ -41,7 +42,8 @@
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
       },
-      "./schema/workflow-v1.schema.json": "./schema/workflow-v1.schema.json"
+      "./schema/workflow-v1.schema.json": "./schema/workflow-v1.schema.json",
+      "./schema/run-v1.schema.json": "./schema/run-v1.schema.json"
     }
   }
 }

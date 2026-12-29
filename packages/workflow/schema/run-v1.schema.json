@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Run state of a workflow/v1 document",
+  "description": "What start() and apply() return. It is plain JSON, so a host in any language can store it and go on from it with the same document.",
+  "type": "object",
+  "required": ["inputs", "nodes", "status"],
+  "properties": {
+    "inputs": { "type": "object" },
+    "nodes": {
+      "description": "One entry for each node of the document, by its id.",
+      "type": "object",
+      "additionalProperties": { "$ref": "#/$defs/node" }
+    },
+    "status": { "enum": ["running", "finished", "failed", "stopped"] }
+  },
+  "oneOf": [
+    { "properties": { "status": { "const": "running" } } },
+    { "required": ["output"], "properties": { "status": { "const": "finished" }, "output": {} } },
+    {
+      "required": ["reason"],
+      "properties": { "status": { "enum": ["failed", "stopped"] }, "reason": { "type": "string" } }
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "node": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["pending", "ready", "running", "succeeded", "failed", "skipped", "stopped"] }
+      },
+      "oneOf": [
+        { "properties": { "status": { "enum": ["pending", "skipped", "stopped"] } } },
+        {
+          "required": ["input"],
+          "properties": { "status": { "enum": ["ready", "running"] }, "input": { "$ref": "#/$defs/input" } }
+        },
+        {
+          "required": ["output"],
+          "properties": { "status": { "const": "succeeded" }, "output": {}, "port": { "type": "string" } }
+        },
+        {
+          "required": ["error", "output"],
+          "properties": {
+            "status": { "const": "failed" },
+            "error": { "type": "string" },
+            "output": {},
+            "port": { "type": "string" }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "input": {
+      "description": "The rendered prompt or brief as text, or the rendered params or child inputs as an object.",
+      "oneOf": [{ "type": "string" }, { "type": "object" }]
+    }
+  }
+}

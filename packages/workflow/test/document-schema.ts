@@ -1,6 +1,7 @@
-import schema from "@openworks/workflow/schema/workflow-v1.schema.json";
+import runSchema from "@openworks/workflow/schema/run-v1.schema.json";
+import documentSchema from "@openworks/workflow/schema/workflow-v1.schema.json";
 
-// Only the keywords used by the document schema, for JSON fixtures in this test suite.
+// Only the keywords used by the two schemas, for JSON fixtures in this test suite.
 type Rule = {
   $ref?: string;
   type?: string;
@@ -17,9 +18,10 @@ type Rule = {
   unevaluatedProperties?: boolean;
 };
 
-const definitions: Record<string, Rule> = schema.$defs;
+type Definitions = Record<string, Rule>;
 
-function matches(value: unknown, rule: Rule): boolean {
+function check(value: unknown, rule: Rule, definitions: Definitions): boolean {
+  const matches = (value: unknown, rule: Rule): boolean => check(value, rule, definitions);
   if (rule.$ref) return matches(value, definitions[rule.$ref.slice("#/$defs/".length)]);
   if (rule.const !== undefined && rule.const !== value) return false;
   if (rule.enum && !rule.enum.includes(value)) return false;
@@ -46,5 +48,9 @@ function matches(value: unknown, rule: Rule): boolean {
 }
 
 export function matchesDocumentSchema(value: unknown): boolean {
-  return matches(value, schema);
+  return check(value, documentSchema, documentSchema.$defs);
+}
+
+export function matchesRunSchema(value: unknown): boolean {
+  return check(value, runSchema, runSchema.$defs);
 }

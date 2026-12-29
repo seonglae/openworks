@@ -87,6 +87,7 @@ console.log(next(doc, state));
    Store the returned state and call `next` again.
 
 Run state is plain JSON. Store it anywhere and resume with the same document version and the latest state.
+Its [JSON Schema](./schema/run-v1.schema.json) is exported at `@openworks/workflow/schema/run-v1.schema.json`, for a host in another language.
 The engine has no clocks. The host handles scheduling, provider fallback, retries and cancellation of external work.
 
 ### Agent answers

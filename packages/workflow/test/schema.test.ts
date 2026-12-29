@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { apply, layout, next, start, validate, type WorkflowDocument } from "@openworks/workflow";
 import readme from "../README.md?raw";
-import { matchesDocumentSchema } from "./document-schema.ts";
+import { matchesDocumentSchema, matchesRunSchema } from "./document-schema.ts";
 import { agent, host, workflow } from "./fixtures.ts";
 
 describe("workflow/v1 JSON Schema", () => {
@@ -52,5 +52,22 @@ describe("workflow/v1 JSON Schema", () => {
     ["invalid count", { id: "a", kind: "room", brief: "Review", participants: [{ provider: "one", count: 0 }] }],
   ])("rejects a node with %s", (_, node) => {
     expect(matchesDocumentSchema({ ...doc, nodes: [doc.nodes[0], node, doc.nodes[2]] })).toBe(false);
+  });
+});
+
+// engine.test.ts holds every state it reaches against this schema.
+describe("the run schema", () => {
+  const run = { inputs: {}, nodes: { a: { status: "ready", input: "Write" } }, status: "running" };
+  it.each([
+    ["an unknown status", { ...run, status: "paused" }],
+    ["a finished run without an output", { ...run, status: "finished" }],
+    ["a failed run without a reason", { ...run, status: "failed" }],
+    ["an output on a run that goes on", { ...run, output: null }],
+    ["a ready node without its input", { ...run, nodes: { a: { status: "ready" } } }],
+    ["a failed node without its error", { ...run, nodes: { a: { status: "failed", output: null } } }],
+    ["a field no state has", { ...run, nodes: { a: { status: "pending", since: 1 } } }],
+  ])("rejects %s", (_, invalid) => {
+    expect(matchesRunSchema(run)).toBe(true);
+    expect(matchesRunSchema(invalid)).toBe(false);
   });
 });
