@@ -23,7 +23,8 @@ later on the same day can still send that day's mail.
 The digest shows archived items, paper scores, reading recommendations,
 research updates, plans and vocabulary due for study. It includes open
 pull requests when the [GitHub connection](/docs/pull-requests/) is
-available. Long lists and excerpts are shortened to fit the email.
+available. Gmail hides the end of a message above about 102 KB, so the digest
+keeps itself below that. Long lists and excerpts are shortened to fit.
 
 ## If a message is missing
 

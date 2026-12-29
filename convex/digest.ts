@@ -353,7 +353,9 @@ export const claimSend = mutation({
     if ((args.machineId !== undefined || args.bootId !== undefined) && !isCurrentBoot(args, owners)) return false;
     const claim = claimFields(args, owners.now);
     if (row) {
-      if (!isClaimExpired(row, owners)) return false;
+      // A worker from before claims had owners never says when it starts to
+      // mail, so its claim may stand for a message that is already out.
+      if (row.claimedBy === undefined || !isClaimExpired(row, owners)) return false;
       await ctx.db.patch(row._id, claim);
     } else {
       await ctx.db.insert("digestSends", { ...claim, kind: args.kind, periodKey: args.periodKey });
@@ -394,7 +396,8 @@ export const recordSend = mutation({
     await requireOwner(ctx, args.serviceKey);
     const row = await findPeriod(ctx, args);
     if (!row || row.sentAt !== undefined || !(await ownsClaim(ctx, row, args))) return false;
-    if (!args.error && row.attemptedAt === undefined) return false;
+    // That worker does not mark an attempt either, only that it is done.
+    if (!args.error && row.attemptedAt === undefined && row.claimedBy !== undefined) return false;
     await ctx.db.patch(row._id, { sentAt: Date.now(), subject: args.subject, error: args.error });
     return true;
   },

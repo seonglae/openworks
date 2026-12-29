@@ -7,9 +7,10 @@ to read GitHub. Give it access to the repositories you want to see.
 In Settings, list the GitHub users or organizations to follow, separated
 by commas. An empty list gives you an empty queue.
 
-Open the PR tab to see open pull requests grouped by repository. The
-[digest](/docs/digest/) can include them too. Set `OPENWORKS_APP_URL`
-to link back to your app.
+Open the PR tab to see open pull requests grouped by repository, the most
+recently updated first. The [digest](/docs/digest/) can include them too, and
+puts what people opened above what bots opened. Set `OPENWORKS_APP_URL` to
+link back to your app.
 
 ## Run a fix
 

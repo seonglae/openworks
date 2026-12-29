@@ -10,6 +10,15 @@ CLI's own login. Check your provider's plan for usage limits and charges.
 | `antigravity` | `agy`      |
 | `claude`      | `claude`   |
 
+## Why there is no API key
+
+Openworks has no setting for a provider's key and makes no metered calls. Agents
+here act by themselves, when a paper arrives or a project moves on, and a
+product that billed you for each of those would have to ask first. With a
+subscription you already have there is a limit instead of a price. It is also
+why nobody can host Openworks for you: they would have to run your work under
+their own logins.
+
 ## Provider order
 
 | Task                             | First to last              |

@@ -39,12 +39,16 @@ it("allows an explicit retry after preparation failed, never after a successful 
   expect(await t.mutation(api.digest.retrySend, period)).toBe(false);
   expect(await t.mutation(api.digest.claimSend, period)).toBe(false);
 });
-it("can release an unattempted legacy claim and recover it after thirty minutes", async () => {
+it("never mails a period again that a worker from before the update has claimed", async () => {
   const t = withConvex();
-  await t.mutation(api.digest.claimSend, period);
-  expect(await t.mutation(api.digest.releaseClaim, period)).toBe(true);
-  await t.mutation(api.digest.claimSend, period);
-  const [row] = await t.query(api.digest.recentSends, auth);
-  await t.run((ctx) => ctx.db.patch(row._id, { claimedAt: Date.now() - 1800000 }));
+  await t.mutation(api.workerDevices.heartbeat, { ...a, ...auth });
+  // It claims, mails and records, and knows nothing of owners or attempts.
   expect(await t.mutation(api.digest.claimSend, period)).toBe(true);
+  const [row] = await t.query(api.digest.recentSends, auth);
+  await t.run((ctx) => ctx.db.patch(row._id, { claimedAt: 1 }));
+  expect(await t.mutation(api.digest.claimSend, { ...period, ...a })).toBe(false);
+  await t.mutation(api.digest.recordSend, { ...period, subject: "Today" });
+  const [sent] = await t.query(api.digest.recentSends, auth);
+  expect(sent).toMatchObject({ subject: "Today", sentAt: expect.any(Number) });
+  expect(await t.mutation(api.digest.claimSend, { ...period, ...a })).toBe(false);
 });
