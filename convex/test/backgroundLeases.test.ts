@@ -39,6 +39,14 @@ it("allows an explicit retry after preparation failed, never after a successful 
   expect(await t.mutation(api.digest.retrySend, period)).toBe(false);
   expect(await t.mutation(api.digest.claimSend, period)).toBe(false);
 });
+it("gives back a period that was claimed and never attempted, for anybody to take", async () => {
+  const t = withConvex();
+  for (const worker of [a, b]) await t.mutation(api.workerDevices.heartbeat, { ...worker, ...auth });
+  expect(await t.mutation(api.digest.claimSend, { ...period, ...a })).toBe(true);
+  expect(await t.mutation(api.digest.claimSend, { ...period, ...b })).toBe(false);
+  expect(await t.mutation(api.digest.releaseClaim, { ...period, ...a })).toBe(true);
+  expect(await t.mutation(api.digest.claimSend, { ...period, ...b })).toBe(true);
+});
 it("never mails a period again that a worker from before the update has claimed", async () => {
   const t = withConvex();
   await t.mutation(api.workerDevices.heartbeat, { ...a, ...auth });
