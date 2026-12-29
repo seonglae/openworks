@@ -1,22 +1,17 @@
-// actor.mjs: single entry point for spawning agent CLIs (antigravity / codex /
-// claude). Both worker.mjs and agent-worker.mjs route through this so the
-// fallback chain, argv layout, stdin/-p semantics, and MCP wiring are
-// defined exactly once.
-//
-// Two surfaces:
-//   spawnProvider(name, opts)   — low-level: returns the child process.
-//                                  Callers wire stdout/stderr/timeouts
-//                                  themselves (worker.mjs needs this because
-//                                  it tracks live processes in an active map
-//                                  and SIGTERMs them when the job is
-//                                  already-done elsewhere).
-//   runActor({ order, ... })    — high-level: iterates the fallback chain
-//                                  sequentially, returns Promise resolved
-//                                  with the first success. agent-worker.mjs
-//                                  uses this because each run is fire-and-
-//                                  forget.
-
+// Shared provider invocation and child lifetime for both workers.
 import { spawn, type ChildProcess } from "child_process";
+import type { Readable } from "node:stream";
+import {
+  clearOutage,
+  credentialsChanged,
+  failureText,
+  markOut,
+  readOutages,
+  recordProviderFailure,
+  usable,
+  claudeReason,
+} from "./provider-outages.mts";
+export * from "./provider-outages.mts";
 import { delimiter, resolve } from "path";
 import { accessSync, constants, statSync } from "node:fs";
 import { DEFAULT_PROVIDER_ORDER, type ProviderName } from "@openworks/domain";
@@ -51,6 +46,7 @@ export type SpawnOpts = {
   mode?: Mode;
   skipMcp?: boolean;
   mcpConfig?: string;
+  writableRoot?: string;
 };
 
 export type RunResult = { stdout: string; stderr: string; code: number };
@@ -76,12 +72,7 @@ export class ActorStopped extends Error {
   }
 }
 
-// Per-task-type fallback chains. codex-first across the board after the Google
-// CLI's summaries were observed to be sloppy (mixing papers, weak prose). codex
-// then antigravity then claude is the global default; pr-fix keeps codex then
-// claude then antigravity since claude handles repo context better for diffs.
-// (antigravity = `agy`, the Gemini-powered CLI that replaced the deprecated
-// gemini CLI.)
+// Image jobs need vision support. Pull requests prefer Claude to Antigravity.
 export const ORDERS: Record<string, ProviderName[]> = {
   newsletter: ["codex", "antigravity", "claude"],
   paper: ["codex", "antigravity", "claude"],
@@ -89,13 +80,15 @@ export const ORDERS: Record<string, ProviderName[]> = {
   article: ["codex", "antigravity", "claude"],
   chat: ["codex", "antigravity", "claude"],
   agentRun: ["codex", "antigravity", "claude"],
+  image: ["claude", "antigravity", "codex"],
   "pr-fix": ["codex", "claude", "antigravity"],
   default: [...DEFAULT_PROVIDER_ORDER],
 };
 
 export function orderFor(taskType?: string): ProviderName[] {
-  if (taskType && ORDERS[taskType]) return ORDERS[taskType];
-  return ORDERS.default;
+  const order = taskType && Object.hasOwn(ORDERS, taskType) ? ORDERS[taskType] : ORDERS.default;
+  const preferred = process.env.AI_PROVIDER as ProviderName;
+  return order.includes(preferred) ? [preferred, ...order.filter((p) => p !== preferred)] : [...order];
 }
 
 export function nextProvider(name: ProviderName, order: ProviderName[]): ProviderName | null {
@@ -126,19 +119,11 @@ export function providerInvocation(provider: ProviderName, opts: Omit<SpawnOpts,
     // `--print` runs one prompt non-interactively; `--dangerously-skip-permissions`
     // auto-approves tool calls (yolo-equivalent).
     cmd = "agy";
-    args = ["--print", prompt, "--dangerously-skip-permissions"];
+    args = ["--print", prompt, "--print-timeout", "0", "--dangerously-skip-permissions"];
     useStdin = false;
   } else if (provider === "codex") {
     cmd = "codex";
-    // codex exec sandboxes to workspace-write, and workspace-write denies
-    // network by default. Every prompt this worker builds ends by writing its
-    // result back with `npx convex run`, and papers have to be fetched first,
-    // so without this codex could not finish a single job: DNS failed, nothing
-    // reached the database, the job never left `summarizing`, and processJob
-    // (which judges by DB status, not exit code) fell through to antigravity
-    // every time. codex is first in every chain, so that was one wasted attempt
-    // per job. The other two providers run unsandboxed already, so this closes
-    // an asymmetry rather than widening the blast radius.
+    // Agents need the network both to fetch inputs and to save their work.
     const network = ["-c", "sandbox_workspace_write.network_access=true"];
     // Inline the Openworks MCP for every mode (chat + agent included) unless skipped.
     const mcp = skipMcp ? [] : codexOpenworksMcpArgs;
@@ -146,7 +131,8 @@ export function providerInvocation(provider: ProviderName, opts: Omit<SpawnOpts,
     // --full-auto is deprecated in favour of --sandbox, so it only added a
     // deprecation warning to stderr — which is the string processJob surfaces
     // as the failure reason in the UI.
-    args = ["exec", ...network, ...mcp];
+    args = ["exec", "--sandbox", "workspace-write", ...network, ...mcp];
+    if (opts.writableRoot) args.push("--skip-git-repo-check", "--add-dir", opts.writableRoot);
     useStdin = true;
   } else if (provider === "claude") {
     cmd = "claude";
@@ -181,24 +167,13 @@ export function providerInvocation(provider: ProviderName, opts: Omit<SpawnOpts,
   return { cmd, args, useStdin };
 }
 
-// Advertise CLI availability without starting an agent. Only publish a
-// short category for an outage, never the command's diagnostic text.
-const outages = new Map<ProviderName, { until: number; reason: string }>();
-
-export function recordProviderFailure(name: ProviderName, diagnostic: string) {
-  const auth =
-    /not (?:logged|signed) in|please run \/login|authentication (?:failed|required)|invalid api key|oauth session expired/i;
-  const quota =
-    /rate.?limit|usage limit|hit your \w+ limit|quota.?exceeded|too many requests|RESOURCE_EXHAUSTED|429\b/i;
-  const reason = auth.test(diagnostic) ? "Sign-in required" : quota.test(diagnostic) ? "Rate limited" : undefined;
-  if (reason) outages.set(name, { reason, until: Date.now() + 15 * 60_000 });
+export function collectText(stream: Readable, append: (text: string) => void) {
+  stream.setEncoding("utf8").on("data", append);
 }
 
-export function providerStatus(name: ProviderName) {
-  const outage = outages.get(name);
-  if (outage && outage.until > Date.now()) return { name, ready: false, ...outage };
+function installed(name: ProviderName) {
   const { cmd } = providerInvocation(name, { prompt: "" });
-  const installed = (process.env.PATH ?? "").split(delimiter).some((dir) => {
+  return (process.env.PATH ?? "").split(delimiter).some((dir) => {
     if (!dir) return false;
     try {
       const path = resolve(dir, cmd);
@@ -208,7 +183,51 @@ export function providerStatus(name: ProviderName) {
       return false;
     }
   });
-  return installed ? { name, ready: true } : { name, ready: false, reason: "CLI unavailable" };
+}
+
+function missing(name: ProviderName) {
+  markOut(name, { reason: "CLI unavailable", missing: true, until: Number.MAX_SAFE_INTEGER });
+}
+
+export function checkProviders() {
+  const outages = readOutages();
+  for (const name of ORDERS.default) {
+    const out = outages[name];
+    if (out?.auth || out?.missing) clearOutage(name);
+    if (!installed(name) && (!out || out.auth || out.missing || out.until <= Date.now())) missing(name);
+  }
+}
+
+function currentOutages() {
+  const outages = readOutages();
+  for (const name of ORDERS.default) {
+    const out = outages[name];
+    if (out?.auth && credentialsChanged(name, out.since ?? 0)) {
+      clearOutage(name);
+      delete outages[name];
+    }
+  }
+  return outages;
+}
+
+export function textProviders(task?: string) {
+  return usable(orderFor(task), currentOutages(), Date.now(), { textOnly: true }).filter(installed);
+}
+
+export function providerStatus(name: ProviderName) {
+  const out = currentOutages()[name];
+  if (out && out.until > Date.now()) {
+    if (out.auth) return { name, ready: false, reason: "Sign-in required" };
+    else if (out.missing) return { name, ready: false, reason: "CLI unavailable" };
+    else
+      return {
+        name,
+        ready: false,
+        reason: out.stalled ? "Three jobs ended without saving" : "Rate limited",
+        until: out.until,
+      };
+  }
+  return installed(name) ? { name, ready: true } : { name, ready: false, reason: "CLI unavailable" };
 }
 
 // Spawn one provider. Returns the child process directly so the caller can
@@ -217,11 +236,10 @@ export function spawnProvider(provider: ProviderName, opts: SpawnOpts): ChildPro
   const { prompt, cwd, env } = opts;
   const { cmd, args, useStdin } = providerInvocation(provider, opts);
   const child = spawn(cmd, args, { cwd, stdio: ["pipe", "pipe", "pipe"], env });
-  if (useStdin) {
-    child.stdin!.on("error", () => {}).end(prompt);
-  } else {
-    child.stdin!.end();
-  }
+  child.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "EACCES") missing(provider);
+  });
+  child.stdin!.on("error", () => {}).end(useStdin ? prompt : undefined);
   return child;
 }
 
@@ -229,14 +247,24 @@ export function spawnProvider(provider: ProviderName, opts: SpawnOpts): ChildPro
 // without sending its prompt to another provider.
 export async function runActor(opts: RunActorOpts): Promise<ActorResult> {
   const { order, onAttempt, ...attempt } = opts;
-  if (!attempt.stillWanted) attempt.timeoutMs ??= 30 * 60_000;
   let lastErr: Error | undefined;
   for (const provider of order) {
+    if (!usable([provider], currentOutages(), Date.now(), { textOnly: opts.mode !== "job" }).length) continue;
     if (attempt.signal?.aborted || (attempt.stillWanted && !(await attempt.stillWanted().catch(() => true))))
       throw new ActorStopped();
     onAttempt?.({ event: "attempt", provider });
     try {
-      const result = await runOne(provider, attempt);
+      const result = await runProvider(provider, attempt);
+      const reason = claudeReason(result.stdout.trimEnd().split("\n").at(-1));
+      if (
+        result.code !== 0 ||
+        reason ||
+        (opts.mode === "chat" && (!result.stdout.trim() || result.stdout.trimStart().startsWith("Error")))
+      ) {
+        const diagnostic = failureText(result.stdout, result.stderr);
+        recordProviderFailure(provider, diagnostic);
+        throw new Error(`${provider}: exit ${result.code}\n${diagnostic.slice(-500)}`);
+      }
       onAttempt?.({ event: "success", provider, code: result.code });
       return { provider, ...result };
     } catch (e) {
@@ -248,7 +276,7 @@ export async function runActor(opts: RunActorOpts): Promise<ActorResult> {
   throw lastErr ?? new Error("No available provider for this step");
 }
 
-function runOne(
+export function runProvider(
   provider: ProviderName,
   opts: SpawnOpts & Pick<RunActorOpts, "timeoutMs" | "stillWanted" | "signal">,
 ): Promise<RunResult> {
@@ -281,17 +309,18 @@ function runOne(
     };
     const abort = () => stop(new ActorStopped());
     signal?.addEventListener("abort", abort, { once: true });
-    child.stdout!.setEncoding("utf8").on("data", (s) => (stdout += s));
-    child.stderr!.setEncoding("utf8").on("data", (s) => (stderr += s));
+    collectText(child.stdout!, (s) => (stdout += s));
+    collectText(child.stderr!, (s) => (stderr += s));
     child.on("exit", () => {
       exited = true;
       clearChecks();
       clearTimeout(killTimer);
     });
-    child.on("error", (e) => {
+    child.on("error", (e: NodeJS.ErrnoException) => {
       if (settled) return;
       settled = true;
       clearChecks();
+      clearTimeout(killTimer);
       reject(stopped ?? e);
     });
     child.on("close", (code) => {
@@ -301,9 +330,7 @@ function runOne(
       if (settled) return;
       settled = true;
       if (stopped) return reject(stopped);
-      if (code === 0) return resolve({ stdout, stderr, code });
-      recordProviderFailure(provider, stderr);
-      reject(new Error(`${provider}: exit ${code}\n${stderr.slice(0, 500)}`));
+      resolve({ stdout, stderr, code: code ?? -1 });
     });
     if (timeoutMs !== undefined)
       timeout = setTimeout(() => stop(new Error(`${provider}: timeout after ${timeoutMs}ms`)), timeoutMs);

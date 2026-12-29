@@ -244,3 +244,14 @@ describe("display language inside an item", () => {
     expect(screen.getByText("아티클에는 Notion 수정 제안이 없어요.")).toBeVisible();
   });
 });
+
+it("labels pending reasons as waiting and exposes the whole explanation", () => {
+  const error = "Rate limited until 14:00 UTC";
+  row({ error });
+  expect(screen.getByTitle(error)).toHaveTextContent("Waiting · " + error);
+});
+
+it("keeps failure reasons separate from waiting", () => {
+  row({ status: "error", error: "Nothing saved" });
+  expect(screen.getByTitle("Nothing saved")).toHaveTextContent(/^Nothing saved$/);
+});

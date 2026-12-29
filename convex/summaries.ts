@@ -9,6 +9,7 @@ import { internal } from "./_generated/api";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
 import { syncSummaryAggregates } from "./summaryAggregates";
+import { resetJobFields } from "./lib/claimLease.ts";
 
 // A paper/article scoring at or above this overall is "recommended" and worth a
 // push notification. Set high so only genuinely strong reads notify.
@@ -473,7 +474,7 @@ export const restoreArchiveExcept = mutation({
     for (const job of pending) {
       if (job.type !== "paper") continue;
       if (keep.has(job._id.toString())) continue;
-      await ctx.db.patch(job._id, { archived: true, status: "done" });
+      await ctx.db.patch(job._id, { ...resetJobFields, archived: true, status: "done" });
       await fanOutJobSummarized(ctx, job, "done");
       rearchived++;
     }
@@ -524,8 +525,11 @@ export const restoreBulk = mutation({
         await ctx.db.insert("summaries", { jobId: e.jobId, ...s });
         summariesInserted++;
       }
-      const patch: { status: "suggested"; title?: string } = { status: "suggested" };
-      if (e.title) patch.title = e.title;
+      const patch = {
+        status: "suggested" as const,
+        ...resetJobFields,
+        ...(e.title ? { title: e.title } : {}),
+      };
       await ctx.db.patch(e.jobId, patch);
       await fanOutJobSummarized(ctx, { ...job, title: patch.title ?? job.title }, patch.status);
       await syncSummaryAggregates(ctx, e.jobId);
@@ -558,7 +562,7 @@ export const resetUnarchivedPastePapers = mutation({
         .collect();
       for (const s of sums) await ctx.db.delete(s._id);
       for (const s of sugs) await ctx.db.delete(s._id);
-      await ctx.db.patch(job._id, { status: "pending" });
+      await ctx.db.patch(job._id, { ...resetJobFields, status: "pending" });
       await syncSummaryAggregates(ctx, job._id);
       touched++;
       summariesDeleted += sums.length;
@@ -591,7 +595,7 @@ export const resetArchivedPastePapers = mutation({
         .collect();
       for (const s of sums) await ctx.db.delete(s._id);
       for (const s of sugs) await ctx.db.delete(s._id);
-      await ctx.db.patch(job._id, { status: "pending", archived: false });
+      await ctx.db.patch(job._id, { ...resetJobFields, status: "pending", archived: false });
       await syncSummaryAggregates(ctx, job._id);
       summariesDeleted += sums.length;
       suggestionsDeleted += sugs.length;
@@ -659,7 +663,7 @@ export const resetByIds = mutation({
         .collect();
       for (const s of sums) await ctx.db.delete(s._id);
       for (const s of sugs) await ctx.db.delete(s._id);
-      await ctx.db.patch(id, { status: "pending", archived: false });
+      await ctx.db.patch(id, { ...resetJobFields, status: "pending", archived: false });
       await syncSummaryAggregates(ctx, id);
       summariesDeleted += sums.length;
       suggestionsDeleted += sugs.length;
@@ -699,7 +703,7 @@ export const resetAllPastePapers = mutation({
       if (!dry) {
         for (const s of sums) await ctx.db.delete(s._id);
         for (const s of sugs) await ctx.db.delete(s._id);
-        await ctx.db.patch(job._id, { status: "pending", archived: false });
+        await ctx.db.patch(job._id, { ...resetJobFields, status: "pending", archived: false });
         await syncSummaryAggregates(ctx, job._id);
       }
       jobsTouched++;
@@ -754,7 +758,7 @@ export const reconcileMismatched = mutation({
           .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
           .collect();
         for (const s of oldSuggestions) await ctx.db.delete(s._id);
-        await ctx.db.patch(job._id, { status: "pending", archived: false, title: undefined });
+        await ctx.db.patch(job._id, { ...resetJobFields, status: "pending", archived: false, title: undefined });
         await syncSummaryAggregates(ctx, job._id);
         fixed.push({ jobId: job._id.toString(), oldSummaryTitle: oldTitle });
       }

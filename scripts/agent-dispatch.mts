@@ -1,4 +1,5 @@
 import { agentWorkflow } from "@openworks/domain";
+import { ActorStopped } from "./actor.mts";
 import { buildAgentPrompt, type AgentPromptRun } from "./agent-prompt.mts";
 
 export interface AgentCompletion {
@@ -21,7 +22,7 @@ export interface AgentDispatchDependencies {
 }
 
 export interface AgentDispatchResult {
-  status: "done" | "error" | "workflow";
+  status: "done" | "error" | "workflow" | "stopped";
   recorded: boolean;
   provider?: string;
   error?: string;
@@ -51,6 +52,7 @@ export async function claimNextAgentRun(
   convex: (name: string, args: Record<string, unknown>) => Promise<any>,
   owner: { machineId: string; bootId: string },
   providerReady: boolean,
+  draining = () => false,
 ): Promise<AgentPromptRun | null> {
   // Filter before the limit so a newer single-agent call cannot block a
   // handover to a workflow while this host has no provider.
@@ -59,7 +61,7 @@ export async function claimNextAgentRun(
     limit: 1,
     ...(providerReady ? {} : { workflowsOnly: true }),
   });
-  if (!runs?.length) return null;
+  if (!runs?.length || draining()) return null;
   return convex("agentSubscriptions:claimRun", { id: runs[0]._id, ...owner });
 }
 
@@ -109,6 +111,7 @@ export async function dispatchAgentRun(
     });
     return { status: "done", recorded: true, provider };
   } catch (error) {
+    if (error instanceof ActorStopped) return { status: "stopped", recorded: false };
     return recordRunError(run._id, error, dependencies.complete);
   }
 }

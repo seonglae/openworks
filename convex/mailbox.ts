@@ -1,3 +1,4 @@
+import { canClaim, claimFields, firstExpired, ownerArgs, ownsClaim, readClaimOwners } from "./lib/claimLease.ts";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { requireOwner } from "./auth";
@@ -34,32 +35,34 @@ export const requestMarkRead = mutation({
 
 // Worker polls pending requests.
 export const getPendingRequest = query({
-  args: { serviceKey: v.optional(v.string()) },
+  args: { ...ownerArgs, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return await ctx.db
-      .query("mailboxRequests")
-      .withIndex("by_status_createdAt", (q) => q.eq("status", "pending"))
-      .order("asc")
-      .first();
+    const queue = ctx.db.query("mailboxRequests");
+    const pending = await queue.withIndex("by_status_createdAt", (q) => q.eq("status", "pending")).first();
+    if (pending) return pending;
+    return firstExpired(
+      ctx.db.query("mailboxRequests").withIndex("by_status_createdAt", (q) => q.eq("status", "running")),
+      await readClaimOwners(ctx, "worker"),
+    );
   },
 });
 
 export const claimRequest = mutation({
-  args: { id: v.id("mailboxRequests"), serviceKey: v.optional(v.string()) },
+  args: { id: v.id("mailboxRequests"), ...ownerArgs, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const req = await ctx.db.get(args.id);
-    if (!req || req.status !== "pending") return null;
-    // Worker has just picked this up — keep it visibly in-flight so the UI
-    // doesn't flash "no unread newsletters" between claim and completion.
-    await ctx.db.patch(args.id, { status: "running" });
-    return req;
+    const row = await ctx.db.get(args.id);
+    const owners = await readClaimOwners(ctx, "worker");
+    if (!row || !canClaim(row, args, owners)) return null;
+    await ctx.db.patch(args.id, { status: "running", ...claimFields(args, owners.now) });
+    return row;
   },
 });
 
 export const completeRequest = mutation({
   args: {
+    ...ownerArgs,
     id: v.id("mailboxRequests"),
     status: v.union(v.literal("done"), v.literal("error")),
     result: v.optional(v.string()),
@@ -68,6 +71,13 @@ export const completeRequest = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    const row = await ctx.db.get(args.id);
+    if (
+      !row ||
+      !(await ownsClaim(ctx, row, args)) ||
+      (row.status !== "running" && !(row.status === "pending" && !args.machineId))
+    )
+      return;
     await ctx.db.patch(args.id, {
       status: args.status,
       result: args.result,

@@ -1,64 +1,49 @@
 # Digest
 
-A daily and a weekly mail of what moved: what you archived, the papers you
-scored, where each project sits, your open PRs, and a few words to study.
+Get a daily email about your reading, projects and plans. The Monday email
+also has a separate weekly edition with project reports.
 
-## What is in it
+## Turn it on
 
-- **Archived and read**, with the delta against the previous window
-- **Papers, articles and newsletters**, each a line, ordered by score
-- **Recommendations** from the unarchived backlog, which is the part that says
-  what to read next rather than what you already read
-- **Research**, one line per project: what its agent reported today, or where
-  it moved, or a stamped older report when neither happened
-- **Open PRs**
-- **Agent reports**, the rows filed by agents working in each project folder
-- **Study today**, the vocabulary due
+Sign in to `gws` on a computer running the main worker. Set
+`OPENWORKS_DIGEST_TO` in `.env.local` to the destination address and
+restart the worker. Leave it empty to disable delivery on that computer.
 
-## Sending
+`OPENWORKS_DIGEST_HOUR` sets the first local hour for delivery, from 0 to 23.
+The default is 8. Set `OPENWORKS_APP_URL` to the address where you open the
+app so links in the email work on other devices.
 
-The daily goes out at a configured hour; the weekly adds the sections that only
-make sense over seven days. Delivery is through the `gws` CLI signed in as you,
-so there is no mail provider to configure and no sending domain to warm up.
+The worker checks every minute after the delivery hour. The daily edition
+covers the preceding 24 hours ending at local midnight. On Monday the
+weekly edition covers the preceding seven days. A computer that wakes
+later on the same day can still send that day's mail.
 
-Set `OPENWORKS_DIGEST_TO` to enable it. Unset, no digest is ever sent.
+## What you receive
 
-## Sending exactly once
+The digest shows archived items, paper scores, reading recommendations,
+research updates, plans and vocabulary due for study. It includes open
+pull requests when the [GitHub connection](/docs/pull-requests/) is
+available. Long lists and excerpts are shortened to fit the email.
 
-A send is claimed before it starts and marked as attempted before the mail
-leaves. The distinction matters more than it looks: a run takes tens of minutes,
-and a network failure between handing the mail to `gws` and recording the result
-leaves a row that has no result but whose mail is already in your inbox.
-Treating that row as "never sent" and retaking the period delivers the digest
-twice.
+## If a message is missing
 
-So the claim is deliberately one-way. A period whose row exists is never
-claimed again, whatever state that row is in: two workers waking at the same
-hour, one wins and the other mails nothing, and a worker that dies mid-send
-leaves a row that no later run will retake.
+Check the main worker log and the latest rows from `digest:recentSends`
+in Convex. Each daily date and weekly period has its own claim.
 
-That trade is not free. A crash between claiming and sending burns the period,
-and the digest for it never goes out. It is the right way round, because a
-skipped digest is recoverable by looking at the app and a duplicate in an inbox
-is not, but it does mean a missing mail is worth checking the row for rather
-than assuming the send is broken.
+- If Convex cannot be reached, the worker checks again on its next sweep.
+- A claim without `attemptedAt` or `sentAt` means preparation is still
+  open. Another worker can take over after a restart or three minutes
+  without a heartbeat.
+- The worker must save `attemptedAt` before calling `gws`. If it cannot
+  confirm that write, it sends nothing. A saved attempt blocks another
+  delivery even if the worker lost the response. Check your sent mail
+  before taking any further action.
+- `sentAt` records when processing ended. Check `error` as well. If
+  preparation failed before the attempt, fix the problem and run
+  `digest:retrySend` in Convex with the row's `kind` and `periodKey` and
+  your usual owner authentication. A result of `true` clears the failed
+  claim. The next sweep can send it while that period is still due.
 
-## Styling
-
-Inline styles, not a stylesheet: enough mail clients drop `<style>` blocks that
-a hoisted class arrives as unformatted text. Figures are table cells and
-background colours rather than SVG, because a chart that renders in a browser
-does not survive an inbox.
-
-Gmail stops rendering near 102KB and hides the rest behind "View entire
-message", so whatever came last would silently vanish. Both MIME parts are
-base64, which inflates the source by about a third, so the body budget is 72KB.
-The digest trims itself to that and says what it dropped, rather than letting
-the mail client decide.
-
-## When it is due
-
-A daily covers yesterday in full, which is why it goes out in the morning
-rather than at midnight: nothing is still being written into the day it
-reports. A Monday morning is both a daily morning and a weekly one, and each is
-claimed separately, so one already sent does not suppress the other.
+A successful or already attempted period cannot be reset this way.
+The mail service may have accepted the message even if the worker never
+received confirmation.

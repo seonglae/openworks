@@ -55,6 +55,7 @@ export const UI_LABELS = {
   summary: { ko: "요약", en: "Summary" },
   suggestion: { ko: "제안", en: "Suggestion" },
   execution: { ko: "업데이트", en: "Update" },
+  waiting: { ko: "기다리는 중", en: "Waiting" },
   "status.pending": { ko: "대기", en: "pending" },
   "status.summarizing": { ko: "요약 중", en: "summarizing" },
   "status.suggesting": { ko: "제안 중", en: "suggesting" },

@@ -1,3 +1,4 @@
+import { canClaim, claimFields, firstExpired, ownerArgs, ownsClaim, readClaimOwners } from "./lib/claimLease.ts";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { requireOwner } from "./auth";
@@ -19,12 +20,24 @@ const citationShape = {
 // so the citations list stays in sync with the file.
 export const upsertBatch = mutation({
   args: {
+    requestId: v.optional(v.id("citationRequests")),
+    ...ownerArgs,
     researchSlug: v.string(),
     items: v.array(v.object(citationShape)),
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if (args.requestId) {
+      const row = await ctx.db.get(args.requestId);
+      if (
+        !row ||
+        row.status !== "running" ||
+        row.researchSlug !== args.researchSlug ||
+        !(await ownsClaim(ctx, row, args))
+      )
+        throw new Error("Request claim changed");
+    }
     const existing = await ctx.db
       .query("researchCitations")
       .withIndex("by_research", (q) => q.eq("researchSlug", args.researchSlug))
@@ -146,30 +159,34 @@ export const latestForResearch = query({
 
 // Worker side — poll, claim, complete.
 export const getPendingRequest = query({
-  args: { serviceKey: v.optional(v.string()) },
+  args: { ...ownerArgs, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return await ctx.db
-      .query("citationRequests")
-      .withIndex("by_status_createdAt", (q) => q.eq("status", "pending"))
-      .order("asc")
-      .first();
+    const queue = ctx.db.query("citationRequests");
+    const pending = await queue.withIndex("by_status_createdAt", (q) => q.eq("status", "pending")).first();
+    if (pending) return pending;
+    return firstExpired(
+      ctx.db.query("citationRequests").withIndex("by_status_createdAt", (q) => q.eq("status", "running")),
+      await readClaimOwners(ctx, "worker"),
+    );
   },
 });
 
 export const claimRequest = mutation({
-  args: { id: v.id("citationRequests"), serviceKey: v.optional(v.string()) },
+  args: { id: v.id("citationRequests"), ...ownerArgs, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const req = await ctx.db.get(args.id);
-    if (!req || req.status !== "pending") return null;
-    await ctx.db.patch(args.id, { status: "done" });
-    return req;
+    const row = await ctx.db.get(args.id);
+    const owners = await readClaimOwners(ctx, "worker");
+    if (!row || !canClaim(row, args, owners)) return null;
+    await ctx.db.patch(args.id, { status: "running", ...claimFields(args, owners.now) });
+    return row;
   },
 });
 
 export const completeRequest = mutation({
   args: {
+    ...ownerArgs,
     id: v.id("citationRequests"),
     status: v.union(v.literal("done"), v.literal("error")),
     result: v.optional(v.string()),
@@ -178,6 +195,13 @@ export const completeRequest = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    const row = await ctx.db.get(args.id);
+    if (
+      !row ||
+      !(await ownsClaim(ctx, row, args)) ||
+      (row.status !== "running" && !(row.status === "pending" && !args.machineId))
+    )
+      return;
     await ctx.db.patch(args.id, {
       status: args.status,
       result: args.result,
@@ -190,6 +214,8 @@ export const completeRequest = mutation({
 // Worker calls this after parsing the PDF for a single citation.
 export const promoteToPaper = mutation({
   args: {
+    requestId: v.optional(v.id("citationRequests")),
+    ...ownerArgs,
     researchSlug: v.string(),
     citationKey: v.string(),
     arxivId: v.optional(v.string()),
@@ -203,6 +229,17 @@ export const promoteToPaper = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if (args.requestId) {
+      const row = await ctx.db.get(args.requestId);
+      if (
+        !row ||
+        row.status !== "running" ||
+        row.researchSlug !== args.researchSlug ||
+        row.citationKey !== args.citationKey ||
+        !(await ownsClaim(ctx, row, args))
+      )
+        throw new Error("Request claim changed");
+    }
     // Dedupe: by_research + (arxivId or title) — if a paper for the same
     // arxivId already exists, update it instead of inserting a duplicate.
     const existing = await ctx.db

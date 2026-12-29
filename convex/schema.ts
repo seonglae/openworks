@@ -243,6 +243,12 @@ export default defineSchema({
     .index("by_status", ["status"]),
 
   jobs: defineTable({
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
+    failedOn: v.optional(
+      v.array(v.object({ machineId: v.string(), provider: v.string(), reason: v.string(), at: v.number() })),
+    ),
     url: v.string(),
     title: v.optional(v.string()),
     content: v.optional(v.string()),
@@ -668,6 +674,9 @@ export default defineSchema({
   // git log, paper/references.bib presence) and infer (a) the project's
   // current phase and (b) the visited timeline with reasons + timestamps.
   researchPhaseRuns: defineTable({
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
     stateVersion: v.optional(v.number()),
     projectId: v.optional(v.id("researchProjects")),
     kindSnapshot: v.optional(v.string()),
@@ -693,8 +702,11 @@ export default defineSchema({
   // Worker queue for bib syncing + per-row citation→paper promotion (the
   // latter needs PDF read access from a host machine).
   citationRequests: defineTable({
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
     kind: v.union(v.literal("sync"), v.literal("promote")),
-    status: v.union(v.literal("pending"), v.literal("done"), v.literal("error")),
+    status: v.union(v.literal("pending"), v.literal("running"), v.literal("done"), v.literal("error")),
     researchSlug: v.string(),
     citationKey: v.optional(v.string()),
     machineId: v.optional(v.string()),
@@ -813,6 +825,9 @@ export default defineSchema({
   // Mailbox refresh + markRead requests — frontend triggers, worker fulfills
   // via gws CLI (browser can't call Gmail directly).
   mailboxRequests: defineTable({
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
     kind: v.union(v.literal("list"), v.literal("markRead")),
     status: v.union(v.literal("pending"), v.literal("running"), v.literal("done"), v.literal("error")),
     emailId: v.optional(v.string()),
@@ -826,11 +841,14 @@ export default defineSchema({
     .index("by_kind_createdAt", ["kind", "createdAt"]),
 
   // Calendar sync requests — frontend asks worker to pull outlook events for a
-  // single plan day via mgc, then planner agent (gemini→codex→claude) folds
+  // single plan day via mgc, then a planner agent folds
   // them into planItems. Worker is the only writer to outlook; we never push.
   calendarRequests: defineTable({
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
     kind: v.union(v.literal("syncDay")),
-    status: v.union(v.literal("pending"), v.literal("done"), v.literal("error")),
+    status: v.union(v.literal("pending"), v.literal("running"), v.literal("done"), v.literal("error")),
     planSlug: v.string(),
     date: v.string(),
     result: v.optional(v.string()),
@@ -1072,6 +1090,9 @@ export default defineSchema({
   // the same morning twice, and the row surviving is what stops a machine that
   // was asleep at 08:00 from skipping the day entirely.
   digestSends: defineTable({
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    attemptedAt: v.optional(v.number()),
     kind: v.union(v.literal("daily"), v.literal("weekly")),
     // Local calendar day (YYYY-MM-DD) for daily, ISO week (YYYY-Www) for weekly.
     periodKey: v.string(),
@@ -1105,6 +1126,9 @@ export default defineSchema({
   // agent identifies the dish and deep-researches calories + macros, then
   // patches the row. Mirrors the jobs pipeline (pending -> analyzing -> done).
   foodEntries: defineTable({
+    claimedBy: v.optional(v.string()),
+    claimBoot: v.optional(v.string()),
+    claimedAt: v.optional(v.number()),
     imageId: v.optional(v.id("_storage")),
     date: v.string(), // YYYY-MM-DD, user's local day
     status: v.union(v.literal("pending"), v.literal("analyzing"), v.literal("done"), v.literal("error")),

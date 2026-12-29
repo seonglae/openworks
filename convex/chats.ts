@@ -62,15 +62,29 @@ export const reply = mutation({
     jobId: v.id("jobs"),
     content: v.string(),
     provider: v.optional(v.string()),
+    messageId: v.optional(v.id("chats")),
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if (args.messageId) {
+      const message = await ctx.db.get(args.messageId);
+      const job = await ctx.db.get(args.jobId);
+      if (!job || job.archived || !message?.needsReply || message.jobId !== args.jobId) return;
+    }
     // Clear needsReply on the user message
     const pending = await ctx.db
       .query("chats")
       .withIndex("by_needsReply", (q) => q.eq("needsReply", true))
       .collect();
+    if (
+      args.messageId &&
+      pending
+        .filter((m) => m.jobId === args.jobId)
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .at(-1)?._id !== args.messageId
+    )
+      return;
     for (const msg of pending) {
       if (msg.jobId === args.jobId) {
         await ctx.db.patch(msg._id, { needsReply: false });
@@ -137,6 +151,8 @@ export const getPending = query({
     const jobIds = [...new Set(needingReply.map((c) => c.jobId))];
     const result = [];
     for (const jobId of jobIds) {
+      const job = await ctx.db.get(jobId);
+      if (!job || job.archived) continue;
       const messages = await ctx.db
         .query("chats")
         .withIndex("by_jobId", (q) => q.eq("jobId", jobId))

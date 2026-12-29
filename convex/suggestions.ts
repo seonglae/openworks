@@ -5,6 +5,7 @@ import type { Doc } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
 import { rejectReason } from "./validators.ts";
+import { resetJobFields } from "./lib/claimLease.ts";
 
 // Reaching a successful terminal owes the same bookkeeping jobs.updateStatus
 // does: drop the error a previous failed attempt left behind, so the UI does not
@@ -14,7 +15,7 @@ import { rejectReason } from "./validators.ts";
 function terminalJobPatch(job: Doc<"jobs">, status: "suggested" | "done") {
   return {
     status,
-    ...(job.error !== undefined ? { error: undefined } : {}),
+    ...resetJobFields,
     ...(job.summarizingCompletedAt === undefined ? { summarizingCompletedAt: Date.now() } : {}),
   };
 }

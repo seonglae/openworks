@@ -145,6 +145,17 @@ export const listByJob = query({
 
 // --- worker: paper summaries still awaiting link generation ---
 
+export const needsLinks = query({
+  args: { summaryId: v.id("summaries"), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const summary = await ctx.db.get(args.summaryId);
+    if (!summary || summary.paperLinksAt !== undefined) return false;
+    const job = await ctx.db.get(summary.jobId);
+    return job?.status === "done" && !job.archived;
+  },
+});
+
 export const pendingForLinks = query({
   args: { serviceKey: v.optional(v.string()), limit: v.optional(v.number()) },
   handler: async (ctx, args) => {

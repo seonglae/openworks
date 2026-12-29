@@ -236,7 +236,7 @@ describe("worker analysis pipeline", () => {
   it("offers only the entries still waiting for analysis", async () => {
     const t = withConvex();
     await seedEntry(t, "2025-06-10", 1, { status: "pending", name: "waiting" });
-    await seedEntry(t, "2025-06-10", 2, { status: "analyzing", name: "in flight" });
+    await seedEntry(t, "2025-06-10", Date.now(), { status: "analyzing", name: "in flight" });
     await seedEntry(t, "2025-06-10", 3, { status: "done", name: "finished" });
     const pending = await t.query(api.diet.getPending, { ...auth });
     expect(pending.map((e) => e.name)).toEqual(["waiting"]);

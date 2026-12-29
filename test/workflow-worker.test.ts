@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ActorStopped, providerStatus, recordProviderFailure, type ProviderName } from "../scripts/actor.mts";
 import { createWorkflowWorker } from "../scripts/workflow-worker.mts";
@@ -7,6 +10,8 @@ const provider = (name: ProviderName) => ({ name, ready: true });
 
 describe("provider readiness", () => {
   it("publishes only the outage category and rechecks CLI availability after the hold expires", () => {
+    const temp = mkdtempSync(join(tmpdir(), "availability-"));
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(temp);
     vi.stubEnv("PATH", "");
     vi.useFakeTimers();
     try {
@@ -18,6 +23,8 @@ describe("provider readiness", () => {
       vi.setSystemTime(900_000);
       expect(providerStatus("codex")).toEqual(unavailable);
     } finally {
+      cwd.mockRestore();
+      rmSync(temp, { recursive: true, force: true });
       vi.useRealTimers();
       vi.unstubAllEnvs();
     }
@@ -279,4 +286,17 @@ describe("workflow step poller", () => {
     }).pollWorkflowSteps();
     expect(actor.mock.calls[0][0].order).toEqual(["codex"]);
   });
+});
+
+it("finishes a step while draining and leaves the next claim to the replacement worker", async () => {
+  const owner = { machineId: "local", bootId: "a" };
+  let draining = false;
+  const convex = vi.fn().mockResolvedValueOnce({ _id: "one", order: ["claude"], input: "prompt", mode: "agent" });
+  const actor = vi.fn().mockImplementation(async () => {
+    draining = true;
+    return { provider: "claude", stdout: "result" };
+  });
+  const worker = createWorkflowWorker({ owner, cwd, actor, convex, provider, draining: () => draining });
+  await worker.pollWorkflowSteps();
+  expect(convex.mock.calls.map(([fn]) => fn)).toEqual(["workflows:claimStep", "workflows:completeStep"]);
 });

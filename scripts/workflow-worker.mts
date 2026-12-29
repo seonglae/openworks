@@ -12,6 +12,7 @@ type WorkerOptions = {
   connector?: typeof runWorkflowConnector;
   roomReady?: typeof roomHostReady;
   provider?: typeof providerStatus;
+  draining?: () => boolean;
 };
 
 // One guarded drain per process. Exposing the adapters lets tests exercise
@@ -25,6 +26,7 @@ export function createWorkflowWorker({
   connector = runWorkflowConnector,
   roomReady = roomHostReady,
   provider = providerStatus,
+  draining = () => false,
 }: WorkerOptions) {
   const shutdown = new AbortController();
   let workflowStepsRunning = false;
@@ -39,7 +41,7 @@ export function createWorkflowWorker({
     try {
       // A completion can wake the subscription before this poll releases its
       // guard. Claim the next step here too, so a chain never waits for a sweep.
-      while (!shutdown.signal.aborted) {
+      while (!shutdown.signal.aborted && !draining()) {
         const step = await convex("workflows:claimStep", owner);
         if (!step) return;
         const stepId = step._id;

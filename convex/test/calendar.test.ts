@@ -247,11 +247,7 @@ describe("worker request queue", () => {
     const id = await seedRequest(t, "trip", "2025-06-10", 100);
     const claimed = await t.mutation(api.calendar.claimRequest, { ...auth, id });
     expect(claimed?.date).toBe("2025-06-10");
-    // The claim writes the terminal status straight away, so a worker that dies
-    // mid-sync leaves the row looking successful. Fixing this means claiming
-    // into "running" like mailbox:claimRequest, which calendarRequests.status
-    // in convex/schema.ts does not yet permit.
-    expect((await t.query(api.calendar.getRequest, { ...auth, id }))?.status).toBe("done");
+    expect((await t.query(api.calendar.getRequest, { ...auth, id }))?.status).toBe("running");
     expect(await t.query(api.calendar.getPendingRequest, { ...auth })).toBeNull();
   });
 

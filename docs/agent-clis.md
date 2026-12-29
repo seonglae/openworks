@@ -1,56 +1,52 @@
 # Agent CLIs
 
-Every model call in Openworks is dispatched to a command-line agent you are
-already signed in to. There is no provider API key anywhere in this repository,
-and adding one would defeat the design.
+Install and sign in to at least one CLI on the computer running the
+[workers](/docs/workers/). Claude alone is enough. The workers use the
+CLI's own login. Check your provider's plan for usage limits and charges.
 
-## Why not an API
+| Provider name | Executable |
+| ------------- | ---------- |
+| `codex`       | `codex`    |
+| `antigravity` | `agy`      |
+| `claude`      | `claude`   |
 
-Metered inference is the wrong shape for a product that acts on its own. When
-each run bills per token, every autonomous reaction becomes a purchase, and
-software that spends the operator's money unprompted has to ask first, or
-batch, or ration. All three close the process back up, which is the thing this
-is trying to keep open.
+## Provider order
 
-Dispatching to a CLI moves the cost onto a subscription that is already paid
-for. What remains is a rate limit and a wall clock, which bound a run without
-requiring it to be justified one invocation at a time.
+| Task                             | First to last              |
+| -------------------------------- | -------------------------- |
+| Pasted images                    | claude, antigravity, codex |
+| Pull request fixes               | codex, claude, antigravity |
+| Other jobs, chats and agent runs | codex, antigravity, claude |
 
-It also means the deployment cannot be hosted for you. Hosting would mean
-running your work on our logins, which is exactly the metered product this
-exists to avoid.
+Set `AI_PROVIDER` to a provider name to move it to the front of each order
+that includes it. The others keep their relative order. For example,
+`AI_PROVIDER=claude` puts Claude first and leaves Codex second for an
+article. Unknown values have no effect. A step of a [workflow](/docs/workflows/)
+keeps the order it was given there.
 
-## The dispatch layer
+## When a provider is unavailable
 
-`scripts/actor.mts` is the only place a provider is spawned. It builds the argv
-for each CLI, runs it, and falls through to the next one on failure.
+The workers check for executable files on PATH at startup. A missing CLI or
+one without execute permission is skipped. If it disappears during a job,
+the worker tries the next CLI. Restart after changing PATH or installing a CLI.
 
-The default order is `codex`, then `antigravity`, then `claude`. Per task type:
+A usage limit lasts until the reset time printed by the CLI. If the CLI
+gives no usable time, the worker waits 15 minutes. A failed login keeps that
+provider out until its credential file changes or you restart the worker.
+After three different jobs in a row finish without saving, the worker
+pauses that provider for jobs for 30 minutes.
 
-| Task                                                            | Order                      |
-| --------------------------------------------------------------- | -------------------------- |
-| `newsletter`, `paper`, `article`, `insight`, `chat`, `agentRun` | codex, antigravity, claude |
-| `pr-fix`                                                        | codex, claude, antigravity |
-| anything else                                                   | the default                |
+Both processes share `tmp/provider-outages.<machine>.json` on each computer.
+Timed pauses survive restarts. You can see why a job is waiting in the web
+jobs list.
 
-`pr-fix` differs because it is the one task that is a concrete diff against a
-real checkout.
+## What the CLIs can do
 
-Override the first provider with `AI_PROVIDER`. The fallback chain after it is
-unchanged.
+Codex runs in a writable workspace with network access so it can fetch
+sources and save results. A [pull request fix](/docs/pull-requests/)
+also gives it write access to the checkout root. Claude and Antigravity
+run with automatic tool approval. Use a worker account with only the access
+you want to give them.
 
-## Invocation flags
-
-The argv is pinned by tests, because a wrong flag does not crash. The CLI exits
-zero having achieved nothing, the job never leaves `summarizing`, and the
-failure reads as the model being bad rather than the invocation being wrong.
-
-The one worth knowing: `codex exec` sandboxes to workspace-write, which denies
-network. Every prompt the worker builds writes its result back over the
-network, so network access is enabled explicitly. Without it codex cannot
-finish a single job.
-
-## Embeddings
-
-Embeddings are not dispatched. They run locally on CPU through ONNX, in the
-worker process. This is why there is no embedding key either.
+The workers do not set a deadline for CLI runs. Antigravity gets
+`--print-timeout 0`. Embeddings run locally on the CPU through ONNX.

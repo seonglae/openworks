@@ -73,9 +73,25 @@ openworks 'https://arxiv.org/abs/1706.03762'
 
 Open the link the command prints. A new job starts as `pending` and changes
 to `summarizing` when a worker claims it. Open the finished job to see the
-summary and score. If the job stays pending, check that the intake worker
-is running against the same deployment. If it fails, check the worker log
-and confirm that an agent CLI is signed in and on the worker's PATH.
+summary and score.
+
+If you see **Waiting**, point to the reason. A usage limit shows when the CLI
+can try again. For a missing CLI or a sign-in error, check PATH and sign in on
+the worker's computer, then restart the workers. If there is no reason and
+nothing moves, check that the main worker is running against the same
+deployment, with the same service key. An error lists what failed: fix the cause
+and choose **Re-process**.
+
+## Update
+
+```bash
+git pull && pnpm install && npx convex dev --once
+```
+
+The last command updates your backend, so run the three together. The workers
+notice the new files within a minute, finish what they are doing and exit. A
+[supervisor](/docs/workers/) starts them again. Without one, start them yourself.
+A [hosted](/docs/deploy/) app is updated by syncing your copy of the repository.
 
 ## Next
 

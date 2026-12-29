@@ -9,6 +9,7 @@ import {
   type AgentCompletion,
 } from "../scripts/agent-dispatch.mts";
 import type { AgentPromptRun } from "../scripts/agent-prompt.mts";
+import { ActorStopped } from "../scripts/actor.mts";
 
 const run: AgentPromptRun = {
   _id: "run-1",
@@ -179,6 +180,18 @@ describe("claimed agent run completion", () => {
     expect(JSON.stringify(complete.mock.calls)).not.toContain("private invalid snapshot");
   });
 
+  it("leaves completion to the new owner when a subscription changes hands", async () => {
+    const complete = vi.fn();
+    const result = await dispatchAgentRun(run, {
+      invoke: async () => {
+        throw new ActorStopped();
+      },
+      complete,
+    });
+    expect(result).toEqual({ status: "stopped", recorded: false });
+    expect(complete).not.toHaveBeenCalled();
+  });
+
   it("records provider failures on the claimed run", async () => {
     const complete = vi.fn(async () => ({}));
     const result = await dispatchAgentRun(run, {
@@ -272,4 +285,10 @@ describe("worker integration", () => {
     expect(source).toContain("parsePhaseOutput(result.stdout)");
     expect(source).toContain("recordRunError(claimed._id");
   });
+});
+
+it("does not claim a subscription when a reload starts during the pending read", async () => {
+  const convex = vi.fn().mockResolvedValue([{ _id: "run" }]);
+  expect(await claimNextAgentRun(convex, { machineId: "one", bootId: "a" }, true, () => true)).toBeNull();
+  expect(convex).toHaveBeenCalledOnce();
 });

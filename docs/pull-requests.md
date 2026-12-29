@@ -1,32 +1,36 @@
 # Pull requests
 
-Open pull requests across every account and org you have, in one queue, with a
-fix dispatchable to an agent CLI.
+## Set up the queue
 
-## The queue
+Set `GITHUB_TOKEN` on the Convex deployment. The PR tab needs this token
+to read GitHub. Give it access to the repositories you want to see.
+In Settings, list the GitHub users or organizations to follow, separated
+by commas. An empty list gives you an empty queue.
 
-The PR tab reads GitHub with the token in `GITHUB_TOKEN`. Without a token the
-calls are anonymous: no private repository is visible and the rate limit runs
-out quickly. A classic token with `repo` scope is enough.
+Open the PR tab to see open pull requests grouped by repository. The
+[digest](/docs/digest/) can include them too. Set `OPENWORKS_APP_URL`
+to link back to your app.
 
-PRs are grouped by repository. Within a repository, human-authored PRs sort
-above bot ones, because a queue where thirty-one of thirty-four rows are
-dependency bumps buries the three that need you.
+## Run a fix
 
-Bot PRs are listed rather than collapsed into a count. Collapsing them hid the
-occasional bump that broke something.
+Sign in to the GitHub CLI with `gh auth login` on the worker computer.
+Use `gh auth status` to check the saved accounts. The worker uses the
+account that owns the repository. For other repositories it needs exactly
+one signed-in account with push access. If the owner's login fails, renew
+it. If the worker cannot choose an account, the job waits. It will try
+again on a later sweep.
 
-## Fixes
+Requesting a fix creates a `pr-fix` job. Before starting an agent the
+worker checks that the pull request is open. For a closed or merged pull
+request it leaves an explanation in the chat and finishes without editing
+the repository.
 
-Dispatching a fix creates a `pr-fix` job. That job type has its own provider
-order, leading with `codex`, because it handles a concrete diff against a real
-checkout better than the alternatives. See [Agent CLIs](/docs/agent-clis/).
+For an open pull request the agent can clone the repository, create a
+worktree, run checks, commit changes, push to the branch and comment on
+the pull request. Read the result in the chat.
 
-The worker runs the fix in a checkout under the PR root, which defaults to
-`../PR` and is configurable with `OPENWORKS_PR_ROOT`.
-
-## In the digest
-
-Open PRs are a section of the emailed digest, linking back into the app rather
-than out to GitHub when an app URL is configured, so that a link from the mail
-lands somewhere the fix can be dispatched from.
+The checkout root defaults to `../PR` relative to the Openworks repository.
+Set `OPENWORKS_PR_ROOT` in `.env.local` and restart the worker to change it.
+Choose a folder dedicated to this work. Codex gets write access to that
+folder with `--add-dir` and keeps its workspace sandbox and network access.
+See [Agent CLIs](/docs/agent-clis/) for the provider order.

@@ -62,17 +62,30 @@ retrying a batch. Earlier items may already be there. If links open the
 wrong app, set [`OPENWORKS_APP_URL`](/docs/configuration/) to your web app's
 address.
 
-## The pipeline
+## Follow a job
 
-Each item starts as a pending job. A [worker](/docs/workers/) claims the job
-by changing its status to **summarizing**. It asks an agent to read the source
-and save the result in Openworks. For papers, the worker tries to get the full
-text. Check the summary for a note if the agent could only read the abstract.
+1. The job appears as `pending`. A **Waiting** message explains when no
+   worker can run it. Point to the message for the full reason.
+2. A worker claims the job with its machine and boot IDs. It gives another
+   live computer first choice if that computer has a higher-ranked CLI
+   ready for this job. The status changes to `summarizing`.
+3. The worker prepares the source. For a paper link it tries to download
+   the PDF and extract its text. It can also save pasted images for the
+   CLI to read. Local input files under `tmp/` can remain after the run.
+4. The agent saves its results. A job can stop at `suggested` for you to
+   review suggestions or finish as `done`.
+5. If the CLI exits before finishing, the worker tries the next available
+   provider. A full retry clears partial summaries and suggestions. A
+   score or TLDR update keeps the existing summaries. Another computer
+   can pick up the same job. A usage limit or a sign-in problem puts
+   that CLI on hold. The job stays pending if it needs to wait.
+6. When all available choices have failed, the row shows an error. Read
+   the reasons, fix the problem and choose **Re-process** to start again.
+   This clears the failed attempts, summaries and suggestions for that job.
 
-If an item stays pending, check that the worker is running. If it shows an
-error, check the message and the worker log. **Re-process** deletes the
-item's summaries and suggested edits before starting again. It leaves changes
-already made in Notion in place.
+See [Workers](/docs/workers/) for what happens if a computer goes to sleep.
+
+**Re-process** leaves changes already made in Notion in place.
 
 ## Types
 

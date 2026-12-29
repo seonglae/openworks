@@ -12,7 +12,7 @@ export function DaySyncButton({ planSlug, date }: { planSlug: string; date: stri
   const latest = useQuery(api.calendar.latestForDay, { planSlug, date });
   const [submitting, setSubmitting] = useState(false);
 
-  const pending = latest?.status === "pending";
+  const pending = latest?.status === "pending" || latest?.status === "running";
   const errored = latest?.status === "error";
 
   const onClick = async () => {

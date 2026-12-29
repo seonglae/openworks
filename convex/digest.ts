@@ -1,3 +1,5 @@
+import { claimFields, isClaimExpired, isCurrentBoot, ownerArgs, ownsClaim, readClaimOwners } from "./lib/claimLease.ts";
+import type { QueryCtx } from "./_generated/server.js";
 // Everything the emailed digest shows, gathered in one query.
 //
 // The digest is assembled by the worker (gws is a local CLI, so it cannot be
@@ -331,43 +333,81 @@ export const snapshot = query({
   },
 });
 
-// Claim one period for sending. Returns false when this period already has a
-// row, which is what makes the send exactly-once across worker restarts and
-// across machines: two workers waking at 08:00 both call this, one wins, and
-// the loser mails nothing. Same shape as every other claim in this backend.
+const period = { kind: KIND, periodKey: v.string(), serviceKey: v.optional(v.string()) };
+const sender = { ...period, ...ownerArgs };
+
+function findPeriod(ctx: QueryCtx, args: { kind: "daily" | "weekly"; periodKey: string }) {
+  return ctx.db
+    .query("digestSends")
+    .withIndex("by_kind_period", (q) => q.eq("kind", args.kind).eq("periodKey", args.periodKey))
+    .unique();
+}
+
 export const claimSend = mutation({
-  args: { kind: KIND, periodKey: v.string(), serviceKey: v.optional(v.string()) },
+  args: sender,
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const existing = await ctx.db
-      .query("digestSends")
-      .withIndex("by_kind_period", (q) => q.eq("kind", args.kind).eq("periodKey", args.periodKey))
-      .first();
-    if (existing) return false;
-    await ctx.db.insert("digestSends", { kind: args.kind, periodKey: args.periodKey, claimedAt: Date.now() });
+    const row = await findPeriod(ctx, args);
+    if (row?.sentAt !== undefined || row?.attemptedAt !== undefined) return false;
+    const owners = await readClaimOwners(ctx, "worker");
+    if ((args.machineId !== undefined || args.bootId !== undefined) && !isCurrentBoot(args, owners)) return false;
+    const claim = claimFields(args, owners.now);
+    if (row) {
+      if (!isClaimExpired(row, owners)) return false;
+      await ctx.db.patch(row._id, claim);
+    } else {
+      await ctx.db.insert("digestSends", { ...claim, kind: args.kind, periodKey: args.periodKey });
+    }
     return true;
   },
 });
 
-// A failed send keeps its row, so a broken mailbox does not turn into one
-// retry per sweep for the rest of the day. The error is stored to be read
-// back rather than only landing in the worker's stdout.
-export const recordSend = mutation({
-  args: {
-    kind: KIND,
-    periodKey: v.string(),
-    subject: v.optional(v.string()),
-    error: v.optional(v.string()),
-    serviceKey: v.optional(v.string()),
-  },
+// After this point the mailbox may have accepted the message, even if
+// recording the result fails. No second process may cross this boundary.
+export const markAttempt = mutation({
+  args: sender,
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const row = await ctx.db
-      .query("digestSends")
-      .withIndex("by_kind_period", (q) => q.eq("kind", args.kind).eq("periodKey", args.periodKey))
-      .first();
-    if (!row) return;
+    const row = await findPeriod(ctx, args);
+    if (!row || row.attemptedAt !== undefined || row.sentAt !== undefined || !(await ownsClaim(ctx, row, args)))
+      return false;
+    await ctx.db.patch(row._id, { attemptedAt: Date.now() });
+    return true;
+  },
+});
+
+export const releaseClaim = mutation({
+  args: sender,
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const row = await findPeriod(ctx, args);
+    if (!row || row.sentAt !== undefined || row.attemptedAt !== undefined || !(await ownsClaim(ctx, row, args)))
+      return false;
+    await ctx.db.delete(row._id);
+    return true;
+  },
+});
+
+export const recordSend = mutation({
+  args: { ...sender, subject: v.optional(v.string()), error: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const row = await findPeriod(ctx, args);
+    if (!row || row.sentAt !== undefined || !(await ownsClaim(ctx, row, args))) return false;
+    if (!args.error && row.attemptedAt === undefined) return false;
     await ctx.db.patch(row._id, { sentAt: Date.now(), subject: args.subject, error: args.error });
+    return true;
+  },
+});
+
+export const retrySend = mutation({
+  args: period,
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const row = await findPeriod(ctx, args);
+    if (!row?.error || row.attemptedAt !== undefined) return false;
+    await ctx.db.delete(row._id);
+    return true;
   },
 });
 

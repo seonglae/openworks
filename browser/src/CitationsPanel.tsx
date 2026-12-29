@@ -41,7 +41,7 @@ export function CitationsPanel({ researchSlug }: { researchSlug: string }) {
     }
   };
 
-  const workerBusy = latest?.status === "pending";
+  const workerBusy = latest?.status === "pending" || latest?.status === "running";
 
   return (
     <div>

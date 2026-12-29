@@ -1241,3 +1241,150 @@ describe("jobs:remove", () => {
     expect(state.suggestions).toHaveLength(0);
   });
 });
+
+describe("worker handoff", () => {
+  const a = { ...auth, machineId: "first", bootId: "a" };
+  const b = { ...auth, machineId: "second", bootId: "b" };
+  const order = ["codex", "antigravity", "claude"];
+  const beat = (t: Harness, worker: typeof a, name: string, ready = true) =>
+    t.mutation(api.workerDevices.heartbeat, {
+      ...worker,
+      providers: [{ name, ready, ...(!ready ? { reason: "Rate limited", until: Date.now() + 60000 } : {}) }],
+    });
+  it.each(["full", "scoresOnly", "tldrOnly"] as const)("protects saved output during a %s handoff", async (kind) => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { scoresOnly: kind === "scoresOnly", tldrOnly: kind === "tldrOnly" });
+    await beat(t, a, "codex");
+    await t.mutation(api.jobs.claimJob, { ...a, jobId, order, provider: "codex" });
+    const summary = await seedSummary(t, jobId);
+    const suggestion = await seedSuggestion(t, jobId);
+    const attempt = { jobId, provider: "claude" };
+    expect(await t.mutation(api.jobs.beginAttempt, { ...b, ...attempt })).toBe(false);
+    expect(await t.run((ctx) => ctx.db.get(summary))).toBeTruthy();
+    expect(await t.mutation(api.jobs.beginAttempt, { ...a, ...attempt })).toBe(true);
+    for (const id of [summary, suggestion]) expect(!!(await t.run((ctx) => ctx.db.get(id)))).toBe(kind !== "full");
+    await t.mutation(api.jobs.updateStatus, { ...a, jobId, status: "done" });
+    expect(await t.mutation(api.jobs.beginAttempt, { ...a, ...attempt })).toBe(false);
+  });
+  it("allows another claim after an archived run is restored", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    const claim = { ...a, jobId, order, provider: "codex" };
+    await beat(t, a, "codex");
+    await t.mutation(api.jobs.claimJob, claim);
+    await t.mutation(api.jobs.archive, { ...auth, jobId });
+    expect(await t.query(api.jobs.getAllPending, auth)).toEqual([]);
+    expect(await t.mutation(api.jobs.claimJob, claim)).toBeNull();
+    await t.mutation(api.jobs.unarchive, { ...auth, jobId });
+    expect(await t.mutation(api.jobs.claimJob, claim)).toBeTruthy();
+  });
+  it("accepts a single reply to the most recent pending message on an active row", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { status: "done" });
+    const ref = { ...auth, jobId };
+    await t.mutation(api.chats.send, { ...ref, content: "first" });
+    await t.mutation(api.chats.send, { ...ref, content: "follow-up" });
+    const [first, latest] = await t.query(api.chats.listByJob, ref);
+    for (const message of [first, latest, latest])
+      await t.mutation(api.chats.reply, { ...ref, content: message.content, messageId: message._id });
+    const messages = await t.query(api.chats.listByJob, ref);
+    expect(messages.filter((m) => m.role === "assistant")).toMatchObject([{ content: "follow-up" }]);
+    expect(await t.query(api.chats.getPending, auth)).toEqual([]);
+  });
+  it("prefers a live higher rank, then hands off once that pair failed", async () => {
+    const t = withConvex(),
+      jobId = await seedJob(t, { content: "full text" });
+    await beat(t, a, "codex");
+    await beat(t, b, "claude");
+    const lower = { ...b, jobId, order, provider: "claude" };
+    expect(await t.mutation(api.jobs.claimJob, lower)).toBeNull();
+    expect((await getJob(t, jobId))?.processAttempts).toBeUndefined();
+    const higher = { ...a, jobId, order, provider: "codex" };
+    expect(await t.mutation(api.jobs.claimJob, higher)).toMatchObject({ content: "full text" });
+    expect(await getJob(t, jobId)).toMatchObject({
+      claimedBy: a.machineId,
+      claimBoot: a.bootId,
+      provider: "codex",
+      status: "summarizing",
+    });
+    const fail = { jobId, provider: "codex", reason: "Nothing saved" };
+    expect(await t.mutation(api.jobs.recordFailure, { ...b, ...fail })).toBeNull();
+    await t.mutation(api.jobs.recordFailure, { ...a, ...fail });
+    expect(await t.mutation(api.jobs.release, { ...a, jobId, order, reason: "Try elsewhere" })).toBe("ready");
+    expect(await t.mutation(api.jobs.claimJob, higher)).toBeNull();
+    expect(await t.mutation(api.jobs.claimJob, lower)).toBeTruthy();
+    await t.mutation(api.jobs.recordFailure, { ...b, jobId, provider: "claude", reason: "No summary" });
+    expect(await t.mutation(api.jobs.release, { ...b, jobId, order, reason: "Finished" })).toBe("error");
+    const failed = await getJob(t, jobId);
+    expect(failed?.status).toBe("error");
+    expect(failed?.failedOn).toHaveLength(2);
+    expect(failed?.error).toContain("Nothing saved");
+    expect(failed?.error).toContain("No summary");
+    await t.mutation(api.jobs.retry, { ...auth, jobId });
+    expect((await getJob(t, jobId))?.failedOn).toBeUndefined();
+    expect(await t.mutation(api.jobs.claimJob, higher)).toBeTruthy();
+  });
+  it("explains waiting even before a first claim and keeps limits retryable", async () => {
+    const t = withConvex(),
+      jobId = await seedJob(t);
+    await t.mutation(api.workerDevices.heartbeat, {
+      ...a,
+      providers: [{ name: "codex", ready: false, reason: "CLI unavailable" }],
+    });
+    const args = { ...a, jobId, order };
+    expect(await t.mutation(api.jobs.claimJob, args)).toBeNull();
+    expect((await getJob(t, jobId))?.error).toMatch(/No signed-in CLI/);
+    await beat(t, a, "codex");
+    await t.mutation(api.jobs.claimJob, { ...args, provider: "codex" });
+    await beat(t, a, "codex", false);
+    expect(await t.mutation(api.jobs.release, { ...args, reason: "Unavailable" })).toBe("waiting");
+    expect(await getJob(t, jobId)).toMatchObject({
+      status: "pending",
+      error: expect.stringMatching(/Rate limited until .*UTC/),
+    });
+    await beat(t, a, "codex");
+    expect(await t.mutation(api.jobs.claimJob, { ...args, provider: "codex" })).toBeTruthy();
+    expect((await getJob(t, jobId))?.error).toBeUndefined();
+  });
+  it.each(["summarizing", "suggesting"] as const)(
+    "keeps healthy %s work and rescues only abandoned rows",
+    async (status) => {
+      const t = withConvex();
+      await beat(t, a, "codex");
+      const jobId = await seedJob(t, { status, claimedBy: a.machineId, claimBoot: a.bootId, claimedAt: 1 });
+      const legacy = await seedJob(t, { status, createdAt: 1 });
+      await seedJob(t, { status, claimedAt: Date.now() });
+      await seedJob(t, { status, archived: true });
+      const first = await t.mutation(api.jobs.requeueOrphans, b);
+      expect(first.map((row) => row.jobId)).toEqual([legacy]);
+      await beat(t, { ...a, bootId: "new" }, "codex");
+      expect(
+        await t.mutation(api.jobs.recordFailure, { ...a, jobId, provider: "codex", reason: "old result" }),
+      ).toBeNull();
+      expect(await t.mutation(api.jobs.requeueOrphans, b)).toMatchObject([{ jobId }]);
+      expect((await getJob(t, jobId))?.claimedBy).toBeUndefined();
+      expect(await t.mutation(api.jobs.claimJob, { ...a, jobId, order, provider: "codex" })).toBeNull();
+    },
+  );
+  it("preserves a manual status even if the old child tries to release", async () => {
+    const t = withConvex(),
+      jobId = await seedJob(t);
+    await beat(t, a, "claude");
+    await t.mutation(api.jobs.claimJob, { ...a, jobId, order, provider: "claude" });
+    await t.mutation(api.jobs.updateStatus, { ...auth, jobId, status: "pending" });
+    expect(await getJob(t, jobId)).toMatchObject({ status: "summarizing", claimedBy: a.machineId });
+    await t.mutation(api.jobs.updateStatus, { ...auth, jobId, status: "error", error: "Stopped" });
+    expect(await t.mutation(api.jobs.release, { ...a, jobId, order, reason: "Late" })).toBeNull();
+    expect(await getJob(t, jobId)).toMatchObject({ status: "error", error: "Stopped" });
+    expect((await getJob(t, jobId))?.claimedBy).toBeUndefined();
+  });
+  it("posts one explanation for a closed pull request and finishes it atomically", async () => {
+    const t = withConvex(),
+      jobId = await seedJob(t, { type: "pr-fix" });
+    await beat(t, a, "claude");
+    await t.mutation(api.jobs.claimJob, { ...a, jobId, order, provider: "claude" });
+    for (let i = 0; i < 2; i++) await t.mutation(api.jobs.finishClosedPR, { ...a, jobId, content: "Already closed" });
+    expect((await getJob(t, jobId))?.status).toBe("done");
+    expect(await t.query(api.chats.listByJob, { ...auth, jobId })).toMatchObject([{ content: "Already closed" }]);
+  });
+});

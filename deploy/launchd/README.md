@@ -1,17 +1,20 @@
-# Keeping the workers alive (macOS)
+# Run the workers on macOS
 
-`nohup ... & disown` starts a worker but nothing restarts one. A worker that
-takes a `SIGTERM` stays down, silently, until somebody notices the queue is not
-moving. One of them was dead for 52 minutes before anyone looked.
-
-These templates hand that job to launchd, which restarts the process and brings
-it back after a reboot.
+These launchd templates start both workers when you sign in. They restart
+each process after it exits, including after a source edit.
 
 ## Install
 
-From the repo root:
+Stop any manually launched copies with Control-C in their terminals.
+Use one copy of each worker on this computer. Check that your shell can
+find Node and at least one of `codex`, `agy` or `claude`. Sign in to that
+CLI as the user who will run the workers.
+
+Run these commands from the repository root in that shell. The templates
+save its PATH because launchd supplies a minimal one.
 
 ```bash
+mkdir -p "$HOME/Library/LaunchAgents"
 ROOT=$(pwd)
 for job in worker agent-worker; do
   sed -e "s|__ROOT__|$ROOT|g" \
@@ -24,41 +27,35 @@ for job in worker agent-worker; do
 done
 ```
 
-Passing your live `$PATH` through is deliberate. launchd gives a job a
-near-empty PATH, and both workers spawn `codex` / `gemini` / `claude` by name,
-so a short PATH fails every job at the provider lookup while the worker process
-itself looks perfectly healthy. Run the install from an interactive shell, not
-from a script with a stripped environment.
-
-Stop the manually launched copies first, or you will have two workers racing for
-the same queue:
-
-```bash
-pkill -f "tsx scripts/worker.mts"
-pkill -f "tsx scripts/agent-worker.mts"
-```
+Repeat the installation if you move the repository or change PATH.
 
 ## Check
 
 ```bash
-launchctl list | grep openworks     # pid and last exit code
-tail -f /tmp/openworks-worker.log
+launchctl list | grep openworks
+tail -f /tmp/openworks-worker.log /tmp/openworks-agent-worker.log
 ```
 
-## Stop
+A job marked **Waiting** can mean the worker is running but cannot find a
+signed-in CLI. Check the reason in the web app and the PATH in the installed
+plist. If two computers use the same hostname, set a unique
+`OPENWORKS_MACHINE_ID` in each one's `.env.local`.
 
-`launchctl stop` is not enough, since `KeepAlive` starts it straight back up:
+## Restart and stop
+
+The workers check source files every minute. After an edit they stop
+taking work and wait up to 25 minutes for active work before exiting.
+launchd can delay the restart by up to its 30-second throttle interval.
+Restart manually after editing `.env.local`.
+
+To keep the workers stopped, unload both agents. A simple stop lets
+`KeepAlive` start them again.
 
 ```bash
 launchctl unload ~/Library/LaunchAgents/com.openworks.worker.plist
+launchctl unload ~/Library/LaunchAgents/com.openworks.agent-worker.plist
 ```
 
-## Caveats
-
-- Logs go to `/tmp`, which macOS clears on reboot. Point `StandardOutPath`
-  somewhere durable if you want history across restarts.
-- `KeepAlive` is unconditional, so an intentional stop needs `unload`. The
-  30 second `ThrottleInterval` keeps a crash-on-startup to a slow drip rather
-  than a fork loop.
-- The workers read `.env.local` from `WorkingDirectory`, so the repo has to be
-  readable by the logged-in user launchd runs as.
+Run the install commands again to start both agents. The logs in `/tmp`
+can disappear on reboot. Change both output paths in the templates if
+you want to keep them longer.

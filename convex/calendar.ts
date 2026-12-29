@@ -1,3 +1,4 @@
+import { canClaim, claimFields, firstExpired, ownerArgs, ownsClaim, readClaimOwners } from "./lib/claimLease.ts";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { mutation, query } from "./_generated/server";
@@ -71,34 +72,34 @@ export const getRequest = query({
 
 // Worker side.
 export const getPendingRequest = query({
-  args: { serviceKey: v.optional(v.string()) },
+  args: { ...ownerArgs, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return await ctx.db
-      .query("calendarRequests")
-      .withIndex("by_status_createdAt", (q) => q.eq("status", "pending"))
-      .order("asc")
-      .first();
+    const queue = ctx.db.query("calendarRequests");
+    const pending = await queue.withIndex("by_status_createdAt", (q) => q.eq("status", "pending")).first();
+    if (pending) return pending;
+    return firstExpired(
+      ctx.db.query("calendarRequests").withIndex("by_status_createdAt", (q) => q.eq("status", "running")),
+      await readClaimOwners(ctx, "worker"),
+    );
   },
 });
 
 export const claimRequest = mutation({
-  args: { id: v.id("calendarRequests"), serviceKey: v.optional(v.string()) },
+  args: { id: v.id("calendarRequests"), ...ownerArgs, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const req = await ctx.db.get(args.id);
-    if (!req || req.status !== "pending") return null;
-    // FIXME: this should claim into "running" the way mailbox:claimRequest
-    // does, so a worker that dies mid-sync leaves a retryable row instead of
-    // one that reads as successful. Blocked on calendarRequests.status in
-    // convex/schema.ts, which has no "running" literal.
-    await ctx.db.patch(args.id, { status: "done" });
-    return req;
+    const row = await ctx.db.get(args.id);
+    const owners = await readClaimOwners(ctx, "worker");
+    if (!row || !canClaim(row, args, owners)) return null;
+    await ctx.db.patch(args.id, { status: "running", ...claimFields(args, owners.now) });
+    return row;
   },
 });
 
 export const completeRequest = mutation({
   args: {
+    ...ownerArgs,
     id: v.id("calendarRequests"),
     status: v.union(v.literal("done"), v.literal("error")),
     result: v.optional(v.string()),
@@ -107,6 +108,13 @@ export const completeRequest = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    const row = await ctx.db.get(args.id);
+    if (
+      !row ||
+      !(await ownsClaim(ctx, row, args)) ||
+      (row.status !== "running" && !(row.status === "pending" && !args.machineId))
+    )
+      return;
     await ctx.db.patch(args.id, {
       status: args.status,
       result: args.result,
@@ -158,6 +166,8 @@ const incomingItem = v.object({
 // that column.
 export const upsertItemsFromCalendar = mutation({
   args: {
+    requestId: v.optional(v.id("calendarRequests")),
+    ...ownerArgs,
     planSlug: v.string(),
     date: v.string(),
     items: v.array(incomingItem),
@@ -165,6 +175,17 @@ export const upsertItemsFromCalendar = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if (args.requestId) {
+      const row = await ctx.db.get(args.requestId);
+      if (
+        !row ||
+        row.status !== "running" ||
+        row.planSlug !== args.planSlug ||
+        row.date !== args.date ||
+        !(await ownsClaim(ctx, row, args))
+      )
+        throw new Error("Request claim changed");
+    }
     const existing = await ctx.db
       .query("planItems")
       .withIndex("by_plan_date_order", (q) => q.eq("planSlug", args.planSlug).eq("date", args.date))

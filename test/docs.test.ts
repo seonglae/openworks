@@ -30,8 +30,17 @@ describe("the published docs", () => {
     expect(DOC_PAGES.flatMap((p) => p.tabs ?? []).sort()).toEqual(tabs.sort());
   });
 
-  // Set by the system, by Convex or by the worker for its own children.
-  const NOT_SETTINGS = ["HOME", "PATH", "CLAUDECODE", "CODEX_HOME", "CONVEX_SITE_URL", "OPENWORKS_WORKER"];
+  // Set by the system, by Convex, by the CLIs' own setup, or by the worker for its children.
+  const NOT_SETTINGS = [
+    "HOME",
+    "PATH",
+    "CLAUDECODE",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "CONVEX_SITE_URL",
+    "GH_TOKEN",
+    "OPENWORKS_WORKER",
+  ];
   it("name every setting the app reads", () => {
     const names = new Set<string>();
     for (const dir of ["convex", "scripts", "packages", "mcp", "browser/src"]) {

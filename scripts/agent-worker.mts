@@ -12,10 +12,17 @@ import { promisify } from "util";
 import { resolve } from "path";
 import { existsSync, readdirSync, readFileSync } from "fs";
 import * as os from "os";
-import { ORDERS, providerStatus, runActor } from "./actor.mts";
+import { ActorStopped, checkProviders, textProviders, runActor } from "./actor.mts";
+import { createAgentQueues } from "./worker-queues.mts";
 import { statesFor } from "@openworks/domain";
 import { claimNextAgentRun, dispatchAgentRun, parsePhaseOutput, recordRunError } from "./agent-dispatch.mts";
-import { connectConvexWatcher, createConvexClient, loadEnvLocal, resolveConvexUrl } from "@openworks/node";
+import {
+  connectConvexWatcher,
+  createConvexClient,
+  loadEnvLocal,
+  resolveConvexUrl,
+  sourceReload,
+} from "@openworks/node";
 
 const execFileP = promisify(execFile);
 const PROJECT_ROOT = resolve(new URL("..", import.meta.url).pathname);
@@ -33,7 +40,6 @@ const POLL_MS = 5000;
 // Backstop for a dropped socket, and for a run left behind because a drain was
 // already in flight when its push arrived.
 const SWEEP_MS = 60_000;
-const SPAWN_TIMEOUT_MS = 5 * 60 * 1000;
 
 // Calling functions over HTTP keeps everything in this single process — the old
 // path spawned a full convex CLI node process (~60-110MB RSS) for every call,
@@ -74,17 +80,19 @@ const convex = createConvexClient({
 const MACHINE_ID = process.env.OPENWORKS_MACHINE_ID || os.hostname();
 const owner = { machineId: MACHINE_ID, bootId: randomUUID() };
 
-async function heartbeat() {
-  try {
-    await convex("workerDevices:heartbeat", { ...owner, process: "agent-worker" });
-  } catch (error) {
-    console.warn("[agent-worker] Heartbeat failed", (error as Error).message);
-  }
-}
+const reload = sourceReload(PROJECT_ROOT, () => queues.busy);
+const queues = createAgentQueues({
+  owner,
+  convex,
+  processOne,
+  processPhase: processPhaseInfer,
+  stopping: () => reload.draining,
+});
+const readyOrder = () => textProviders("agentRun");
 
 async function processOne() {
-  const order = ORDERS.agentRun.filter((name) => providerStatus(name).ready);
-  const claimed = await claimNextAgentRun(convex, owner, order.length > 0);
+  const order = readyOrder();
+  const claimed = await claimNextAgentRun(convex, owner, order.length > 0, queues.paused);
   if (!claimed) return false;
   console.log(
     `[${new Date().toISOString()}] dispatch ${claimed.agentId} (${claimed.triggerType} ${claimed.triggerEntityType}/${claimed.triggerEntityKey})`,
@@ -101,7 +109,6 @@ async function processOne() {
         cwd: PROJECT_ROOT,
         env: process.env,
         mode: "agent",
-        timeoutMs: SPAWN_TIMEOUT_MS,
         onAttempt: (e) => {
           if (e.event === "fail") console.warn(`  × ${e.provider}: ${e.error}`);
         },
@@ -111,7 +118,7 @@ async function processOne() {
   });
   if (result.status === "done") console.log(`  ✓ ${result.provider} done`);
   else if (result.status === "error") console.error(`  × agent run failed: ${result.error}`);
-  if (!result.recorded) console.warn(`  × could not record run error: ${result.completionError}`);
+  if (result.completionError) console.warn(`  × could not record run error: ${result.completionError}`);
   return true;
 }
 
@@ -157,12 +164,24 @@ function gitContextFor(rootPath: string): { tree: string; log: string; bibPresen
 }
 
 async function processPhaseInfer(): Promise<boolean> {
-  const run = await convex("researchPhaseInfer:getPendingRun", {});
-  if (!run) return false;
-  const claimed = await convex("researchPhaseInfer:claimRun", { id: run._id });
+  const order = readyOrder();
+  if (!order.length || queues.paused()) return false;
+  const run = await convex("researchPhaseInfer:getPendingRun", owner);
+  if (!run || queues.paused()) return false;
+  const claimed = await convex("researchPhaseInfer:claimRun", { id: run._id, ...owner });
   if (!claimed) return false;
 
   try {
+    // Recover an interrupted completion without applying a second inference.
+    if (claimed.appliedAt !== undefined) {
+      await convex("researchPhaseInfer:completeRun", {
+        id: claimed._id,
+        ...owner,
+        status: "done",
+        inferredPhase: claimed.appliedPhase,
+      });
+      return true;
+    }
     const slug = claimed.researchSlug as string;
     if (claimed.kindSnapshot !== "own" && claimed.kindSnapshot !== "review") {
       throw new Error("Phase run has no supported enqueue-time kind snapshot; request a fresh inference");
@@ -195,12 +214,15 @@ async function processPhaseInfer(): Promise<boolean> {
     ].join("\n");
 
     const result = await runActor({
-      order: ORDERS.agentRun,
+      order,
       prompt,
       cwd: rootPath,
       env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
       mode: "agent",
-      timeoutMs: SPAWN_TIMEOUT_MS,
+      stillWanted: async () => {
+        const live = await convex("researchPhaseInfer:getRun", { id: claimed._id });
+        return live?.status === "running" && live.claimedBy === owner.machineId && live.claimBoot === owner.bootId;
+      },
       onAttempt: (e) => {
         if (e.event === "fail") console.warn(`  × ${e.provider}: ${e.error}`);
       },
@@ -208,12 +230,14 @@ async function processPhaseInfer(): Promise<boolean> {
 
     const parsed = parsePhaseOutput(result.stdout);
     await convex("researchPhaseInfer:applyInferred", {
+      ...owner,
       runId: claimed._id,
       researchSlug: slug,
       phase: parsed.phase,
       history: parsed.history,
     });
     await convex("researchPhaseInfer:completeRun", {
+      ...owner,
       id: claimed._id,
       status: "done",
       inferredPhase: parsed.phase,
@@ -223,52 +247,24 @@ async function processPhaseInfer(): Promise<boolean> {
     console.log(`[phase-infer] ${slug} → ${parsed.phase} (history ${parsed.history.length})`);
     return true;
   } catch (e) {
-    const completion = await recordRunError(claimed._id, e, (args) => convex("researchPhaseInfer:completeRun", args));
+    if (e instanceof ActorStopped) return true;
+    const completion = await recordRunError(claimed._id, e, (args) =>
+      convex("researchPhaseInfer:completeRun", { ...args, ...owner }),
+    );
     if (!completion.recorded) console.warn(`[phase-infer] could not record run error: ${completion.completionError}`);
     console.error(`[phase-infer] failed: ${(e as Error).message}`);
     return true;
   }
 }
 
-// Both queues are drained in one pass because the old loop retried straight
-// away after a handled run and only slept once both came back empty. The guard
-// stands in for the loop being single-threaded: a push arriving mid-run must
-// not start a second drain over the same rows.
-let draining = false;
-async function drain() {
-  if (draining) return;
-  draining = true;
-  try {
-    while ((await processOne()) || (await processPhaseInfer())) {}
-  } catch (e) {
-    console.error("loop error:", (e as Error).message);
-  } finally {
-    draining = false;
-  }
-}
-
-// Given its own cadence rather than living inside drain(): its job is to
-// recover rows a dead process left behind, so it must not depend on the drain
-// loop being healthy, and a push-triggered drain would run it far too often.
-async function reap() {
-  try {
-    const r = await convex("agentSubscriptions:reapStaleRuns", owner);
-    if (r?.reaped)
-      console.log(`[${new Date().toISOString()}] reaped ${r.reaped} abandoned run(s): ${r.ids.join(", ")}`);
-  } catch (e) {
-    console.error("reap error:", (e as Error).message);
-  }
-}
-
 async function main() {
-  await heartbeat();
-  setInterval(() => void heartbeat(), SWEEP_MS);
-  void reap();
-  setInterval(() => void reap(), SWEEP_MS);
+  checkProviders();
+  await queues.sweep();
+  setInterval(() => {
+    reload.check();
+    void queues.sweep();
+  }, SWEEP_MS);
 
-  // Same move as worker.mts: the queue tells us when it has something instead
-  // of being asked every 5s. claimRun still decides which machine gets a run,
-  // so nothing about multi-machine dispatch changes here.
   const watcher = await connectConvexWatcher({
     url: CONVEX_HTTP_URL,
     serviceKey: OPENWORKS_SERVICE_KEY,
@@ -276,21 +272,20 @@ async function main() {
   });
 
   if (watcher.live) {
-    watcher.watch("agentSubscriptions:listRuns", { status: "pending", limit: 1 }, () => void drain());
+    watcher.watch("agentSubscriptions:listRuns", { status: "pending", limit: 1 }, () => void queues.drain());
     watcher.watch(
       "agentSubscriptions:listRuns",
       { status: "pending", workflowsOnly: true, limit: 1 },
-      () => void drain(),
+      () => void queues.drain(),
     );
-    watcher.watch("researchPhaseInfer:getPendingRun", {}, () => void drain());
-    setInterval(() => void drain(), SWEEP_MS);
+    watcher.watch("researchPhaseInfer:getPendingRun", owner, () => void queues.drain());
     console.log(`agent-worker started, watching 2 queues, ${SWEEP_MS / 1000}s sweep, machine=${MACHINE_ID}`);
     return;
   }
 
   console.log(`agent-worker started, polling every ${POLL_MS}ms, machine=${MACHINE_ID}`);
   while (true) {
-    await drain();
+    await queues.drain();
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
 }
@@ -301,7 +296,7 @@ async function main() {
 // and leaves the row to reapStaleRuns.
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.on(signal, () => {
-    const abandoned = draining ? " (a run was in flight)" : "";
+    const abandoned = queues.busy ? " (a run was in flight)" : "";
     console.log(`[${new Date().toISOString()}] agent-worker ${signal} received, exiting${abandoned}`);
     process.exit(0);
   });

@@ -1,6 +1,18 @@
+import {
+  canClaim,
+  claimFields,
+  HEARTBEAT_FRESH_MS,
+  isClaimExpired,
+  ownerArgs,
+  ownsClaim,
+  readClaimOwners,
+  resetJobFields,
+  unclaimed,
+  type ClaimOwners,
+} from "./lib/claimLease.ts";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { mutation, query, internalQuery } from "./_generated/server";
+import { mutation, query, internalQuery, type MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
@@ -150,23 +162,184 @@ export const getAllPending = query({
     // worker calls jobs:claimJob next, which returns the full job
     // document (including content) — that's what the prompt builder
     // must use. See worker.mts:poll for the pattern.
-    return all.map(({ content, ...rest }) => rest);
+    return all.filter((job) => !job.archived).map(({ content, ...rest }) => rest);
   },
 });
 
+const activeJob = (job: Doc<"jobs">) => !job.archived && (job.status === "summarizing" || job.status === "suggesting");
+
+function availablePairs(job: Doc<"jobs">, order: string[], owners: ClaimOwners) {
+  return [...owners.owners.values()]
+    .filter((device) => owners.now - device.seenAt <= HEARTBEAT_FRESH_MS)
+    .flatMap((device) =>
+      (device.providers ?? [])
+        .filter((p) => order.includes(p.name))
+        .map((p) => ({
+          ...p,
+          machineId: device.machineId,
+          failed: job.failedOn?.some((f) => f.machineId === device.machineId && f.provider === p.name),
+        })),
+    );
+}
+
+function availability(pairs: ReturnType<typeof availablePairs>, job: Doc<"jobs">) {
+  if (pairs.some((p) => p.ready && !p.failed)) return { outcome: "ready", error: undefined };
+  const blocked = pairs.filter((p) => !p.ready);
+  // A missing binary cannot help a job that exhausted every installed CLI.
+  if (pairs.some((p) => p.ready && p.failed) && blocked.every((p) => p.reason === "CLI unavailable")) {
+    return {
+      outcome: "error",
+      error: job.failedOn?.map((f) => `${f.provider} on ${f.machineId}: ${f.reason}`).join(" · "),
+    };
+  }
+  const details = blocked
+    .filter((p) => p.reason !== "CLI unavailable")
+    .map((p) => {
+      const until =
+        p.until && p.until < 8640000000000000
+          ? " until " + new Date(p.until).toISOString().replace("T", " ").slice(0, 16) + " UTC"
+          : "";
+      return `${p.name} on ${p.machineId}: ${p.reason ?? "unavailable"}${until}`;
+    });
+  return { outcome: "waiting", error: details.join(" · ") || "No signed-in CLI is available on a live worker" };
+}
+
 export const claimJob = mutation({
-  args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
+  args: {
+    jobId: v.id("jobs"),
+    ...ownerArgs,
+    provider: v.optional(v.string()),
+    order: v.optional(v.array(v.string())),
+    serviceKey: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const job = await ctx.db.get(args.jobId);
-    if (!job || job.status !== "pending") return null;
-    const now = Date.now();
-    await ctx.db.patch(args.jobId, {
+    if (!job || job.archived || job.status !== "pending") return null;
+    const owners = await readClaimOwners(ctx, "worker");
+    if (!canClaim(job, args, owners)) return null;
+    const { provider, order, machineId } = args;
+    if ((provider || machineId) && !order) return null;
+    if (order) {
+      const pairs = availablePairs(job, order, owners);
+      if (!provider) {
+        // A new installation with no usable CLI still needs a visible reason.
+        const { outcome, error } = availability(pairs, job);
+        if (outcome !== "ready" && (error !== job.error || outcome === "error"))
+          await ctx.db.patch(job._id, { status: outcome === "error" ? "error" : "pending", error });
+        return null;
+      }
+      const rank = order.indexOf(provider);
+      if (rank < 0 || !pairs.some((p) => p.machineId === machineId && p.name === provider && p.ready && !p.failed))
+        return null;
+      if (pairs.some((p) => p.machineId !== machineId && p.ready && !p.failed && order.indexOf(p.name) < rank))
+        return null;
+    }
+    const now = owners.now;
+    await ctx.db.patch(job._id, {
+      ...claimFields(args, now),
       status: "summarizing",
+      error: undefined,
+      provider,
       processAttempts: (job.processAttempts ?? 0) + 1,
-      ...(job.summarizingStartedAt === undefined ? { summarizingStartedAt: now } : {}),
+      summarizingStartedAt: job.summarizingStartedAt ?? now,
     });
     return job;
+  },
+});
+
+const jobOwner = { jobId: v.id("jobs"), machineId: v.string(), bootId: v.string(), serviceKey: v.optional(v.string()) };
+
+async function clearJobOutput(ctx: MutationCtx, jobId: Id<"jobs">) {
+  for (const table of ["summaries", "suggestions"] as const) {
+    const rows = await ctx.db
+      .query(table)
+      .withIndex("by_jobId", (q) => q.eq("jobId", jobId))
+      .collect();
+    for (const row of rows) await ctx.db.delete(row._id);
+  }
+  await syncSummaryAggregates(ctx, jobId);
+}
+
+export const beginAttempt = mutation({
+  args: { ...jobOwner, provider: v.string() },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const job = await ctx.db.get(args.jobId);
+    if (!job || !activeJob(job) || !(await ownsClaim(ctx, job, args))) return false;
+    // A failed attempt may have appended only part of a batch. A rescore
+    // or a TLDR backfill needs the existing summaries as input.
+    const full = job.type !== "pr-fix" && !job.scoresOnly && !job.tldrOnly;
+    if (full) await clearJobOutput(ctx, job._id);
+    await ctx.db.patch(job._id, { provider: args.provider, ...(full ? { tldr: undefined } : {}) });
+    return true;
+  },
+});
+
+export const recordFailure = mutation({
+  args: { ...jobOwner, provider: v.string(), reason: v.string() },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const job = await ctx.db.get(args.jobId);
+    if (!job || !activeJob(job) || !(await ownsClaim(ctx, job, args))) return null;
+    const failedOn = job.failedOn ?? [];
+    const { machineId, provider, reason } = args;
+    if (!failedOn.some((f) => f.machineId === machineId && f.provider === provider)) {
+      await ctx.db.patch(job._id, { failedOn: [...failedOn, { machineId, provider, reason, at: Date.now() }] });
+    }
+    return true;
+  },
+});
+
+export const release = mutation({
+  args: { ...jobOwner, order: v.array(v.string()), reason: v.string() },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const job = await ctx.db.get(args.jobId);
+    if (!job || !activeJob(job) || !(await ownsClaim(ctx, job, args))) return null;
+    const owners = await readClaimOwners(ctx, "worker");
+    const { outcome, error } = availability(availablePairs(job, args.order, owners), job);
+    await ctx.db.patch(job._id, {
+      ...unclaimed,
+      status: outcome === "error" ? "error" : "pending",
+      error: error || args.reason,
+      ...(outcome === "error" ? { summarizingCompletedAt: job.summarizingCompletedAt ?? owners.now } : {}),
+    });
+    return outcome;
+  },
+});
+
+export const requeueOrphans = mutation({
+  args: { machineId: v.string(), bootId: v.string(), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const owners = await readClaimOwners(ctx, "worker");
+    const requeued: { jobId: Id<"jobs">; reason: string }[] = [];
+    for (const status of ["summarizing", "suggesting"] as const) {
+      const rows = ctx.db.query("jobs").withIndex("by_status", (q) => q.eq("status", status));
+      for await (const job of rows) {
+        if (job.archived || !isClaimExpired(job, owners)) continue;
+        await ctx.db.patch(job._id, { ...unclaimed, status: "pending" });
+        requeued.push({
+          jobId: job._id,
+          reason: job.claimedBy ? "Worker restarted or stopped reporting" : "Unowned for 30 minutes",
+        });
+      }
+    }
+    return requeued;
+  },
+});
+
+export const finishClosedPR = mutation({
+  args: { ...jobOwner, content: v.string() },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const job = await ctx.db.get(args.jobId);
+    if (!job || job.type !== "pr-fix" || !activeJob(job) || !(await ownsClaim(ctx, job, args))) return;
+    const now = Date.now();
+    await ctx.db.insert("chats", { jobId: job._id, role: "assistant", content: args.content, createdAt: now });
+    await ctx.db.patch(job._id, { status: "done", ...resetJobFields, summarizingCompletedAt: now });
+    await fanOutJobSummarized(ctx, job, "done");
   },
 });
 
@@ -226,6 +399,7 @@ export const updateStatus = mutation({
   args: {
     jobId: v.id("jobs"),
     status: JOB_STATUS,
+    ...ownerArgs,
     error: v.optional(v.string()),
     serviceKey: v.optional(v.string()),
   },
@@ -235,17 +409,21 @@ export const updateStatus = mutation({
     // The worker reports a status after its spawn exits, by which time the user
     // may have deleted the row from the UI. Same contract as recordAttemptResult.
     if (!job) return;
+    // An older worker may still try to requeue long-running jobs by age.
+    if (args.status === "pending" && args.serviceKey !== undefined && job.claimedBy && !args.machineId) return;
+    if (
+      (args.machineId !== undefined || args.bootId !== undefined) &&
+      (!activeJob(job) || !(await ownsClaim(ctx, job, args)))
+    )
+      return;
     const terminal = isTerminalJobStatus(args.status);
     const stampCompleted = terminal && job.summarizingCompletedAt === undefined;
-    // When a job advances to a successful terminal (suggested/done) clear
-    // any leftover `error` from a prior failed attempt — otherwise the UI
-    // shows the old failure message next to a completed run.
-    const clearError =
-      (args.status === "suggested" || args.status === "done") && args.error === undefined && job.error !== undefined;
+    const succeeded = args.status === "suggested" || args.status === "done";
+    const retry = args.status === "pending" && args.serviceKey === undefined;
     await ctx.db.patch(args.jobId, {
       status: args.status,
+      ...(succeeded || retry ? resetJobFields : terminal || args.status === "pending" ? unclaimed : {}),
       ...(args.error !== undefined ? { error: args.error } : {}),
-      ...(clearError ? { error: undefined } : {}),
       ...(stampCompleted ? { summarizingCompletedAt: Date.now() } : {}),
     });
     await fanOutJobSummarized(ctx, job, args.status);
@@ -457,10 +635,15 @@ export const patchEmailId = mutation({
 });
 
 export const setProvider = mutation({
-  args: { jobId: v.id("jobs"), provider: v.string(), serviceKey: v.optional(v.string()) },
+  args: { ...ownerArgs, jobId: v.id("jobs"), provider: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if (args.machineId !== undefined || args.bootId !== undefined) {
+      const job = await ctx.db.get(args.jobId);
+      if (!job || !activeJob(job) || !(await ownsClaim(ctx, job, args))) return false;
+    }
     await ctx.db.patch(args.jobId, { provider: args.provider });
+    return true;
   },
 });
 
@@ -747,20 +930,8 @@ export const retry = mutation({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    // Delete old summaries and suggestions
-    const sums = await ctx.db
-      .query("summaries")
-      .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
-      .collect();
-    for (const s of sums) await ctx.db.delete(s._id);
-    const sugs = await ctx.db
-      .query("suggestions")
-      .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
-      .collect();
-    for (const s of sugs) await ctx.db.delete(s._id);
-    // Reset to pending
-    await ctx.db.patch(args.jobId, { status: "pending", error: undefined });
-    await syncSummaryAggregates(ctx, args.jobId);
+    await clearJobOutput(ctx, args.jobId);
+    await ctx.db.patch(args.jobId, { status: "pending", ...resetJobFields });
   },
 });
 
@@ -796,7 +967,7 @@ export const retryArxivPapersWithoutContent = mutation({
         .withIndex("by_jobId", (q) => q.eq("jobId", j._id))
         .collect();
       for (const s of sugs) await ctx.db.delete(s._id);
-      await ctx.db.patch(j._id, { status: "pending", error: undefined, tldr: undefined, tldrPending: false });
+      await ctx.db.patch(j._id, { status: "pending", ...resetJobFields, tldr: undefined, tldrPending: false });
       await syncSummaryAggregates(ctx, j._id);
       reset++;
     }
@@ -841,7 +1012,7 @@ export const queueTldrRetry = mutation({
         status: "pending",
         tldrOnly: true,
         tldrPending: true,
-        error: undefined,
+        ...resetJobFields,
       });
       marked++;
     }
@@ -877,7 +1048,7 @@ export const retryPaperJobsWithoutScores = mutation({
       if (sums.length === 0) continue;
       const missing = sums.some((s) => !s.scores || !s.researchLevel || !s.reasoning || !s.priorWork);
       if (!missing) continue;
-      await ctx.db.patch(j._id, { status: "pending", scoresOnly: true, error: undefined });
+      await ctx.db.patch(j._id, { status: "pending", scoresOnly: true, ...resetJobFields });
       marked++;
     }
     return { marked, scanned: candidates.length };
@@ -908,7 +1079,7 @@ export const retryArticleJobsWithoutScores = mutation({
         .collect();
       if (sums.length === 0) continue;
       if (!args.force && !sums.some((s) => !s.articleScores)) continue;
-      await ctx.db.patch(j._id, { status: "pending", scoresOnly: true, error: undefined });
+      await ctx.db.patch(j._id, { status: "pending", scoresOnly: true, ...resetJobFields });
       marked++;
     }
     return { marked, scanned: candidates.length };
@@ -919,7 +1090,15 @@ export const archive = mutation({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.jobId, { archived: true, archivedAt: Date.now() });
+    const job = await ctx.db.get(args.jobId);
+    if (!job) return;
+    // The CLI will stop. Restoring the row must not resurrect a claim
+    // whose original process may still be sending heartbeats.
+    await ctx.db.patch(args.jobId, {
+      archived: true,
+      archivedAt: Date.now(),
+      ...(activeJob(job) ? { ...unclaimed, status: "pending" as const } : {}),
+    });
   },
 });
 

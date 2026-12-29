@@ -2,6 +2,8 @@
 
 The workers, the MCP server and the `openworks` command read `.env.local` in
 the checkout. Start with `.env.example`. The browser reads `browser/.env.local`.
+Restart both workers after a change. A value in the worker's own environment
+wins over the file.
 
 Set values marked **Deployment** on Convex itself. Convex does not read your
 local files.
@@ -38,23 +40,23 @@ See [Auth and sharing](/docs/auth/).
 
 ## Optional
 
-| Variable                                                 | Unset means                                                                                                          |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `OPENWORKS_APP_URL`                                      | The capture command and digest link to `http://localhost:6001/`. Set this to the address where you open the web app. |
-| `OPENWORKS_DIGEST_TO`                                    | The worker skips digest mail.                                                                                        |
-| `OPENWORKS_DIGEST_HOUR`                                  | The worker checks for mail due from 8 a.m. local time. Set an hour from 0 to 23. A blank value means midnight.       |
-| `GITHUB_TOKEN`                                           | Convex cannot fetch pull requests from GitHub. Deployment.                                                           |
-| `NOTION_OAUTH_CLIENT_ID`, `NOTION_OAUTH_CLIENT_SECRET`   | Settings accepts a Notion integration token but hides the sign-in button. Deployment.                                |
-| `NOTION_TOKEN`                                           | Connect Notion in Settings to enable edits. Deployment.                                                              |
-| `NOTION_INSIGHTS_ROOT`                                   | The agent searches the whole workspace for a place to file an insight.                                               |
-| `SCREENSHOT_INGEST_SECRET`                               | The mobile screenshot endpoint returns HTTP 503. Deployment.                                                         |
-| `OPENALEX_MAILTO`                                        | OpenAlex author lookups use the common pool. Deployment.                                                             |
-| `OPENWORKS_EMBED_MODEL`                                  | Related reading uses the default local model. If you change it, use the same model on the worker and deployment.     |
-| `AI_PROVIDER`                                            | The intake worker reports its default provider at startup. Job type and attachments determine the order it tries.    |
-| `OUTLOOK_CALENDAR_ID`, `OUTLOOK_EXTRA_CALENDAR_IDS`      | The sync reads the account's default calendar.                                                                       |
-| `OPENWORKS_USAGE_RETENTION_DAYS`                         | Omitting this setting keeps usage data for 180 days. A blank value keeps only one day.                               |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push is off. Set all three values to enable it. Deployment.                                                      |
-| `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`           | The [iPhone app](/docs/iphone/) gets no notifications. Deployment.                                                   |
+| Variable                                                 | Unset means                                                                                                                       |
+| -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `OPENWORKS_APP_URL`                                      | The capture command and digest link to `http://localhost:6001/`. Set this to the address where you open the web app.              |
+| `OPENWORKS_DIGEST_TO`                                    | The worker skips digest mail.                                                                                                     |
+| `OPENWORKS_DIGEST_HOUR`                                  | The worker checks for mail due from 8 a.m. local time. Set an hour from 0 to 23.                                                  |
+| `GITHUB_TOKEN`                                           | Convex cannot fetch pull requests from GitHub. Deployment.                                                                        |
+| `NOTION_OAUTH_CLIENT_ID`, `NOTION_OAUTH_CLIENT_SECRET`   | Settings accepts a Notion integration token but hides the sign-in button. Deployment.                                             |
+| `NOTION_TOKEN`                                           | Connect Notion in Settings to enable edits. Deployment.                                                                           |
+| `NOTION_INSIGHTS_ROOT`                                   | The agent searches the whole workspace for a place to file an insight.                                                            |
+| `SCREENSHOT_INGEST_SECRET`                               | The mobile screenshot endpoint returns HTTP 503. Deployment.                                                                      |
+| `OPENALEX_MAILTO`                                        | OpenAlex author lookups use the common pool. Deployment.                                                                          |
+| `OPENWORKS_EMBED_MODEL`                                  | Related reading uses the default local model. If you change it, use the same model on the worker and deployment.                  |
+| `AI_PROVIDER`                                            | No CLI is preferred. Set `codex`, `antigravity` or `claude` to put it first in every [order](/docs/agent-clis/) that includes it. |
+| `OUTLOOK_CALENDAR_ID`, `OUTLOOK_EXTRA_CALENDAR_IDS`      | The sync reads the account's default calendar.                                                                                    |
+| `OPENWORKS_USAGE_RETENTION_DAYS`                         | Usage data is kept for 180 days.                                                                                                  |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push is off. Set all three values to enable it. Deployment.                                                                   |
+| `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`           | The [iPhone app](/docs/iphone/) gets no notifications. Deployment.                                                                |
 
 ## Connectors
 

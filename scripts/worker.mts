@@ -1,25 +1,24 @@
 #!/usr/bin/env node
-/**
- * Headless newsletter worker wrapping Claude Code CLI.
- * No API key needed — uses existing Claude Code auth.
- * Polls Convex for pending jobs, spawns `claude -p` subprocesses.
- */
-
-import { execSync, execFile, execFileSync } from "child_process";
+// Local queue consumer. The supervisor restarts this process after source edits.
+import { promisify } from "node:util";
+import { preparePullRequest, prRoot } from "./pr-fix.mts";
+import { createWorkerQueues, createConvexRun } from "./worker-queues.mts";
+import { processJob } from "./job-worker.mts";
+import { sendPeriod } from "./digest-send.mts";
+import { execFile, execFileSync } from "child_process";
 import { readFileSync, statSync, writeFileSync, mkdirSync } from "fs";
 import { join, resolve } from "path";
-import {
-  ORDERS,
-  orderFor,
-  recordProviderFailure,
-  nextProvider as actorNextProvider,
-  runActor,
-  spawnProvider,
-} from "./actor.mts";
+import { ActorStopped, checkProviders, orderFor, textProviders, runActor } from "./actor.mts";
 import { embed, EMBED_MODEL } from "./embed.mts";
 import { buildMime, digestsDue, gwsSendArgs, renderDigest, type DigestPR } from "./digest.mts";
-import { connectConvexWatcher, createConvexClient, loadEnvLocal, resolveConvexUrl } from "@openworks/node";
-import { isTerminalJobStatus } from "@openworks/domain";
+import {
+  connectConvexWatcher,
+  createConvexClient,
+  loadEnvLocal,
+  resolveConvexUrl,
+  sourceReload,
+} from "@openworks/node";
+
 import { captureJobContent } from "./content-input.mts";
 import { createWorkflowWorker } from "./workflow-worker.mts";
 import { randomUUID } from "node:crypto";
@@ -31,43 +30,40 @@ for (const [key, val] of Object.entries(loadEnvLocal(process.cwd()))) {
 
 const POLL_INTERVAL = 3_000;
 const MAX_WORKERS = 5;
-const WORKER_TIMEOUT = 30 * 60_000;
-const PROVIDER = process.env.AI_PROVIDER || ORDERS.default[0];
+const execAsync = promisify(execFile);
+const PROVIDER = orderFor()[0];
 const CLAUDE_MCP_CONFIG = resolve(process.cwd(), ".claude/playwright-headless.json");
 
-const active = new Map(); // jobId -> child process
-
-// All CLI dispatch goes through actor.mjs. Per-task-type chains live in
-// actor.ORDERS: pr-fix prefers codex then claude then antigravity, everything
-// else defaults to codex then antigravity then claude.
-function spawnFor(
-  name: import("./actor.mts").ProviderName,
-  {
-    prompt,
-    cwd,
-    env,
-    mode,
-    skipMcp,
-  }: { prompt: string; cwd: string; env: NodeJS.ProcessEnv; mode: "job" | "chat"; skipMcp?: boolean },
-) {
-  return spawnProvider(name, {
-    prompt,
-    cwd,
-    env,
-    mode,
-    skipMcp,
-    mcpConfig: skipMcp ? undefined : CLAUDE_MCP_CONFIG,
-  });
+const background = new AbortController();
+const reload = sourceReload(
+  process.cwd(),
+  () =>
+    queues.busy ||
+    activeDiet.size > 0 ||
+    activeVocab.size > 0 ||
+    activeInsights.size > 0 ||
+    activePaperLinks.size > 0 ||
+    digestRunning ||
+    workflowWorker.running,
+);
+const stopping = () => reload.draining || background.signal.aborted;
+function freeSlots() {
+  if (stopping()) return 0;
+  return (
+    MAX_WORKERS -
+    queues.size -
+    activeDiet.size -
+    activeVocab.size -
+    activeInsights.size -
+    activePaperLinks.size -
+    Number(harvestRunning)
+  );
 }
 
 console.log(`[worker] CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT || "NOT SET"}`);
 
 const CONVEX_HTTP_URL = resolveConvexUrl(process.cwd());
 console.log(`[worker] convex transport: ${CONVEX_HTTP_URL ? `http (${CONVEX_HTTP_URL})` : "cli"}`);
-
-// Each function's kind (query/mutation/action) is discovered on first call
-// and cached, so the steady-state cost is exactly one HTTP request per call.
-const convexFnKind = new Map<string, string>();
 
 // Single-owner service key: injected into every backend call so the worker
 // (which hits the anonymous HTTP API / admin CLI, never a Clerk session) clears
@@ -80,109 +76,21 @@ const OPENWORKS_SERVICE_KEY = process.env.OPENWORKS_SERVICE_KEY;
 // the agent's inherited env) so the secret never appears literally in the
 // prompt or worker log. Empty until the key is configured -> no change today.
 const SK = OPENWORKS_SERVICE_KEY ? `,"serviceKey":"'"$OPENWORKS_SERVICE_KEY"'"` : "";
-function withKeyStr(args = "{}"): string {
-  if (!OPENWORKS_SERVICE_KEY) return args;
-  try {
-    const o = JSON.parse(args || "{}");
-    if (o.serviceKey == null) o.serviceKey = OPENWORKS_SERVICE_KEY;
-    return JSON.stringify(o);
-  } catch {
-    return args;
-  }
-}
-// Legacy transport: spawn the convex CLI. Each spawn is a full node process
-// (~60-110MB RSS, 300-800ms startup). Kept only as fallback for when no
-// deployment URL can be resolved.
-function convexRunCli(fn, args = "{}") {
-  try {
-    return execFileSync("convex", ["run", fn, args], {
-      timeout: 15_000,
-      encoding: "utf8",
-      stdio: ["pipe", "pipe", "pipe"],
-      cwd: process.cwd(),
-      env: process.env,
-    }).trim();
-  } catch (e) {
-    if (e.stderr) console.error(`[convex] ${fn}: ${e.stderr.toString().slice(0, 200)}`);
-    return null;
-  }
-}
-
-// Primary transport: Convex HTTP API via curl (sync like the CLI path, so
-// every call site stays unchanged, but ~5MB per invocation instead of a
-// full node CLI boot). Same functions, same args, same deployment — the
-// poll loop fires 6+ of these every 3s, which made the CLI spawns the
-// worker's dominant memory/CPU cost.
-function convexHttpOnce(endpoint: string, fn: string, args: string): { ok: boolean; value?: any; error?: string } {
-  try {
-    const out = execFileSync(
-      "curl",
-      [
-        "-s",
-        "--max-time",
-        "15",
-        "-X",
-        "POST",
-        `${CONVEX_HTTP_URL}/api/${endpoint}`,
-        "-H",
-        "Content-Type: application/json",
-        "-d",
-        "@-",
-      ],
-      {
-        input: JSON.stringify({ path: fn, args: JSON.parse(args), format: "json" }),
-        timeout: 20_000,
-        encoding: "utf8",
-        maxBuffer: 50 * 1024 * 1024,
-      },
-    );
-    const res = JSON.parse(out);
-    if (res.status === "success") return { ok: true, value: res.value };
-    return { ok: false, error: res.errorMessage ?? "unknown convex error" };
-  } catch (e: any) {
-    return { ok: false, error: String(e?.message ?? e).slice(0, 200) };
-  }
-}
-
-function convexRun(fn, args = "{}") {
-  args = withKeyStr(args);
-  if (!CONVEX_HTTP_URL) return convexRunCli(fn, args);
-  const kinds = ["query", "mutation", "action"];
-  const first = convexFnKind.get(fn) ?? "query";
-  const order = [first, ...kinds.filter((k) => k !== first)];
-  for (const kind of order) {
-    const res = convexHttpOnce(kind, fn, args);
-    if (res.ok) {
-      convexFnKind.set(fn, kind);
-      // Match the CLI contract: callers JSON.parse the returned string and
-      // some compare against the literal "null".
-      return JSON.stringify(res.value);
-    }
-    // "Trying to execute X as Query, but it is defined as Mutation." →
-    // wrong endpoint; try the next kind. Any other error is a real
-    // function error: log + return null exactly like the CLI path did.
-    if (!/defined as (Query|Mutation|Action)/i.test(res.error ?? "")) {
-      console.error(`[convex] ${fn}: ${res.error}`);
-      return null;
-    }
-  }
-  console.error(`[convex] ${fn}: could not resolve function kind`);
-  return null;
-}
-
-// Async sibling of convexRun for code that already runs in callbacks (the
-// post-completion link validator) — plain fetch, no subprocess. Shares
-// convexFnKind with the sync path so whichever runs first primes the other.
 const convexFetch = createConvexClient({
   url: CONVEX_HTTP_URL,
   serviceKey: OPENWORKS_SERVICE_KEY,
-  timeoutMs: 20_000,
-  kindCache: convexFnKind,
+  timeoutMs: 20000,
   cliFallback: async (fn, args) => {
-    const raw = convexRunCli(fn, JSON.stringify(args));
+    const { stdout } = await execAsync("convex", ["run", fn, JSON.stringify(args)], {
+      timeout: 15000,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    const raw = stdout.trim();
     return raw ? JSON.parse(raw) : null;
   },
-}) as (fn: string, args?: any) => Promise<any>;
+}) as (fn: string, args?: Record<string, unknown>) => Promise<any>;
+
+const convexRun = createConvexRun(convexFetch);
 
 // ── Post-completion link validation ────────────────────────────────────
 // Agents are instructed to verify every URL before writing it, but agents
@@ -288,12 +196,12 @@ const LANGUAGE_NAMES: Record<string, string> = {
   zh: "Chinese",
 };
 let langCache: { value: string; expiresAt: number } | null = null;
-function getLanguageName(): string {
+async function getLanguageName(): Promise<string> {
   const now = Date.now();
   if (langCache && langCache.expiresAt > now) return langCache.value;
   let resolved = "Korean";
   try {
-    const raw = convexRun("settings:get");
+    const raw = await convexRun("settings:get");
     if (raw) {
       const row = JSON.parse(raw);
       const code = (row?.language as string | undefined) ?? "en";
@@ -304,8 +212,8 @@ function getLanguageName(): string {
   return resolved;
 }
 
-function buildPrompt(job) {
-  const prompt = buildLegacyPrompt(job);
+async function buildPrompt(job) {
+  const prompt = await buildLegacyPrompt(job);
   if (job.type === "pr-fix" || job.tldrOnly === true || job.scoresOnly === true) return prompt;
   let contents;
   try {
@@ -319,9 +227,9 @@ function buildPrompt(job) {
   return `Content input boundary: ${contents.length} source record(s), ${references} reference-only. References and screenshots are source locators, not verified full text. Read the source before making content claims.\n\n${prompt}`;
 }
 
-function buildLegacyPrompt(job) {
+async function buildLegacyPrompt(job) {
   const type = job.type || "newsletter";
-  const lang = getLanguageName();
+  const lang = await getLanguageName();
 
   if (type === "newsletter" && job.tldrOnly === true) {
     // TLDR-only backfill: existing summaries stay, only the job-level 3-line
@@ -544,8 +452,10 @@ function buildLegacyPrompt(job) {
     const prNum = prInfo.number || "";
     const action = prInfo.action || "fix";
     const prompt = prInfo.prompt || "";
-    const repoName = repo.split("/").pop() || repo;
-    const parentDir = resolve(process.cwd(), "..");
+
+    const root = prRoot();
+    const checkout = shellPath(join(root, repo));
+    const worktree = shellPath(join(root, `work-${job._id}`));
 
     if (action === "eval") {
       return `Run these commands in order. Do NOT run git status. Do NOT ask questions. Just execute:
@@ -585,16 +495,16 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
         `- Dependency updates, small fixes, config changes → push to main`,
         `- New features, refactors, risky changes → create branch and PR`,
         `Steps:`,
-        `1. Find the project at ${parentDir}/${repoName}. If not found, run: gh repo clone ${repo} ${parentDir}/${repoName}`,
-        `2. cd ${parentDir}/${repoName} && git fetch origin`,
-        `3. Create worktree: git worktree add -b ${branchName} /tmp/repo-task-${repoName} origin/main`,
-        `4. cd /tmp/repo-task-${repoName}`,
+        `1. Find the project at ${checkout}. If not found, run: gh repo clone ${repo} ${checkout}`,
+        `2. cd ${checkout} && git fetch origin`,
+        `3. Create worktree: git worktree add -b ${branchName} ${worktree} origin/main`,
+        `4. cd ${worktree}`,
         `5. If package.json exists, run: pnpm install || npm install`,
-        `6. Copy env files if they exist: cp ${parentDir}/${repoName}/.env* . 2>/dev/null || true`,
+        `6. Copy env files if they exist: cp ${checkout}/.env* . 2>/dev/null || true`,
         `7. Do the requested task`,
         `8. Commit and push. If pushing to main: git push origin ${branchName}:main. Otherwise: git push -u origin ${branchName}`,
         `9. Write result summary to Convex: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run chats:reply '{"jobId":"${job._id}","content":"<your summary>"${SK}}'`,
-        `10. Clean up: cd ${parentDir}/${repoName} && git worktree remove /tmp/repo-task-${repoName}`,
+        `10. Clean up: cd ${checkout} && git worktree remove ${worktree}`,
         `11. Update job status to 'done': CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`,
       ].join(" ");
     }
@@ -606,15 +516,15 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
       prompt ? `Additional context: ${prompt}` : "",
       `Steps:`,
       `1. Run: gh pr view ${prNum} --repo ${repo} --json headRefName -q '.headRefName' to get the branch name.`,
-      `2. Find the project directory at ${parentDir}/${repoName}. If it doesn't exist, run: gh repo clone ${repo} ${parentDir}/${repoName}`,
-      `3. Create a git worktree: cd ${parentDir}/${repoName} && git fetch origin && git worktree add /tmp/pr-fix-${prNum} <branch-name>`,
-      `4. cd /tmp/pr-fix-${prNum}`,
+      `2. Find the project directory at ${checkout}. If it doesn't exist, run: gh repo clone ${repo} ${checkout}`,
+      `3. Create a git worktree: cd ${checkout} && git fetch origin && git worktree add ${worktree} <branch-name>`,
+      `4. cd ${worktree}`,
       `5. If package.json exists, run: pnpm install (or npm install)`,
-      `6. If .env.example or .env.local exists in the main repo, copy it: cp ${parentDir}/${repoName}/.env* . 2>/dev/null`,
+      `6. If .env.example or .env.local exists in the main repo, copy it: cp ${checkout}/.env* . 2>/dev/null`,
       `7. Run the failing CI checks locally to see what's broken`,
       `8. Fix the issues`,
       `9. Commit and push: git add -A && git commit -m "fix: resolve CI failures" && git push`,
-      `10. Clean up worktree: cd ${parentDir}/${repoName} && git worktree remove /tmp/pr-fix-${prNum}`,
+      `10. Clean up worktree: cd ${checkout} && git worktree remove ${worktree}`,
       `11. Write a result summary to the chat: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run chats:reply '{"jobId":"${job._id}","content":"<brief summary of what was fixed or why it failed>"${SK}}'`,
       `12. If the fix succeeded, leave a concise public comment on the PR: gh pr comment ${prNum} --repo ${repo} --body "<what was fixed>". Keep it factual — no internal details, no API keys, no file paths.`,
       `13. If the fix FAILED, still write a chat reply explaining why, and leave a PR comment: gh pr comment ${prNum} --repo ${repo} --body "Automated fix attempted but failed: <reason>".`,
@@ -722,17 +632,15 @@ function extractArxivId(url: string | undefined): string | null {
 
 // Run pdftotext over a downloaded PDF, mutating job.content with the
 // extracted text. Returns true when extraction yielded usable text.
-function pdfToContent(job: any, pdfUrl: string, label: string): boolean {
+async function pdfToContent(job: any, pdfUrl: string, label: string): Promise<boolean> {
   const pdfPath = `./tmp/paper-${job._id}.pdf`;
   const txtPath = `./tmp/paper-${job._id}.txt`;
   try {
     mkdirSync("./tmp", { recursive: true });
-    execFileSync("curl", ["-fL", "--retry", "2", "--max-time", "60", "-o", pdfPath, pdfUrl], {
-      stdio: ["ignore", "ignore", "pipe"],
+    await execAsync("curl", ["-fL", "--retry", "2", "--max-time", "60", "-o", pdfPath, pdfUrl], {
       timeout: 90_000,
     });
-    execFileSync("pdftotext", ["-layout", "-nopgbrk", pdfPath, txtPath], {
-      stdio: ["ignore", "ignore", "pipe"],
+    await execAsync("pdftotext", ["-layout", "-nopgbrk", pdfPath, txtPath], {
       timeout: 60_000,
     });
     const text = readFileSync(txtPath, "utf8");
@@ -782,18 +690,18 @@ function findPaperPdfLink(pageUrl: string, html: string): string | null {
 // it would have if the user pasted it. For non-arxiv research / project /
 // openreview URLs, fetch the HTML and try to locate a PDF link before
 // falling back to the agent reading the raw page.
-function maybeExtractPaperPdf(job: any) {
+async function maybeExtractPaperPdf(job: any) {
   if (job.type !== "paper") return;
   if (typeof job.content === "string" && job.content.length > 200) return;
   const arxivId = extractArxivId(job.url);
   if (arxivId) {
-    pdfToContent(job, `https://arxiv.org/pdf/${arxivId}.pdf`, `arxiv ${arxivId}`);
+    await pdfToContent(job, `https://arxiv.org/pdf/${arxivId}.pdf`, `arxiv ${arxivId}`);
     return;
   }
   if (!job.url || !/^https?:\/\//i.test(job.url)) return;
   // Non-arxiv path: fetch the landing page and scrape a PDF link.
   try {
-    const html = execFileSync(
+    const { stdout: html } = await execAsync(
       "curl",
       ["-fL", "--retry", "2", "--max-time", "30", "-A", "Mozilla/5.0 (openworks)", job.url],
       { encoding: "utf8", timeout: 45_000, maxBuffer: 16 * 1024 * 1024 },
@@ -806,7 +714,7 @@ function maybeExtractPaperPdf(job: any) {
     // If the discovered link is an arxiv abs URL, redirect to the PDF.
     const nestedArxiv = extractArxivId(pdfLink);
     const resolved = nestedArxiv ? `https://arxiv.org/pdf/${nestedArxiv}.pdf` : pdfLink;
-    pdfToContent(job, resolved, `scraped from ${job.url}`);
+    await pdfToContent(job, resolved, `scraped from ${job.url}`);
   } catch (e: any) {
     console.warn(`[worker] paper ${job._id}: landing-page fetch failed (${String(e?.message ?? e).slice(0, 160)})`);
   }
@@ -823,25 +731,24 @@ function pastedImageLine(job: any): string {
   return `The user pasted a SCREENSHOT instead of a URL or text. The image is on disk at ${paths[0]}. Read/view that image file FIRST.`;
 }
 
-function maybeFetchJobImage(job: any) {
+async function maybeFetchJobImage(job: any) {
   if (!job.imageId) return;
   if (job.type !== "paper" && job.type !== "article" && job.type !== "newsletter") return;
   try {
-    const raw = convexRun("jobs:imageUrls", JSON.stringify({ jobId: job._id }));
+    const raw = await convexRun("jobs:imageUrls", JSON.stringify({ jobId: job._id }));
     if (!raw || raw === "null") return;
     const urls = JSON.parse(raw);
     if (!Array.isArray(urls) || urls.length === 0) return;
     mkdirSync("./tmp", { recursive: true });
     const paths: string[] = [];
-    urls.forEach((url: unknown, i: number) => {
-      if (typeof url !== "string") return;
+    for (const [i, url] of urls.entries()) {
+      if (typeof url !== "string") continue;
       const imgPath = `./tmp/job-image-${job._id}-${i}.png`;
-      execFileSync("curl", ["-fsL", "--max-time", "30", "-o", imgPath, url], {
-        stdio: ["ignore", "ignore", "pipe"],
+      await execAsync("curl", ["-fsL", "--max-time", "30", "-o", imgPath, url], {
         timeout: 45_000,
       });
       paths.push(imgPath);
-    });
+    }
     if (paths.length === 0) return;
     job.imagePaths = paths;
     job.imagePath = paths[0];
@@ -856,17 +763,21 @@ function maybeFetchJobImage(job: any) {
 // onto job.content. Agents then read the cleaned content via the standard
 // content prompt path — they don't trigger `read_file` on raw email files,
 // which is what a secret-scanning hook blocks.
-function maybeFetchNewsletterEmail(job: any) {
+async function maybeFetchNewsletterEmail(job: any) {
   if (job.type !== "newsletter") return;
   if (typeof job.content === "string" && job.content.length > 200) return;
   if (!job.emailId) return;
   try {
     const params = JSON.stringify({ userId: "me", id: job.emailId, format: "full" });
-    const out = execFileSync("gws", ["gmail", "users", "messages", "get", "--params", params, "--format", "json"], {
-      timeout: 30_000,
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-    });
+    const { stdout: out } = await execAsync(
+      "gws",
+      ["gmail", "users", "messages", "get", "--params", params, "--format", "json"],
+      {
+        timeout: 30_000,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    );
     const msg = JSON.parse(out) as {
       payload?: { headers?: { name: string; value: string }[]; body?: { data?: string }; parts?: any[] };
       snippet?: string;
@@ -927,7 +838,7 @@ function maybeFetchNewsletterEmail(job: any) {
     const full = (header + body).slice(0, 200_000);
     job.content = full;
     try {
-      convexRun("jobs:setContent", JSON.stringify({ jobId: job._id, content: full }));
+      await convexRun("jobs:setContent", JSON.stringify({ jobId: job._id, content: full }));
     } catch {}
     console.log(`[worker] newsletter ${job._id}: fetched ${full.length} chars from gmail ${job.emailId}`);
   } catch (e: any) {
@@ -937,215 +848,49 @@ function maybeFetchNewsletterEmail(job: any) {
   }
 }
 
-function processJob(job: any, providerName?: import("./actor.mts").ProviderName) {
-  const jobId = job._id;
-  const type = job.type || "newsletter";
-  // Image submissions need a vision-capable CLI: codex exec cannot view
-  // images (observed: it falls back to local OCR attempts, fails, then
-  // hallucinates a famous paper). claude/antigravity read PNGs natively.
-  const order: import("./actor.mts").ProviderName[] = job.imageId ? ["claude", "antigravity", "codex"] : orderFor(type);
-  const name = providerName || order[0];
-  console.log(`[worker] start ${jobId} (${type}) [${name}]`);
-
-  // Clipboard-screenshot submissions: download the pasted image so the
-  // agent can identify the paper/article from it (title/authors via its
-  // vision), then find + fetch the canonical source itself.
-  maybeFetchJobImage(job);
-  // Equalize URL-based papers with paste-based papers: download + pdftotext
-  // arxiv/alphaxiv links before the prompt is built so the agent always
-  // sees the full body on disk instead of relying on an HTML fetch.
-  maybeExtractPaperPdf(job);
-  // Same idea for newsletters — fetch + sanitize the gmail body here so the
-  // agent can summarize from prompt-embedded text instead of triggering a
-  // tool call that a secret-scanning hook would block.
-  maybeFetchNewsletterEmail(job);
-
-  const prompt = buildPrompt(job);
-
-  const env = { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" };
-  // pr-fix jobs run from /tmp to avoid picking up CLAUDE.md from openworks
-  const cwd = type === "pr-fix" ? "/tmp" : process.cwd();
-  const skipMcp = type === "pr-fix";
-  convexRun("jobs:setProvider", JSON.stringify({ jobId, provider: name }));
-  const child = spawnFor(name, { prompt, cwd, env, mode: "job", skipMcp });
-
-  active.set(jobId, child);
-
-  let output = "";
-  let stderr = "";
-  child.stdout.on("data", (d) => {
-    output += d.toString();
-  });
-  child.stderr.on("data", (d) => {
-    const chunk = d.toString();
-    stderr += chunk;
-    process.stderr.write(`[${jobId.slice(-6)}] ${chunk}`);
-  });
-
-  // Hard timeout
-  const timeout = setTimeout(() => {
-    console.log(`[worker] timeout ${jobId}`);
-    child.kill("SIGTERM");
-    setTimeout(() => child.kill("SIGKILL"), 5000);
-  }, WORKER_TIMEOUT);
-
-  // Poll job status — kill child if job already done
-  const statusCheck = setInterval(() => {
-    const raw = convexRun("jobs:getById", JSON.stringify({ jobId }));
-    if (!raw) return;
-    try {
-      const j = JSON.parse(raw);
-      if (isTerminalJobStatus(j.status)) {
-        console.log(`[worker] job ${jobId} already ${j.status}, killing child`);
-        child.kill("SIGTERM");
-        setTimeout(() => child.kill("SIGKILL"), 3000);
-      }
-    } catch {}
-  }, 15_000);
-
-  child.on("close", (code) => {
-    clearTimeout(timeout);
-    clearInterval(statusCheck);
-    active.delete(jobId);
-    wakeQueues();
-    console.log(`[worker] done ${jobId} (exit ${code}) [${name}]`);
-
-    // Parse token usage from agent output. Each provider has a slightly
-    // different shape: claude --output-format json puts it at
-    // result.usage.{input,output}_tokens; codex prints "tokens used: N" lines
-    // to stderr; antigravity's output may carry usage_metadata. Best-effort;
-    // missing tokens are simply not recorded.
-    const usage = extractTokenUsage(name, output, stderr);
-    const live = (() => {
-      const raw = convexRun("jobs:getById", JSON.stringify({ jobId }));
-      if (!raw) return null;
-      try {
-        return JSON.parse(raw);
-      } catch {
-        return null;
-      }
-    })();
-    const advanced = live && (live.status === "suggested" || live.status === "done");
-    if (usage || advanced) {
-      try {
-        convexRun(
-          "jobs:recordAttemptResult",
-          JSON.stringify({
-            jobId,
-            ...(usage?.input !== undefined ? { inputTokens: usage.input } : {}),
-            ...(usage?.output !== undefined ? { outputTokens: usage.output } : {}),
-            completed: !!advanced,
-          }),
-        );
-      } catch {}
-    }
-
-    // Stamp provider on every summary row this run produced, so the UI can
-    // show per-row provider icons (newsletters can have multiple rows, each
-    // produced under fallback chain, but the same agent finished all in a
-    // single attempt — so the same name is correct for that batch).
-    if (advanced) {
-      try {
-        convexRun("summaries:setProviderForJob", JSON.stringify({ jobId, provider: name }));
-      } catch {}
-      // Mechanical link pass — agents are told to verify URLs but drift;
-      // this guarantees no definitively-dead link survives in the stored
-      // summaries regardless of agent behavior.
-      if (type !== "pr-fix") void validateJobLinks(jobId);
-      return;
-    }
-
-    // Treat as failure whenever the job did NOT advance to a terminal
-    // status, regardless of exit code. Earlier we trusted exit 0 as success,
-    // but agents can clean-exit after being interrupted by hooks/policies
-    // (e.g. a hook blocked the read) — the only authoritative signal
-    // is the DB status. Skip when we killed the child ourselves (143/null).
-    if (code === 143 || code === null) return;
-    const next = actorNextProvider(name, order);
-    recordProviderFailure(name, stderr);
-    if (next && live && (live.status === "pending" || live.status === "summarizing" || live.status === "suggesting")) {
-      console.log(`[worker] fallback ${name} → ${next} for ${jobId} (exit ${code})`);
-      processJob(job, next);
-      return;
-    }
-    // Fallback chain exhausted — mark error so the unstick loop stops
-    // re-claiming this job every 30 min. Surface a short reason from the
-    // child's stderr tail so the UI can show what blocked it.
-    const reason =
-      (stderr || output)
-        .split("\n")
-        .reverse()
-        .find((l) => l.trim().length > 0)
-        ?.slice(0, 200) ?? `exit ${code}`;
-    console.log(`[worker] giving up on ${jobId}: ${reason}`);
-    try {
-      convexRun("jobs:updateStatus", JSON.stringify({ jobId, status: "error", error: `[${name}] ${reason}` }));
-    } catch {}
-  });
+function shellPath(path: string) {
+  return "'" + path.replaceAll("'", "'\\''") + "'";
 }
 
-// Best-effort token-usage extraction across the three providers we spawn.
-function extractTokenUsage(
-  provider: string,
-  stdout: string,
-  stderr: string,
-): { input?: number; output?: number } | null {
-  if (provider === "claude") {
-    // claude --output-format json emits a single JSON object on stdout
-    // with usage.input_tokens / usage.output_tokens at the top level or
-    // under .result.usage. Tolerant of either shape.
-    try {
-      const parsed = JSON.parse(stdout.trim().split("\n").pop() ?? "");
-      const u = parsed?.usage ?? parsed?.result?.usage;
-      if (u && (u.input_tokens !== undefined || u.output_tokens !== undefined)) {
-        return { input: u.input_tokens, output: u.output_tokens };
-      }
-    } catch {}
-    return null;
+async function prepareJob(job: any) {
+  let pr: { token: string; root: string } | null = null;
+  if (job.type === "pr-fix") {
+    pr = await preparePullRequest(job.content, (content) =>
+      convexFetch("jobs:finishClosedPR", { jobId: job._id, ...workerOwner, content }),
+    );
+    if (!pr) return null;
   }
-  if (provider === "codex") {
-    // codex prints "tokens used: N" to stderr at the end of each session.
-    // Newer builds emit "input tokens: N" / "output tokens: N".
-    const text = stderr + "\n" + stdout;
-    const inM = text.match(/input[_\s-]?tokens\s*[:=]\s*(\d+)/i);
-    const outM = text.match(/output[_\s-]?tokens\s*[:=]\s*(\d+)/i);
-    const totM = text.match(/tokens\s*used\s*[:=]\s*(\d+)/i);
-    if (inM || outM) return { input: inM ? Number(inM[1]) : undefined, output: outM ? Number(outM[1]) : undefined };
-    if (totM) return { output: Number(totM[1]) };
-    return null;
-  }
-  if (provider === "antigravity") {
-    // antigravity (Gemini-powered) may surface a usage_metadata block; fall
-    // through if not present (no token signal available).
-    const text = stderr + "\n" + stdout;
-    const inM = text.match(/prompt[_\s-]?token[_\s-]?count\s*[:=]\s*(\d+)/i);
-    const outM = text.match(/candidates[_\s-]?token[_\s-]?count\s*[:=]\s*(\d+)/i);
-    if (inM || outM) return { input: inM ? Number(inM[1]) : undefined, output: outM ? Number(outM[1]) : undefined };
-    return null;
-  }
-  return null;
+  await maybeFetchJobImage(job);
+  await maybeExtractPaperPdf(job);
+  await maybeFetchNewsletterEmail(job);
+  return {
+    prompt: await buildPrompt(job),
+    env: {
+      ...process.env,
+      CLAUDECODE: undefined,
+      OPENWORKS_WORKER: "1",
+      ...(pr ? { GH_TOKEN: pr.token, GITHUB_TOKEN: pr.token } : {}),
+    },
+    cwd: pr?.root ?? process.cwd(),
+    writableRoot: pr?.root,
+    skipMcp: !!pr,
+    mcpConfig: pr ? undefined : CLAUDE_MCP_CONFIG,
+  };
 }
 
-function answerChat(chatEntry: any, providerName?: import("./actor.mts").ProviderName) {
+async function answerChat(chatEntry: any, signal: AbortSignal) {
   const { jobId, messages } = chatEntry;
-  const chatKey = `chat:${jobId}`;
-  if (active.has(chatKey)) return;
-  const order = orderFor("chat");
-  const name = providerName || order[0];
-  console.log(`[worker] chat ${jobId} [${name}]`);
-
+  const messageId = messages.findLast((m: any) => m.needsReply)?._id;
+  if (!messageId) return;
   // Get job info for context
-  const jobRaw = convexRun("jobs:getById", JSON.stringify({ jobId }));
-  let jobInfo = null;
-  try {
-    jobInfo = JSON.parse(jobRaw);
-  } catch {}
+  const jobInfo = await convexFetch("jobs:getById", { jobId });
+  if (!jobInfo || jobInfo.archived) return;
 
   // Get summaries for context. A single job can hold several items (e.g. two
   // papers pasted together), so include every summary AND its source URL, and
   // track the count so the prompt can tell the agent the on-disk file may only
   // cover one of them.
-  const sumRaw = convexRun("summaries:listByJob", JSON.stringify({ jobId }));
+  const sumRaw = await convexRun("summaries:listByJob", JSON.stringify({ jobId }));
   let context = "";
   let summaryCount = 0;
   if (sumRaw) {
@@ -1196,7 +941,7 @@ function answerChat(chatEntry: any, providerName?: import("./actor.mts").Provide
   let originalSummarizationPrompt = "";
   if (!prContext && jobInfo) {
     try {
-      originalSummarizationPrompt = buildPrompt(jobInfo);
+      originalSummarizationPrompt = await buildPrompt(jobInfo);
     } catch {}
   }
 
@@ -1224,72 +969,48 @@ function answerChat(chatEntry: any, providerName?: import("./actor.mts").Provide
     .join("\n");
 
   const env = { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" };
-  const child = spawnFor(name, { prompt, cwd: process.cwd(), env, mode: "chat" });
-
-  active.set(chatKey, child);
-  let stdout = "";
-  let stderr = "";
-  child.stdout.on("data", (d) => {
-    stdout += d.toString();
+  const { stdout, provider } = await runActor({
+    order: orderFor("chat"),
+    mode: "chat",
+    prompt,
+    cwd: process.cwd(),
+    env,
+    signal,
+    stillWanted: async () => {
+      const job = await convexFetch("jobs:getById", { jobId });
+      if (!job || job.archived) return false;
+      const history = await convexFetch("chats:listByJob", { jobId });
+      return history.filter((m) => m.needsReply).at(-1)?._id === messageId;
+    },
   });
-  child.stderr.on("data", (d) => {
-    const chunk = d.toString();
-    stderr += chunk;
-    process.stderr.write(`[chat:${jobId.slice(-6)}] ${chunk}`);
-  });
+  let reply = stdout.trim();
+  if (provider === "claude") {
+    try {
+      reply = JSON.parse(reply.split("\n").at(-1)!).result || reply;
+    } catch {}
+  }
+  reply = reply.replace(/^MCP issues detected\. Run \/mcp list for status\.\s*/i, "").trim();
+  if (!reply || reply.startsWith("Error")) throw new Error("No chat reply");
+  await convexFetch("chats:reply", { jobId, messageId, content: reply, provider });
+}
 
-  const timeout = setTimeout(() => {
-    child.kill("SIGTERM");
-  }, 120_000);
-
-  child.on("close", (code) => {
-    clearTimeout(timeout);
-    active.delete(chatKey);
-    wakeQueues();
-    console.log(`[worker] chat done ${jobId} (exit ${code}) [${name}]`);
-
-    if (code === 0 && stdout.length > 0) {
-      try {
-        let reply = stdout.trim();
-        try {
-          reply = JSON.parse(reply).result || reply;
-        } catch {}
-        // Defensive: strip claude CLI diagnostic banners that occasionally
-        // leak into plain-text stdout. The `--output-format json` switch
-        // above is the real fix; this catches anything that slips past it
-        // and any future similar banners from other CLIs.
-        reply = reply.replace(/^MCP issues detected\. Run \/mcp list for status\.\s*/i, "").trim();
-        if (reply && !reply.startsWith("Error")) {
-          convexRun("chats:reply", JSON.stringify({ jobId, content: reply, provider: name }));
-          console.log(`[worker] chat reply written for ${jobId} (${name})`);
-        }
-      } catch {}
-    } else if (code !== 0 && code !== 143 && code !== null) {
-      const next = actorNextProvider(name, order);
-      if (next) {
-        console.log(`[worker] chat fallback ${name} → ${next} for ${jobId} (exit ${code})`);
-        answerChat(chatEntry, next);
-      }
-    }
-  });
+function owned(row: any, status: string) {
+  return row?.status === status && row.claimedBy === workerOwner.machineId && row.claimBoot === workerOwner.bootId;
 }
 
 // Diet tab: identify a logged food photo and estimate calories + macros.
 const activeDiet = new Set<string>();
 async function processDietEntry(entry: any) {
-  if (activeDiet.has(entry._id)) return;
-  activeDiet.add(entry._id);
   try {
     let imgLine = "(no image was attached — estimate from the name/notes only)";
     let imgPath = "";
     if (entry.imageId) {
-      const raw = convexRun("diet:imageUrl", JSON.stringify({ entryId: entry._id }));
+      const raw = await convexRun("diet:imageUrl", JSON.stringify({ entryId: entry._id }));
       const url = raw && raw !== "null" ? JSON.parse(raw) : null;
       if (typeof url === "string") {
         imgPath = `./tmp/diet-${entry._id}.jpg`;
         mkdirSync("./tmp", { recursive: true });
-        execFileSync("curl", ["-fsL", "--max-time", "30", "-o", imgPath, url], {
-          stdio: ["ignore", "ignore", "pipe"],
+        await execAsync("curl", ["-fsL", "--max-time", "30", "-o", imgPath, url], {
           timeout: 45_000,
         });
         imgLine = `Read the food photo at ${process.cwd()}/${imgPath.replace("./", "")}.`;
@@ -1313,15 +1034,17 @@ async function processDietEntry(entry: any) {
       cwd: process.cwd(),
       env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
       mode: "agent",
-      timeoutMs: 4 * 60_000,
+      signal: background.signal,
+      stillWanted: async () => owned(await convexFetch("diet:getEntry", { entryId: entry._id }), "analyzing"),
     });
     const m = result.stdout.match(/\{[\s\S]*\}/);
     if (!m) throw new Error(`no JSON in output: ${result.stdout.slice(0, 200)}`);
     const a = JSON.parse(m[0]);
-    convexRun(
+    await convexRun(
       "diet:setAnalysis",
       JSON.stringify({
         entryId: entry._id,
+        ...workerOwner,
         name: typeof a.name === "string" ? a.name : undefined,
         kcal: typeof a.kcal === "number" ? a.kcal : undefined,
         protein: typeof a.protein === "number" ? a.protein : undefined,
@@ -1332,7 +1055,11 @@ async function processDietEntry(entry: any) {
     );
     console.log(`[worker] diet ${entry._id}: ${a.name} ~${a.kcal}kcal`);
   } catch (e: any) {
-    convexRun("diet:recordError", JSON.stringify({ entryId: entry._id, error: String(e?.message ?? e).slice(0, 300) }));
+    if (e instanceof ActorStopped) return;
+    await convexRun(
+      "diet:recordError",
+      JSON.stringify({ entryId: entry._id, ...workerOwner, error: String(e?.message ?? e).slice(0, 300) }),
+    );
     console.warn(`[worker] diet ${entry._id} failed: ${String(e?.message ?? e).slice(0, 160)}`);
   } finally {
     activeDiet.delete(entry._id);
@@ -1340,18 +1067,20 @@ async function processDietEntry(entry: any) {
   }
 }
 
-function pollDiet() {
-  const raw = convexRun("diet:getPending");
-  if (!raw) return;
-  try {
-    const pending = JSON.parse(raw);
-    const slots = MAX_WORKERS - active.size - activeDiet.size;
-    for (const entry of pending.slice(0, Math.max(0, slots))) {
-      if (activeDiet.has(entry._id)) continue;
-      const claimed = convexRun("diet:claimEntry", JSON.stringify({ entryId: entry._id, provider: "agent" }));
-      if (claimed && claimed !== "false") processDietEntry(entry);
+async function pollDiet() {
+  if (freeSlots() <= 0 || !readyForText()) return;
+  for (const entry of await convexFetch("diet:getPending", workerOwner)) {
+    if (freeSlots() <= 0) break;
+    if (activeDiet.has(entry._id)) continue;
+    activeDiet.add(entry._id);
+    let claimed = false;
+    try {
+      claimed = await convexFetch("diet:claimEntry", { entryId: entry._id, ...workerOwner, provider: "agent" });
+      if (claimed) void processDietEntry(entry);
+    } finally {
+      if (!claimed) activeDiet.delete(entry._id);
     }
-  } catch {}
+  }
 }
 
 // Vocab tab: gloss a headword in whatever language the deployment is set to.
@@ -1366,7 +1095,7 @@ async function processExpression(x: any) {
   if (activeVocab.has(x._id)) return;
   activeVocab.add(x._id);
   try {
-    const native = getLanguageName();
+    const native = await getLanguageName();
     const prompt = [
       `Gloss the expression "${x.en}" for someone whose language is ${native}.`,
       `"meaning": what it means, written in ${native}, one line.`,
@@ -1384,12 +1113,13 @@ async function processExpression(x: any) {
       cwd: process.cwd(),
       env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
       mode: "agent",
-      timeoutMs: 3 * 60_000,
+      signal: background.signal,
+      stillWanted: async () => (await convexFetch("expressions:getPendingEnrich")).some((row) => row._id === x._id),
     });
     const m = result.stdout.match(/\{[\s\S]*\}/);
     if (!m) throw new Error("no JSON");
     const a = JSON.parse(m[0]);
-    convexRun(
+    await convexRun(
       "expressions:setEnrichment",
       JSON.stringify({
         id: x._id,
@@ -1401,8 +1131,9 @@ async function processExpression(x: any) {
     );
     console.log(`[worker] vocab ${x._id}: ${x.en} -> ${a.meaning}`);
   } catch (e: any) {
+    if (e instanceof ActorStopped) return;
     // Clear the flag so a failed enrich doesn't loop forever; the user can edit.
-    convexRun("expressions:setEnrichment", JSON.stringify({ id: x._id }));
+    await convexRun("expressions:setEnrichment", JSON.stringify({ id: x._id }));
     console.warn(`[worker] vocab ${x._id} enrich failed: ${String(e?.message ?? e).slice(0, 140)}`);
   } finally {
     activeVocab.delete(x._id);
@@ -1410,12 +1141,13 @@ async function processExpression(x: any) {
   }
 }
 
-function pollVocab() {
-  const raw = convexRun("expressions:getPendingEnrich");
+async function pollVocab() {
+  if (!readyForText() || freeSlots() <= 0) return;
+  const raw = await convexRun("expressions:getPendingEnrich");
   if (!raw) return;
   try {
     const pending = JSON.parse(raw);
-    const slots = MAX_WORKERS - active.size - activeDiet.size - activeVocab.size - activeInsights.size;
+    const slots = freeSlots();
     for (const x of pending.slice(0, Math.max(0, slots))) {
       if (activeVocab.has(x._id)) continue;
       processExpression(x);
@@ -1460,7 +1192,8 @@ async function processPaperLinks(item: {
       cwd: process.cwd(),
       env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
       mode: "agent",
-      timeoutMs: 3 * 60_000,
+      signal: background.signal,
+      stillWanted: async () => await convexFetch("paperLinks:needsLinks", { summaryId: item.summaryId }),
     });
     const m = result.stdout.match(/\[[\s\S]*\]/);
     const picks: { slug: string; reason: string }[] = m ? JSON.parse(m[0]) : [];
@@ -1480,6 +1213,7 @@ async function processPaperLinks(item: {
     await convexFetch("paperLinks:writeLinks", { summaryId: item.summaryId, jobId: item.jobId, links });
     console.log(`[worker] paperLinks ${item.summaryId}: ${links.length}/${candidates.length} linked`);
   } catch (e: any) {
+    if (e instanceof ActorStopped) return;
     try {
       await convexFetch("paperLinks:writeLinks", { summaryId: item.summaryId, jobId: item.jobId, links: [] });
     } catch {}
@@ -1492,16 +1226,14 @@ async function processPaperLinks(item: {
 
 let paperLinksRunning = false;
 async function pollPaperLinks() {
-  if (paperLinksRunning) return;
-  const freeSlots =
-    MAX_WORKERS - active.size - activeDiet.size - activeVocab.size - activePaperLinks.size - activeInsights.size;
-  if (freeSlots <= 0) return;
+  if (paperLinksRunning || !readyForText()) return;
+  if (freeSlots() <= 0) return;
   paperLinksRunning = true;
   try {
     const items = (await convexFetch("paperLinks:pendingForLinks", { limit: 1 })) as
       { summaryId: string; jobId: string; title: string; summary: string; url: string }[] | null;
     for (const it of items ?? []) {
-      if (!activePaperLinks.has(it.summaryId)) await processPaperLinks(it);
+      if (freeSlots() > 0 && !activePaperLinks.has(it.summaryId)) await processPaperLinks(it);
     }
   } catch (e: any) {
     console.warn(`[worker] pollPaperLinks: ${String(e?.message ?? e).slice(0, 120)}`);
@@ -1530,8 +1262,7 @@ async function processInsight(row: { _id: string; text?: string; imageId?: strin
       if (typeof url === "string") {
         mkdirSync("./tmp", { recursive: true });
         const imgPath = `./tmp/insight-${row._id}.png`;
-        execFileSync("curl", ["-fsL", "--max-time", "30", "-o", imgPath, url], {
-          stdio: ["ignore", "ignore", "pipe"],
+        await execAsync("curl", ["-fsL", "--max-time", "30", "-o", imgPath, url], {
           timeout: 45_000,
         });
         imgLine = `The insight was pasted as a SCREENSHOT at ${process.cwd()}/${imgPath.replace("./", "")}. Read/view that image FIRST and extract the exact quote text from it (verbatim).`;
@@ -1562,7 +1293,8 @@ async function processInsight(row: { _id: string; text?: string; imageId?: strin
       cwd: process.cwd(),
       env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
       mode: "agent",
-      timeoutMs: 4 * 60_000,
+      signal: background.signal,
+      stillWanted: async () => (await convexFetch("insights:listNew")).some((item) => item._id === row._id),
     });
     const m = result.stdout.match(/\{[\s\S]*\}/);
     if (!m) throw new Error("no JSON in agent output");
@@ -1588,6 +1320,7 @@ async function processInsight(row: { _id: string; text?: string; imageId?: strin
     });
     console.log(`[worker] insight ${row._id} enriched -> ${j.notionPageName || "no page"}`);
   } catch (e: any) {
+    if (e instanceof ActorStopped) return;
     try {
       await convexFetch("insights:setError", { id: row._id, error: String(e?.message ?? e) });
     } catch {}
@@ -1600,15 +1333,14 @@ async function processInsight(row: { _id: string; text?: string; imageId?: strin
 
 let insightsRunning = false;
 async function pollInsights() {
-  if (insightsRunning) return;
-  const free =
-    MAX_WORKERS - active.size - activeDiet.size - activeVocab.size - activePaperLinks.size - activeInsights.size;
+  if (insightsRunning || !readyForText()) return;
+  const free = freeSlots();
   if (free <= 0) return;
   insightsRunning = true;
   try {
     const rows = (await convexFetch("insights:listNew", {})) as any[] | null;
     for (const r of (rows ?? []).slice(0, free)) {
-      if (!activeInsights.has(r._id)) processInsight(r);
+      if (freeSlots() > 0 && !activeInsights.has(r._id)) void processInsight(r);
     }
   } catch (e: any) {
     console.warn(`[worker] pollInsights: ${String(e?.message ?? e).slice(0, 120)}`);
@@ -1621,15 +1353,16 @@ async function pollInsights() {
 // newsletter/paper job's summaries (usually zero). Each job scanned once.
 let harvestRunning = false;
 async function pollInsightHarvest() {
-  if (harvestRunning) return;
-  const free =
-    MAX_WORKERS - active.size - activeDiet.size - activeVocab.size - activePaperLinks.size - activeInsights.size;
+  if (harvestRunning || !readyForText()) return;
+  const free = freeSlots();
   if (free <= 0) return;
   harvestRunning = true;
   try {
     const jobs = (await convexFetch("insights:listHarvestable", { limit: 1 })) as
       { jobId: string; type: string }[] | null;
     for (const job of jobs ?? []) {
+      if (stopping()) return;
+      let stopped = false;
       try {
         const summaries = ((await convexFetch("summaries:listByJob", { jobId: job.jobId })) as any[] | null) ?? [];
         const digest = summaries
@@ -1651,7 +1384,11 @@ async function pollInsightHarvest() {
           cwd: process.cwd(),
           env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
           mode: "agent",
-          timeoutMs: 3 * 60_000,
+          signal: background.signal,
+          stillWanted: async () => {
+            const live = await convexFetch("jobs:getById", { jobId: job.jobId });
+            return live?.status === "done" && !live.archived && !live.insightsHarvestedAt;
+          },
         });
         const mm = result.stdout.match(/\[[\s\S]*\]/);
         const items = mm ? JSON.parse(mm[0]) : [];
@@ -1667,8 +1404,11 @@ async function pollInsightHarvest() {
           await convexFetch("insights:addHarvested", { jobId: job.jobId, origin: job.type, items: clean });
         }
         console.log(`[worker] harvested job ${job.jobId}: ${clean.length} insight(s)`);
+      } catch (e) {
+        if (e instanceof ActorStopped) stopped = true;
+        else throw e;
       } finally {
-        await convexFetch("insights:markHarvested", { jobId: job.jobId });
+        if (!stopped) await convexFetch("insights:markHarvested", { jobId: job.jobId });
       }
     }
   } catch (e: any) {
@@ -1678,75 +1418,8 @@ async function pollInsightHarvest() {
   }
 }
 
-// The three used to share one 3s tick. They are split because each reacts to
-// a different thing: jobs and chats arrive as a change a subscription can push,
-// while the unstick sweep only tests a 30-minute-old timestamp and so has
-// nothing to be pushed about.
-function pollJobs() {
-  const raw = convexRun("jobs:getAllPending");
-  if (raw) {
-    try {
-      const pending = JSON.parse(raw);
-      if (pending.length) {
-        const slots = MAX_WORKERS - active.size;
-        if (slots > 0) {
-          for (const job of pending.slice(0, slots)) {
-            if (active.has(job._id)) continue;
-            // Atomically claim the job before processing. claimJob returns
-            // the FULL job document (incl. `content`) which getAllPending
-            // strips for bandwidth — we MUST use this fuller record when
-            // building the agent prompt, otherwise paste-mode papers go
-            // through with no content and the agent ends up summarizing
-            // whatever it can find nearby (this was the cause of the
-            // mismatched-summary bug).
-            const claimedRaw = convexRun("jobs:claimJob", JSON.stringify({ jobId: job._id }));
-            if (!claimedRaw || claimedRaw === "null") continue;
-            let fullJob = job;
-            try {
-              const parsed = JSON.parse(claimedRaw);
-              if (parsed && parsed._id) fullJob = parsed;
-            } catch {}
-            processJob(fullJob);
-          }
-        }
-      }
-    } catch {}
-  }
-}
-
-// Unstick jobs stuck in summarizing/suggesting for 30+ min. getProcessable
-// collects every pending, summarizing and suggesting row, so it is the most
-// expensive query the worker issues; on the old 3s tick it ran 28,800 times a
-// day to test a threshold that can only come true once every 30 minutes.
-function pollStuck() {
-  const stuckRaw = convexRun("jobs:getProcessable");
-  if (stuckRaw) {
-    try {
-      const stuck = JSON.parse(stuckRaw);
-      const now = Date.now();
-      for (const job of stuck) {
-        if (job.status !== "pending" && !active.has(job._id) && now - job.createdAt > 30 * 60_000) {
-          console.log(
-            `[worker] unstick ${job._id} (${job.status} for ${Math.round((now - job.createdAt) / 60000)}min)`,
-          );
-          convexRun("jobs:updateStatus", JSON.stringify({ jobId: job._id, status: "pending" }));
-        }
-      }
-    } catch {}
-  }
-}
-
-function pollChats() {
-  const chatRaw = convexRun("chats:getPending");
-  if (chatRaw) {
-    try {
-      const pendingChats = JSON.parse(chatRaw);
-      for (const entry of pendingChats) {
-        if (active.size >= MAX_WORKERS) break;
-        answerChat(entry);
-      }
-    } catch {}
-  }
+function readyForText() {
+  return textProviders().length > 0;
 }
 
 // ── Setup queue (install + verify CLIs for plug-n-play) ─────────────────
@@ -1765,10 +1438,10 @@ function detectPlatform(): "darwin" | "linux" | "win32" | "other" {
   return "other";
 }
 
-function execCapture(cmd: string, args: string[], timeoutMs: number): { code: number; stdout: string; stderr: string } {
+async function execCapture(cmd: string, args: string[], timeoutMs: number) {
   try {
-    const out = execFileSync(cmd, args, { timeout: timeoutMs, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
-    return { code: 0, stdout: out, stderr: "" };
+    const { stdout, stderr } = await execAsync(cmd, args, { timeout: timeoutMs });
+    return { code: 0, stdout, stderr };
   } catch (e: any) {
     return {
       code: typeof e.status === "number" ? e.status : 1,
@@ -1818,7 +1491,7 @@ async function runSetup(
 
   if (kind === "install_gh") {
     if (plat === "darwin") {
-      const r = collect("brew install gh", execCapture("brew", ["install", "gh"], 5 * 60_000));
+      const r = collect("brew install gh", await execCapture("brew", ["install", "gh"], 5 * 60_000));
       return {
         result: { platform: plat, installed: r.code === 0 },
         stdout: stdoutBuf,
@@ -1832,7 +1505,7 @@ async function runSetup(
         ["dnf", ["install", "-y", "gh"]],
         ["pacman", ["-S", "--noconfirm", "github-cli"]],
       ] as [string, string[]][]) {
-        const r = collect(`${cmd[0]} ${cmd[1].join(" ")}`, execCapture(cmd[0], cmd[1], 5 * 60_000));
+        const r = collect(`${cmd[0]} ${cmd[1].join(" ")}`, await execCapture(cmd[0], cmd[1], 5 * 60_000));
         if (r.code === 0)
           return { result: { platform: plat, installed: true, via: cmd[0] }, stdout: stdoutBuf, ok: true };
       }
@@ -1846,7 +1519,7 @@ async function runSetup(
     if (plat === "win32") {
       const r = collect(
         "winget install GitHub.cli",
-        execCapture("winget", ["install", "--id", "GitHub.cli", "--silent"], 5 * 60_000),
+        await execCapture("winget", ["install", "--id", "GitHub.cli", "--silent"], 5 * 60_000),
       );
       return {
         result: { platform: plat, installed: r.code === 0 },
@@ -1859,15 +1532,15 @@ async function runSetup(
   }
 
   if (kind === "verify_gh") {
-    const version = collect("gh --version", execCapture("gh", ["--version"], 10_000));
+    const version = collect("gh --version", await execCapture("gh", ["--version"], 10_000));
     if (version.code !== 0) {
       return { result: { installed: false }, stdout: stdoutBuf, ok: true };
     }
-    const status = collect("gh auth status", execCapture("gh", ["auth", "status"], 10_000));
+    const status = collect("gh auth status", await execCapture("gh", ["auth", "status"], 10_000));
     const loggedIn = status.code === 0;
     let username: string | undefined;
     if (loggedIn) {
-      const who = collect("gh api user", execCapture("gh", ["api", "user", "--jq", ".login"], 10_000));
+      const who = collect("gh api user", await execCapture("gh", ["api", "user", "--jq", ".login"], 10_000));
       if (who.code === 0) username = who.stdout.trim();
     }
     return {
@@ -1889,7 +1562,7 @@ async function runSetup(
     let installed = false;
     let via: string | undefined;
     for (const [cmd, args] of pmCandidates) {
-      const r = collect(`${cmd} ${args.join(" ")}`, execCapture(cmd, args, 5 * 60_000));
+      const r = collect(`${cmd} ${args.join(" ")}`, await execCapture(cmd, args, 5 * 60_000));
       if (r.code === 0) {
         installed = true;
         via = cmd;
@@ -1905,13 +1578,17 @@ async function runSetup(
   }
 
   if (kind === "verify_gws") {
-    const version = collect("gws --version", execCapture("gws", ["--version"], 10_000));
+    const version = collect("gws --version", await execCapture("gws", ["--version"], 10_000));
     if (version.code !== 0) {
       return { result: { installed: false }, stdout: stdoutBuf, ok: true };
     }
     const profile = collect(
       "gws gmail getProfile",
-      execCapture("gws", ["gmail", "users", "getProfile", "--params", '{"userId":"me"}', "--format", "json"], 15_000),
+      await execCapture(
+        "gws",
+        ["gmail", "users", "getProfile", "--params", '{"userId":"me"}', "--format", "json"],
+        15_000,
+      ),
     );
     const loggedIn = profile.code === 0;
     let account: string | undefined;
@@ -1952,7 +1629,7 @@ async function runOauthGh(
   };
   // 2. Stream the user-facing details back through Convex so the UI can
   //    render them while we poll. Status stays "running".
-  convexRun(
+  await convexRun(
     "setup:setProgress",
     JSON.stringify({
       id: reqId,
@@ -2036,10 +1713,11 @@ async function handleSetup(pendingKnown = false) {
   // This is advisory only: `claim` is still the atomic step, so two machines
   // seeing the same row here still ends with exactly one of them running it.
   if (!pendingKnown) {
-    const ready = convexRun("setup:ready", JSON.stringify(workerOwner));
+    const ready = await convexRun("setup:ready", JSON.stringify(workerOwner));
     if (!ready || ready === "null") return;
   }
-  const raw = convexRun("setup:claim", JSON.stringify(workerOwner));
+  if (stopping()) return;
+  const raw = await convexRun("setup:claim", JSON.stringify(workerOwner));
   if (!raw || raw === "null") return;
   let req: { _id: string; kind: SetupKind; params?: string } | null = null;
   try {
@@ -2052,7 +1730,7 @@ async function handleSetup(pendingKnown = false) {
   try {
     console.log(`[setup] running ${req.kind} (${req._id})`);
     const r = req.kind === "oauth_gh" ? await runOauthGh(req._id) : await runSetup(req.kind, req.params);
-    convexRun(
+    await convexRun(
       "setup:complete",
       JSON.stringify({
         id: req._id,
@@ -2065,7 +1743,7 @@ async function handleSetup(pendingKnown = false) {
     );
     console.log(`[setup] ${req.kind} ${r.ok ? "done" : "error"}`);
   } catch (e: any) {
-    convexRun(
+    await convexRun(
       "setup:complete",
       JSON.stringify({
         id: req._id,
@@ -2080,7 +1758,7 @@ async function handleSetup(pendingKnown = false) {
 }
 
 async function handleMailbox() {
-  const raw = convexRun("mailbox:getPendingRequest");
+  const raw = await convexRun("mailbox:getPendingRequest", JSON.stringify(workerOwner));
   if (!raw || raw === "null") return;
   let req;
   try {
@@ -2089,7 +1767,8 @@ async function handleMailbox() {
     return;
   }
   if (!req) return;
-  const claimed = convexRun("mailbox:claimRequest", JSON.stringify({ id: req._id }));
+  if (stopping()) return;
+  const claimed = await convexRun("mailbox:claimRequest", JSON.stringify({ id: req._id, ...workerOwner }));
   if (!claimed || claimed === "null") return;
 
   if (req.kind === "list") {
@@ -2098,7 +1777,7 @@ async function handleMailbox() {
     try {
       const t0 = Date.now();
       const params = JSON.stringify({ userId: "me", q, maxResults: 50 });
-      const listOut = execFileSync(
+      const { stdout: listOut } = await execAsync(
         "gws",
         ["gmail", "users", "messages", "list", "--params", params, "--format", "json"],
         {
@@ -2143,21 +1822,21 @@ async function handleMailbox() {
           );
         });
       const entries = await Promise.all(ids.map(getOne));
-      convexRun(
+      await convexRun(
         "mailbox:completeRequest",
-        JSON.stringify({ id: req._id, status: "done", result: JSON.stringify(entries) }),
+        JSON.stringify({ id: req._id, ...workerOwner, status: "done", result: JSON.stringify(entries) }),
       );
       console.log(`[mailbox] list → ${entries.length} entries (${Date.now() - t0}ms)`);
     } catch (e) {
-      convexRun(
+      await convexRun(
         "mailbox:completeRequest",
-        JSON.stringify({ id: req._id, status: "error", error: String(e).slice(0, 500) }),
+        JSON.stringify({ id: req._id, ...workerOwner, status: "error", error: String(e).slice(0, 500) }),
       );
       console.error(`[mailbox] list failed: ${(e as Error).message}`);
     }
   } else if (req.kind === "markRead" && req.emailId) {
     try {
-      execFileSync(
+      await execAsync(
         "gws",
         [
           "gmail",
@@ -2171,12 +1850,12 @@ async function handleMailbox() {
         ],
         { timeout: 15_000, encoding: "utf8" },
       );
-      convexRun("mailbox:completeRequest", JSON.stringify({ id: req._id, status: "done" }));
+      await convexRun("mailbox:completeRequest", JSON.stringify({ id: req._id, ...workerOwner, status: "done" }));
       console.log(`[mailbox] markRead ${req.emailId}`);
     } catch (e) {
-      convexRun(
+      await convexRun(
         "mailbox:completeRequest",
-        JSON.stringify({ id: req._id, status: "error", error: String(e).slice(0, 500) }),
+        JSON.stringify({ id: req._id, ...workerOwner, status: "error", error: String(e).slice(0, 500) }),
       );
     }
   }
@@ -2200,7 +1879,8 @@ const OUTLOOK_EXTRA_CALENDAR_IDS = (process.env.OUTLOOK_EXTRA_CALENDAR_IDS ?? ""
   .filter((s) => s.length > 0);
 
 async function handleCalendar() {
-  const raw = convexRun("calendar:getPendingRequest");
+  if (!readyForText()) return;
+  const raw = await convexRun("calendar:getPendingRequest", JSON.stringify(workerOwner));
   if (!raw || raw === "null") return;
   let req;
   try {
@@ -2209,7 +1889,8 @@ async function handleCalendar() {
     return;
   }
   if (!req || req.kind !== "syncDay") return;
-  const claimed = convexRun("calendar:claimRequest", JSON.stringify({ id: req._id }));
+  if (stopping()) return;
+  const claimed = await convexRun("calendar:claimRequest", JSON.stringify({ id: req._id, ...workerOwner }));
   if (!claimed || claimed === "null") return;
 
   const { planSlug, date } = req as { planSlug: string; date: string };
@@ -2218,7 +1899,7 @@ async function handleCalendar() {
     const end = `${date}T23:59:59Z`;
     // Fetch one calendar's events as an array. Throws on mgc failure; caller
     // collects errors per calendar so a single bad ID doesn't fail the day.
-    const fetchCal = (calId: string | null): Array<Record<string, unknown>> => {
+    const fetchCal = async (calId: string | null): Promise<Array<Record<string, unknown>>> => {
       const args = calId
         ? [
             "me",
@@ -2251,7 +1932,7 @@ async function handleCalendar() {
             "--orderby",
             "start/dateTime",
           ];
-      const out = execFileSync(MGC_BIN, args, { timeout: 30_000, encoding: "utf8" });
+      const { stdout: out } = await execAsync(MGC_BIN, args, { timeout: 30_000, encoding: "utf8" });
       return (JSON.parse(out).value || []) as Array<Record<string, unknown>>;
     };
     // Merge primary + extras. mgc returns event.id as a globally unique
@@ -2263,7 +1944,7 @@ async function handleCalendar() {
     const seenIds = new Set<string>();
     for (const cid of allCalIds) {
       try {
-        for (const e of fetchCal(cid)) {
+        for (const e of await fetchCal(cid)) {
           const eid = (e as { id?: string }).id;
           if (eid && seenIds.has(eid)) continue;
           if (eid) seenIds.add(eid);
@@ -2285,9 +1966,14 @@ async function handleCalendar() {
       return t === undefined || t === "singleInstance" || t === "exception";
     });
     if (events.length === 0) {
-      convexRun(
+      await convexRun(
         "calendar:completeRequest",
-        JSON.stringify({ id: req._id, status: "done", result: JSON.stringify({ events: 0, items: 0 }) }),
+        JSON.stringify({
+          id: req._id,
+          ...workerOwner,
+          status: "done",
+          result: JSON.stringify({ events: 0, items: 0 }),
+        }),
       );
       console.log(`[calendar] ${planSlug}/${date}: 0 events`);
       return;
@@ -2315,7 +2001,8 @@ async function handleCalendar() {
       cwd: "/tmp",
       env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
       mode: "agent",
-      timeoutMs: 5 * 60_000,
+      signal: background.signal,
+      stillWanted: async () => owned(await convexFetch("calendar:getRequest", { id: req._id }), "running"),
     });
 
     // Extract JSON array from stdout (some CLIs wrap output).
@@ -2344,20 +2031,31 @@ async function handleCalendar() {
       return out;
     });
 
-    const upsertOut = convexRun("calendar:upsertItemsFromCalendar", JSON.stringify({ planSlug, date, items: cleaned }));
-    convexRun(
+    const upsertOut = await convexRun(
+      "calendar:upsertItemsFromCalendar",
+      JSON.stringify({ requestId: req._id, ...workerOwner, planSlug, date, items: cleaned }),
+    );
+    if (!upsertOut) throw new Error("Could not save calendar items");
+    await convexRun(
       "calendar:completeRequest",
       JSON.stringify({
         id: req._id,
+        ...workerOwner,
         status: "done",
         result: JSON.stringify({ events: events.length, items: items.length, upsert: upsertOut }),
       }),
     );
     console.log(`[calendar] ${planSlug}/${date}: ${events.length} events → ${items.length} items (${result.provider})`);
   } catch (e) {
-    convexRun(
+    if (e instanceof ActorStopped) return;
+    await convexRun(
       "calendar:completeRequest",
-      JSON.stringify({ id: req._id, status: "error", error: String((e as Error).message ?? e).slice(0, 500) }),
+      JSON.stringify({
+        id: req._id,
+        ...workerOwner,
+        status: "error",
+        error: String((e as Error).message ?? e).slice(0, 500),
+      }),
     );
     console.error(`[calendar] ${planSlug}/${date} failed: ${(e as Error).message}`);
   }
@@ -2371,7 +2069,32 @@ import { resolve as resolvePath } from "path";
 
 const MACHINE_ID = process.env.OPENWORKS_MACHINE_ID || os.hostname();
 const workerOwner = { machineId: MACHINE_ID, bootId: randomUUID() };
-const workflowWorker = createWorkflowWorker({ owner: workerOwner, cwd: process.cwd(), convex: convexFetch });
+const workflowWorker = createWorkflowWorker({
+  owner: workerOwner,
+  cwd: process.cwd(),
+  convex: convexFetch,
+  draining: stopping,
+});
+const queues = createWorkerQueues({
+  owner: workerOwner,
+  convex: convexFetch,
+  stopping,
+  freeSlots,
+  readyForText,
+  wake: wakeQueues,
+  startChat: answerChat,
+  startJob: (job, provider, signal) =>
+    processJob(job, provider, {
+      owner: workerOwner,
+      convex: convexFetch,
+      heartbeat,
+      signal,
+      prepare: () => prepareJob(job),
+      validate: validateJobLinks,
+      defer: () => queues.defer(job._id),
+    }),
+});
+const { runWatch, pollJobs, pollStuck, pollChats } = queues;
 const { pollWorkflowSteps } = workflowWorker;
 
 type BibEntry = { type: string; key: string; fields: Record<string, string> };
@@ -2456,7 +2179,7 @@ function guessHostFor(slug: string): { rootPath: string; bibRelPath?: string } |
 }
 
 async function handleCitations() {
-  const raw = convexRun("researchCitations:getPendingRequest");
+  const raw = await convexRun("researchCitations:getPendingRequest", JSON.stringify(workerOwner));
   if (!raw || raw === "null") return;
   let req;
   try {
@@ -2465,14 +2188,15 @@ async function handleCitations() {
     return;
   }
   if (!req) return;
-  const claimed = convexRun("researchCitations:claimRequest", JSON.stringify({ id: req._id }));
+  if (stopping()) return;
+  const claimed = await convexRun("researchCitations:claimRequest", JSON.stringify({ id: req._id, ...workerOwner }));
   if (!claimed || claimed === "null") return;
 
   try {
     // Look up the project to find its host (rootPath, bibRelPath) for THIS machine.
-    const projRaw = convexRun("research:getStateInfo", JSON.stringify({ slug: req.researchSlug }));
+    const projRaw = await convexRun("research:getStateInfo", JSON.stringify({ slug: req.researchSlug }));
     if (!projRaw || projRaw === "null") throw new Error(`unknown project: ${req.researchSlug}`);
-    const hostsRaw = convexRun("researchHosts:listHosts", JSON.stringify({ researchSlug: req.researchSlug }));
+    const hostsRaw = await convexRun("researchHosts:listHosts", JSON.stringify({ researchSlug: req.researchSlug }));
     const hosts = hostsRaw ? JSON.parse(hostsRaw) : [];
     let host = hostForCurrent(hosts);
     if (!host) {
@@ -2504,20 +2228,21 @@ async function handleCitations() {
         pdfRelPath: extractPdfPath(e.fields.file),
         raw: text.slice(text.indexOf(`@${e.type}{${e.key}`), text.indexOf(`@${e.type}{${e.key}`) + 800),
       }));
-      const upsertOut = convexRun(
+      const upsertOut = await convexRun(
         "researchCitations:upsertBatch",
-        JSON.stringify({ researchSlug: req.researchSlug, items }),
+        JSON.stringify({ requestId: req._id, ...workerOwner, researchSlug: req.researchSlug, items }),
       );
-      convexRun(
+      if (!upsertOut) throw new Error("Could not save citations");
+      await convexRun(
         "researchCitations:completeRequest",
-        JSON.stringify({ id: req._id, status: "done", result: upsertOut ?? "" }),
+        JSON.stringify({ id: req._id, ...workerOwner, status: "done", result: upsertOut ?? "" }),
       );
       console.log(`[citations] ${req.researchSlug} sync: ${entries.length} entries (${MACHINE_ID})`);
       return;
     }
 
     if (req.kind === "promote" && req.citationKey) {
-      const citRaw = convexRun(
+      const citRaw = await convexRun(
         "researchCitations:get",
         JSON.stringify({ researchSlug: req.researchSlug, key: req.citationKey }),
       );
@@ -2529,7 +2254,7 @@ async function handleCitations() {
         const pdfAbs = resolvePath(host.rootPath, cit.pdfRelPath);
         if (existsSync(pdfAbs)) {
           try {
-            const out = execFileSync("pdftotext", ["-layout", "-q", pdfAbs, "-"], {
+            const { stdout: out } = await execAsync("pdftotext", ["-layout", "-q", pdfAbs, "-"], {
               encoding: "utf8",
               maxBuffer: 5 * 1024 * 1024,
               timeout: 60_000,
@@ -2546,9 +2271,11 @@ async function handleCitations() {
       const url =
         cit.url || (cit.arxivId ? `https://arxiv.org/abs/${cit.arxivId}` : cit.doi ? `https://doi.org/${cit.doi}` : "");
 
-      convexRun(
+      const promoted = await convexRun(
         "researchCitations:promoteToPaper",
         JSON.stringify({
+          requestId: req._id,
+          ...workerOwner,
           researchSlug: req.researchSlug,
           citationKey: req.citationKey,
           arxivId: cit.arxivId,
@@ -2559,10 +2286,12 @@ async function handleCitations() {
           fullText,
         }),
       );
-      convexRun(
+      if (!promoted) throw new Error("Could not save citation");
+      await convexRun(
         "researchCitations:completeRequest",
         JSON.stringify({
           id: req._id,
+          ...workerOwner,
           status: "done",
           result: JSON.stringify({ promoted: cit.key, text_kb: fullText ? Math.round(fullText.length / 1024) : 0 }),
         }),
@@ -2571,9 +2300,14 @@ async function handleCitations() {
       return;
     }
   } catch (e) {
-    convexRun(
+    await convexRun(
       "researchCitations:completeRequest",
-      JSON.stringify({ id: req._id, status: "error", error: String((e as Error).message ?? e).slice(0, 500) }),
+      JSON.stringify({
+        id: req._id,
+        ...workerOwner,
+        status: "error",
+        error: String((e as Error).message ?? e).slice(0, 500),
+      }),
     );
     console.error(`[citations] ${req.researchSlug} failed: ${(e as Error).message}`);
   }
@@ -2638,30 +2372,31 @@ async function pollEmbeddings() {
 // `run` is called with the pushed result when a subscription fires, and with
 // nothing by the sweep. Only the setup queue uses the value, to skip a listing
 // it would otherwise repeat.
-const WATCHES: { query: string; args?: Record<string, unknown>; run: (pushed?: unknown) => void }[] = [
+type Watch = { query: string; args?: Record<string, unknown>; run: (pushed?: unknown) => void | Promise<void> };
+const WATCHES: Watch[] = [
   { query: "jobs:getAllPending", run: pollJobs },
   {
     query: "workflows:readyStep",
     args: workerOwner,
     run: (pushed) => {
-      if (pushed !== null) void pollWorkflowSteps();
+      if (pushed !== null) return pollWorkflowSteps();
     },
   },
   { query: "chats:getPending", run: pollChats },
-  { query: "diet:getPending", run: pollDiet },
+  { query: "diet:getPending", args: workerOwner, run: pollDiet },
   { query: "expressions:getPendingEnrich", run: pollVocab },
   { query: "paperLinks:pendingForLinks", args: { limit: 1 }, run: pollPaperLinks },
   { query: "insights:listNew", run: pollInsights },
   { query: "insights:listHarvestable", args: { limit: 1 }, run: pollInsightHarvest },
-  { query: "mailbox:getPendingRequest", run: () => void handleMailbox() },
-  { query: "calendar:getPendingRequest", run: () => void handleCalendar() },
-  { query: "researchCitations:getPendingRequest", run: () => void handleCitations() },
+  { query: "mailbox:getPendingRequest", args: workerOwner, run: handleMailbox },
+  { query: "calendar:getPendingRequest", args: workerOwner, run: handleCalendar },
+  { query: "researchCitations:getPendingRequest", args: workerOwner, run: handleCitations },
   {
     query: "setup:ready",
     args: workerOwner,
     run: (pushed) => {
-      if (pushed === undefined) return void handleSetup();
-      if (pushed) return void handleSetup(true);
+      if (pushed === undefined) return handleSetup();
+      if (pushed) return handleSetup(true);
     },
   },
   ...EMBED_TARGETS.map((t) => ({ query: t.list, run: pollEmbeddings })),
@@ -2673,7 +2408,7 @@ const WATCHES: { query: string; args?: Record<string, unknown>; run: (pushed?: u
 // tick picked it up 3s later, so these are re-run the moment a slot frees to
 // keep that behaviour. The request queues are absent because none of them is
 // capacity-bound.
-const CAPACITY_BOUND: (() => void)[] = [
+const CAPACITY_BOUND: Watch["run"][] = [
   pollJobs,
   pollChats,
   pollDiet,
@@ -2683,7 +2418,11 @@ const CAPACITY_BOUND: (() => void)[] = [
   pollInsightHarvest,
 ];
 function wakeQueues() {
-  for (const run of CAPACITY_BOUND) run();
+  if (!stopping()) for (const run of CAPACITY_BOUND) void runWatch(run);
+}
+
+function runWatches() {
+  if (!stopping()) for (const w of WATCHES) void runWatch(w.run);
 }
 
 // ── Digest mail ────────────────────────────────────────────────────────────
@@ -2693,14 +2432,9 @@ function wakeQueues() {
 // resend, and a machine asleep at the send hour still catches up on its next
 // sweep instead of losing the day.
 const DIGEST_TO = process.env.OPENWORKS_DIGEST_TO || "";
-const DIGEST_HOUR = Number(process.env.OPENWORKS_DIGEST_HOUR ?? 8);
+const DIGEST_HOUR = Number(process.env.OPENWORKS_DIGEST_HOUR || 8);
 const DIGEST_APP_URL = process.env.OPENWORKS_APP_URL || "http://localhost:6001/";
 let digestRunning = false;
-// Periods this process has already settled, so a sweep after the send does not
-// ask the backend again every minute for the rest of the day. Convex remains
-// the authority across restarts; this only spares the repeat call.
-const digestSettled = new Set<string>();
-
 // `listOpenPRs` answers from the search payload alone, which carries no checks
 // and no diffstat: the browser fills those in afterwards from two more calls.
 // The mail has no "afterwards", so it makes the same calls before rendering.
@@ -2753,13 +2487,8 @@ async function pollDigest() {
   digestRunning = true;
   try {
     for (const due of digestsDue(new Date(), DIGEST_HOUR)) {
-      const settledKey = `${due.kind}:${due.periodKey}`;
-      if (digestSettled.has(settledKey)) continue;
-      const claimed = await convexFetch("digest:claimSend", { kind: due.kind, periodKey: due.periodKey });
-      digestSettled.add(settledKey);
-      if (claimed !== true) continue;
-      let subject: string | undefined;
-      try {
+      if (stopping()) break;
+      await sendPeriod({ kind: due.kind, periodKey: due.periodKey, ...workerOwner }, convexFetch, async () => {
         const snapshot = await convexFetch("digest:snapshot", {
           since: due.since,
           until: due.until,
@@ -2776,45 +2505,44 @@ async function pollDigest() {
         }
         if (prs?.length) prs = await withPRStatus(prs);
         const rendered = renderDigest({ kind: due.kind, snapshot, prs, appUrl: DIGEST_APP_URL });
-        subject = rendered.subject;
         const raw = buildMime(DIGEST_TO, rendered.subject, rendered.html, rendered.text);
-        execFileSync("gws", gwsSendArgs(DIGEST_TO, raw), {
-          encoding: "utf8",
-          timeout: 60_000,
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        await convexFetch("digest:recordSend", { kind: due.kind, periodKey: due.periodKey, subject });
-        console.log(`[digest] sent ${due.kind} ${due.periodKey}: ${subject}`);
-      } catch (e) {
-        const error = String((e as Error).message ?? e).slice(0, 500);
-        await convexFetch("digest:recordSend", { kind: due.kind, periodKey: due.periodKey, subject, error });
-        console.error(`[digest] ${due.kind} ${due.periodKey} failed: ${error}`);
-      }
+        return {
+          subject: rendered.subject,
+          send: async () => {
+            await execAsync("gws", gwsSendArgs(DIGEST_TO, raw), { timeout: 60000 });
+            console.log(`[digest] sent ${due.kind} ${due.periodKey}`);
+          },
+        };
+      });
     }
   } finally {
     digestRunning = false;
   }
 }
 
-// Backstop for a socket that dropped without recovering, and the only thing
-// that drives the unstick sweep now that it no longer rides the job tick.
-const SWEEP_INTERVAL = 60_000;
-function sweep() {
-  for (const w of WATCHES) w.run();
-  pollStuck();
-  void pollDigest();
+const SWEEP_INTERVAL = 60000;
+async function sweep() {
+  reload.check();
+  if (!(await heartbeat()) || stopping()) return;
+  queues.retryDeferred();
+  runWatches();
+  void runWatch(pollStuck);
+  void runWatch(pollDigest);
 }
 
 console.log(`[worker] provider=${PROVIDER}, max ${MAX_WORKERS}, machine=${MACHINE_ID}`);
 async function heartbeat() {
   try {
     await workflowWorker.heartbeat();
+    return true;
   } catch (error) {
     console.warn("[worker] Heartbeat failed", (error as Error).message);
+    return false;
   }
 }
-await heartbeat();
-setInterval(() => void heartbeat(), SWEEP_INTERVAL);
+checkProviders();
+const announced = await heartbeat();
+
 const watcher = await connectConvexWatcher({
   url: CONVEX_HTTP_URL,
   serviceKey: OPENWORKS_SERVICE_KEY,
@@ -2824,10 +2552,10 @@ const watcher = await connectConvexWatcher({
 // Usage rows are written on every view change, so the table grows with use and
 // nothing here is worth keeping for a year. Bounded per call, so this repeats
 // until a pass comes back empty rather than one transaction deleting a season.
-const USAGE_RETENTION_DAYS = Number(process.env.OPENWORKS_USAGE_RETENTION_DAYS ?? 180);
+const USAGE_RETENTION_DAYS = Number(process.env.OPENWORKS_USAGE_RETENTION_DAYS || 180);
 async function purgeUsage() {
   try {
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 20 && !stopping(); i++) {
       const r = (await convexFetch("usage:purge", { days: USAGE_RETENTION_DAYS })) as {
         sessions: number;
         events: number;
@@ -2845,49 +2573,33 @@ setInterval(() => void purgeUsage(), 6 * 60 * 60_000);
 void purgeUsage();
 
 if (watcher.live) {
-  for (const w of WATCHES) watcher.watch(w.query, w.args ?? {}, (pushed) => w.run(pushed));
-  setInterval(sweep, SWEEP_INTERVAL);
-  pollStuck();
-  console.log(`[worker] watching ${WATCHES.length} queues, ${SWEEP_INTERVAL / 1000}s sweep`);
+  for (const w of WATCHES) watcher.watch(w.query, w.args ?? {}, (pushed) => void runWatch(w.run, pushed));
+  console.log(`[worker] watching ${WATCHES.length} queues`);
 } else {
-  // No deployment URL resolved, so there is no socket to subscribe over and
-  // every call goes through the convex CLI. Keep the original timers.
-  console.log(`[worker] no deployment url — polling every ${POLL_INTERVAL / 1000}s`);
-  for (const w of WATCHES) w.run();
-  setInterval(() => {
-    for (const w of WATCHES) w.run();
-  }, POLL_INTERVAL);
-  pollStuck();
-  setInterval(pollStuck, POLL_INTERVAL);
-  setInterval(() => void pollDigest(), SWEEP_INTERVAL);
+  runWatches();
+  setInterval(runWatches, POLL_INTERVAL);
 }
+if (announced) void runWatch(pollStuck);
+setInterval(() => void sweep(), SWEEP_INTERVAL);
 
-// Graceful shutdown. Handling SIGINT alone was not enough: SIGTERM and SIGHUP
-// take node's default path, which exits without running a handler, so the log
-// simply stopped mid-sentence and the only way to date the death was the log
-// file's mtime. Naming the signal is what makes the next one diagnosable.
 function shutdown(signal: NodeJS.Signals) {
+  console.log(`[worker] ${signal} received, shutting down`);
+  background.abort();
   workflowWorker.stop();
-  console.log(`[worker] ${new Date().toISOString()} ${signal} received, shutting down...`);
-  if (active.size === 0 && !workflowWorker.running) process.exit(0);
-  let remaining = active.size;
-  if (workflowWorker.running) {
-    setInterval(() => {
-      if (!workflowWorker.running && remaining === 0) process.exit(0);
-    }, 250);
-  }
-  for (const child of active.values()) {
-    child.kill("SIGTERM");
-    child.on("close", () => {
-      remaining--;
-      if (remaining === 0 && !workflowWorker.running) process.exit(0);
-    });
-  }
-  // Force exit after 10s if children don't close
-  setTimeout(() => {
-    console.log("[worker] force exit");
-    process.exit(1);
-  }, 10_000);
+  queues.stop();
+  setInterval(() => {
+    if (
+      !queues.size &&
+      !workflowWorker.running &&
+      !activeDiet.size &&
+      !activeVocab.size &&
+      !activePaperLinks.size &&
+      !activeInsights.size &&
+      !harvestRunning
+    )
+      process.exit(0);
+  }, 250);
+  setTimeout(() => process.exit(1), 10000);
 }
 
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => shutdown(signal));

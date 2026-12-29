@@ -1629,7 +1629,15 @@ export function JobRow({
               <span className="sr-only sm:not-sr-only">{t("tldr")}</span>
             </span>
           )}
-          {job.error && <span className="mono text-xs text-rust truncate max-w-[30%]">{job.error}</span>}
+          {job.error && (
+            <span
+              title={job.error}
+              className={`mono text-xs truncate max-w-[30%] ${job.status === "pending" ? "text-ochre" : "text-rust"}`}
+            >
+              {job.status === "pending" && `${t("waiting")} · `}
+              {job.error}
+            </span>
+          )}
         </button>
         <div className="flex shrink-0 items-center text-ink-4">
           {onRetry && isTerminalJobStatus(job.status) && (

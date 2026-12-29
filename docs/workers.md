@@ -1,51 +1,74 @@
 # Workers
 
-Two long-running node processes. Both resolve `.env.local` and every relative
-path from the repository root, so both must be started from there.
-
-## worker.mts
-
-Polls the job queues: intake, chat replies, PR fixes, feeds, insights, the
-digest, and the stuck-job sweep. Claims a row, marks it with this machine's id,
-dispatches to an agent CLI, writes the result back.
+Start both workers from the repository root, each in its own terminal.
 
 ```bash
-npx tsx scripts/worker.mts
+pnpm worker
+pnpm agent-worker
 ```
 
-It watches its own sources and exits when they change, so that a supervisor
-restarts it. An edit reaches the next run with nothing to do by hand. The
-corollary: **moving a worker file means updating its supervisor definition in
-the same breath**, or the restart lands on a path that no longer exists.
+The first handles intake, chat replies, pull request fixes, workflows, local
+connectors and the [digest](/docs/digest/). It shares five slots across jobs,
+chats, diet analysis and enrichment work. The second handles
+[agent subscriptions](/docs/agents/) and research phase inference. A
+subscription can also start a workflow.
 
-## agent-worker.mts
+Both workers listen for queue changes and check again every minute. Without
+a Convex URL they use the Convex CLI and poll every three seconds for the
+main worker or five seconds for the agent worker.
 
-Polls `agentRuns` for pending rows every five seconds, claims one, spawns a CLI
-with the MCP server attached, and completes the run. See [Agents](/docs/agents/).
+## Read a waiting job
 
-```bash
-npx tsx scripts/agent-worker.mts
-```
+A `pending` job can be waiting for a free slot. If you see **Waiting** next
+to it on the web, point to the reason to read the full text.
 
-## Keeping them up
+- **No signed-in CLI** means no live worker has reported a usable provider.
+  Install one of the [agent CLIs](/docs/agent-clis/), sign in and restart the
+  workers. Check that the supervisor can find the executable on its PATH.
+- **Sign-in required** means that login failed on the named computer. Sign
+  in there. The worker checks for a changed credential file. Restart it if
+  the CLI stores credentials elsewhere.
+- **Rate limited** includes a reset time in UTC. Leave the job pending.
+  The worker will try again when a provider is available.
+- **Three jobs ended without saving** means that provider will sit out job
+  processing for 30 minutes. Check its tool permissions and the worker log.
 
-Started by hand they stay dead once anything stops them, and a worker that has
-been dead for three days looks exactly like a quiet week. On macOS,
-`deploy/launchd/` has templates that install both as user agents with
-`KeepAlive`, which restart them on crash and on login.
+A job that exhausts the available providers shows an error with the reasons.
+Fix the cause and choose **Re-process**. This clears the failed attempts and
+rebuilds the job's summaries and suggestions.
 
-Two things about running them supervised:
+## Use two computers
 
-- **Only one worker per queue.** Starting one by hand next to the supervised
-  one puts two on the same queue. Claiming is atomic so nothing is processed
-  twice, but the second worker is invisible and confusing.
-- **Read the log the supervisor actually writes.** An old log file from a
-  manual run sits in `/tmp` looking like a worker that died days ago, and the
-  supervisor's own file is somewhere else. Take the path from the job
-  definition rather than guessing.
+Point both computers at the same Convex deployment. Give each a distinct
+`OPENWORKS_MACHINE_ID` if their hostnames match. Run one copy of each worker
+per computer. Each process reports its own heartbeat every minute and gets
+a new boot ID each time it starts.
 
-## Machine identity
+The worker with the higher-ranked available provider gets first choice.
+If a CLI fails to save a job, that computer tries its next provider.
+Another computer can then try its own copy of a CLI that failed elsewhere.
+Sign-in problems and usage limits apply only to the computer that reported them.
 
-A worker names itself with `OPENWORKS_MACHINE_ID`, defaulting to the hostname.
-This is what a claimed row is stamped with, so it only matters if two of your
-machines share a hostname.
+If a computer sleeps, its claims stay valid for three minutes after its last
+heartbeat. After that, another worker can recover unfinished jobs and requests.
+A new boot on the same computer makes the old claims recoverable immediately.
+A healthy worker can run for hours. Only claims without an owner expire after
+30 minutes. An abandoned subscription run is reported as an error so you can
+decide whether to trigger it again. A digest already marked for delivery
+cannot be taken over.
+
+While a CLI runs, the worker checks its row every 15 seconds. It stops the
+CLI if the row disappears, is archived, finishes or changes hands. A failed
+status check leaves the CLI running.
+
+## Keep the workers running
+
+On macOS, follow `deploy/launchd/README.md` to install both workers as
+login agents. On other systems, use a supervisor that restarts a process
+even after a clean exit. Check the log paths in its configuration.
+
+Both workers check their sources once a minute. After an edit they stop
+taking new work, keep sending heartbeats and wait up to 25 minutes for
+active work to finish. Then they exit so the supervisor can restart them.
+Restart a manually launched worker yourself. Changes to `.env.local`
+also need a restart.

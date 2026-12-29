@@ -1,3 +1,4 @@
+import { canClaim, claimFields, isClaimExpired, ownerArgs, ownsClaim, readClaimOwners } from "./lib/claimLease.ts";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { requireOwner } from "./auth";
@@ -131,30 +132,56 @@ export const remove = mutation({
 
 // --- worker side: claim a pending entry, write the analysis ---
 
-export const getPending = query({
-  args: { serviceKey: v.optional(v.string()) },
+export const getEntry = query({
+  args: { entryId: v.id("foodEntries"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return await ctx.db
+    return ctx.db.get(args.entryId);
+  },
+});
+
+export const getPending = query({
+  args: { ...ownerArgs, serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const pending = await ctx.db
       .query("foodEntries")
       .withIndex("by_status", (q) => q.eq("status", "pending"))
       .collect();
+    const busy = await ctx.db
+      .query("foodEntries")
+      .withIndex("by_status", (q) => q.eq("status", "analyzing"))
+      .collect();
+    if (!busy.length) return pending;
+    const owners = await readClaimOwners(ctx, "worker");
+    return [...pending, ...busy.filter((row) => isClaimExpired(row, owners))];
   },
 });
 
 export const claimEntry = mutation({
-  args: { entryId: v.id("foodEntries"), provider: v.optional(v.string()), serviceKey: v.optional(v.string()) },
+  args: {
+    ...ownerArgs,
+    entryId: v.id("foodEntries"),
+    provider: v.optional(v.string()),
+    serviceKey: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const e = await ctx.db.get(args.entryId);
-    if (!e || e.status !== "pending") return false;
-    await ctx.db.patch(args.entryId, { status: "analyzing", provider: args.provider });
+    const entry = await ctx.db.get(args.entryId);
+    const owners = await readClaimOwners(ctx, "worker");
+    if (!entry || !canClaim(entry, args, owners, "analyzing")) return false;
+    await ctx.db.patch(args.entryId, {
+      status: "analyzing",
+      ...claimFields(args, owners.now),
+      provider: args.provider,
+    });
     return true;
   },
 });
 
 export const setAnalysis = mutation({
   args: {
+    ...ownerArgs,
     entryId: v.id("foodEntries"),
     name: v.optional(v.string()),
     kcal: v.optional(v.number()),
@@ -166,15 +193,21 @@ export const setAnalysis = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const { entryId, serviceKey: _sk, ...fields } = args;
+    const row = await ctx.db.get(args.entryId);
+    if (!row || !(await ownsClaim(ctx, row, args)) || (args.machineId && row.status !== "analyzing")) return;
+
+    const { entryId, serviceKey: _sk, machineId, bootId, ...fields } = args;
     await ctx.db.patch(entryId, { ...fields, status: "done" });
   },
 });
 
 export const recordError = mutation({
-  args: { entryId: v.id("foodEntries"), error: v.string(), serviceKey: v.optional(v.string()) },
+  args: { ...ownerArgs, entryId: v.id("foodEntries"), error: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    const row = await ctx.db.get(args.entryId);
+    if (!row || !(await ownsClaim(ctx, row, args)) || (args.machineId && row.status !== "analyzing")) return;
+
     await ctx.db.patch(args.entryId, { status: "error", error: args.error });
   },
 });
