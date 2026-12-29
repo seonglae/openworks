@@ -34,8 +34,9 @@ the Feed. A paper shows up to two summary lines. When edits need space,
 you may see only the second line. Tap the job to read more.
 
 When the phone finds no more edits after you apply or reject one in Feed,
-it archives that job automatically. If an item disappears too soon, check
-**Archived** in the web app.
+it archives that job automatically. If the phone cannot load the remaining
+edits, the job stays in the Feed. Only the edit you applied or rejected
+disappears. Pull down to check again.
 
 ## Nothing new yet
 

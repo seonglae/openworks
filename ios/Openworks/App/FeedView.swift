@@ -109,9 +109,12 @@ struct ReelsView: View {
         }
     }
 
-    private func loadDiffs(_ item: FeedItem, jobId: String) async {
-        let rows = (try? await ConvexHTTP.suggestions(jobId: jobId)) ?? []
-        diffs[item.key] = rows.filter { ["pending", "approved"].contains(($0["status"] as? String) ?? "pending") }
+    @discardableResult
+    private func loadDiffs(_ item: FeedItem, jobId: String, decidedID: String? = nil) async -> Bool {
+        let rows = try? await ConvexHTTP.suggestions(jobId: jobId)
+        let update = feedEditUpdate(loaded: rows, cached: diffs[item.key], decidedID: decidedID)
+        diffs[item.key] = update.rows
+        return update.shouldArchive
     }
 
     private func settle(_ item: FeedItem, _ suggestion: [String: Any], apply: Bool) async {
@@ -131,17 +134,19 @@ struct ReelsView: View {
         }
         guard let id = suggestion["_id"] as? String, let jobId = item.jobId else { return }
         deciding.insert(id)
+        var decidedID: String?
         do {
             if apply { openInNotion(try await ConvexHTTP.approveSuggestion(id: id)) } else { try await ConvexHTTP.rejectSuggestion(id: id) }
+            decidedID = id
             notices[item.key] = nil
         } catch {
             notices[item.key] = apply
                 ? UIText.t("적용하지 못했어요: \(error.localizedDescription)", "Could not apply: \(error.localizedDescription)")
                 : UIText.t("거절하지 못했어요: \(error.localizedDescription)", "Could not reject: \(error.localizedDescription)")
         }
-        await loadDiffs(item, jobId: jobId)
+        let shouldArchive = await loadDiffs(item, jobId: jobId, decidedID: decidedID)
         deciding.remove(id)
-        if diffs[item.key]?.isEmpty == true, notices[item.key] == nil { await model.archive(item) }
+        if shouldArchive, notices[item.key] == nil { await model.archive(item) }
     }
 
     // The Notion app opens on the block that landed; the https link is the
@@ -180,6 +185,17 @@ struct ReelsView: View {
     }
 }
 
+func feedEditUpdate(
+    loaded: [[String: Any]]?, cached: [[String: Any]]?, decidedID: String?
+) -> (rows: [[String: Any]]?, shouldArchive: Bool) {
+    // Only a fresh response can confirm that the last edit is settled.
+    guard let loaded else {
+        guard let decidedID else { return (cached, false) }
+        return (cached?.filter { $0["_id"] as? String != decidedID }, false)
+    }
+    let remaining = loaded.filter { ["pending", "approved"].contains(($0["status"] as? String) ?? "pending") }
+    return (remaining, decidedID != nil && remaining.isEmpty)
+}
 
 // A text page of the feed: its content centred in the screen at full width,
 // with the actions in a row under it. Its shape comes from the feed row alone,

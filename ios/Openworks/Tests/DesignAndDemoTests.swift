@@ -73,6 +73,35 @@ final class DesignAndDemoTests: XCTestCase {
         XCTAssertFalse(shell.reveal(job: ["_id": "other", "type": "unsupported"]))
     }
 
+    func testFeedKeepsTheItemWhenEditsFailToReload() {
+        let cached = [["_id": "first"], ["_id": "second"]]
+        let first = feedEditUpdate(loaded: nil, cached: cached, decidedID: "first")
+        XCTAssertEqual(first.rows?.compactMap { $0["_id"] as? String }, ["second"])
+        XCTAssertFalse(first.shouldArchive)
+
+        let last = feedEditUpdate(loaded: nil, cached: first.rows, decidedID: "second")
+        XCTAssertEqual(last.rows?.count, 0)
+        XCTAssertFalse(last.shouldArchive)
+    }
+
+    func testFailedLoadPreservesUndecidedEditsOrLeavesThePageReadyToRetry() {
+        let failed = feedEditUpdate(loaded: nil, cached: [["_id": "first"]], decidedID: nil)
+        XCTAssertEqual(failed.rows?.first?["_id"] as? String, "first")
+        XCTAssertFalse(failed.shouldArchive)
+        XCTAssertNil(feedEditUpdate(loaded: nil, cached: nil, decidedID: nil).rows)
+    }
+
+    func testFeedArchiveRequiresSuccessAndNoOpenEdits() {
+        let closed = [["status": "executed"], ["status": "rejected"]]
+        let open = [["status": "pending"], ["status": "approved"]]
+        let more = feedEditUpdate(loaded: closed + open, cached: nil, decidedID: "first")
+        XCTAssertEqual(more.rows?.compactMap { $0["status"] as? String }, ["pending", "approved"])
+        XCTAssertFalse(more.shouldArchive)
+        XCTAssertFalse(feedEditUpdate(loaded: closed, cached: nil, decidedID: nil).shouldArchive)
+        XCTAssertTrue(feedEditUpdate(loaded: closed, cached: open, decidedID: "last").shouldArchive)
+        XCTAssertTrue(feedEditUpdate(loaded: [], cached: open, decidedID: "last").shouldArchive)
+    }
+
     func testDemoArchiveCountAndAppliedSuggestionStayConsistent() async throws {
         let args: [String: Any] = ["type": "newsletter", "archived": false]
         let before = try await DemoMode.response(kind: "query", path: "jobs:count", args: args) as! Int
