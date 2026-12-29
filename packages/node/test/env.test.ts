@@ -1,5 +1,8 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseEnvFile, resolveConvexUrl } from "../src/env.ts";
+import { parseEnvFile, resolveConvexUrl, resolveDeployment } from "../src/env.ts";
 
 describe("parseEnvFile", () => {
   it("reads plain assignments", () => {
@@ -37,6 +40,24 @@ describe("parseEnvFile", () => {
 
 describe("resolveConvexUrl", () => {
   const nowhere = "/nonexistent-dir-for-tests";
+
+  it("uses the checkout's deployment when only .env.local sets it", () => {
+    const root = mkdtempSync(join(tmpdir(), "openworks-env-"));
+    try {
+      writeFileSync(join(root, ".env.local"), 'CONVEX_DEPLOYMENT="dev:example"\n');
+      expect(resolveDeployment(root, {})).toBe("dev:example");
+      expect(resolveConvexUrl(root, {})).toBe("https://example.convex.cloud");
+      const env = { CONVEX_DEPLOYMENT: "prod:other" };
+      expect(resolveDeployment(root, env)).toBe("prod:other");
+      expect(resolveConvexUrl(root, env)).toBe("https://other.convex.cloud");
+
+      writeFileSync(join(root, ".env.local"), "CONVEX_URL=https://backend.test # explicit URL\n");
+      expect(resolveConvexUrl(root, env)).toBe("https://backend.test");
+      expect(resolveConvexUrl(root, { CONVEX_URL: "https://override.test" })).toBe("https://override.test");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it("prefers CONVEX_URL", () => {
     expect(resolveConvexUrl(nowhere, { CONVEX_URL: "https://a.convex.cloud" })).toBe("https://a.convex.cloud");

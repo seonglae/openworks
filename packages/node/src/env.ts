@@ -42,13 +42,16 @@ export function loadEnvLocal(dir: string): Record<string, string> {
   }
 }
 
+export function resolveDeployment(dir: string, env: EnvLike = process.env, local = loadEnvLocal(dir)): string | null {
+  return env.CONVEX_DEPLOYMENT || local.CONVEX_DEPLOYMENT || null;
+}
+
 // CONVEX_URL wins; then .env.local; then derive it from the deployment name.
 // `dir` is the repo root: worker.mts used process.cwd() here, which only worked
 // when it happened to be launched from the repo root.
-export function resolveConvexUrl(dir: string, env: EnvLike = process.env): string | null {
-  if (env.CONVEX_URL) return env.CONVEX_URL;
-  const fromFile = loadEnvLocal(dir).CONVEX_URL;
-  if (fromFile) return fromFile;
-  const match = env.CONVEX_DEPLOYMENT?.match(/^(?:dev|prod):(.+)$/);
+export function resolveConvexUrl(dir: string, env: EnvLike = process.env, local = loadEnvLocal(dir)): string | null {
+  const url = env.CONVEX_URL || local.CONVEX_URL;
+  if (url) return url;
+  const match = resolveDeployment(dir, env, local)?.match(/^(?:dev|prod):(.+)$/);
   return match ? `https://${match[1]}.convex.cloud` : null;
 }

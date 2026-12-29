@@ -5,7 +5,7 @@ import { CommandPalette } from "../src/shared/shell/CommandPalette";
 import { Rail } from "../src/shared/shell/Rail";
 import { TabBar } from "../src/shared/shell/TabBar";
 import { MODES } from "../src/shared/modes";
-import { captureKindFor, guessKind } from "../src/shared/shell/capture";
+import { captureKindFor } from "../src/shared/shell/capture";
 
 const convex = vi.hoisted(() => ({
   calls: new Map<string, ReturnType<typeof vi.fn>>(),
@@ -43,10 +43,9 @@ const palette = (props = {}) => {
 };
 
 describe("capture", () => {
-  it("recognizes paper hosts without matching lookalikes", () => {
-    expect(guessKind(" https://arxiv.org/abs/1", "article")).toBe("paper");
-    expect(guessKind("https://doi.org/10.1/x", "newsletter")).toBe("paper");
-    expect(guessKind("https://arxiv.org.example.com/abs/1", "article")).toBe("article");
+  it("follows the current capture tab and falls back to Article elsewhere", () => {
+    expect(captureKindFor("newsletter")).toBe("newsletter");
+    expect(captureKindFor("paper")).toBe("paper");
     expect(captureKindFor("authors")).toBe("article");
     expect(captureKindFor("insights")).toBe("insight");
   });
@@ -55,7 +54,7 @@ describe("capture", () => {
     const done = vi.fn();
     render(
       <CaptureSheet
-        seed={{ text: "https://arxiv.org/abs/123" }}
+        seed={{ text: "https://arxiv.org/abs/123v2?utm_source=mail" }}
         defaultKind="article"
         onClose={() => {}}
         onDone={done}
@@ -65,14 +64,14 @@ describe("capture", () => {
     expect(screen.getByRole("textbox")).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Process" }));
     await waitFor(() => expect(done).toHaveBeenCalledWith("paper"));
-    expect(convex.calls.get("jobs:create")).toHaveBeenCalledWith({ url: "https://arxiv.org/abs/123", type: "paper" });
+    expect(convex.calls.get("jobs:create")).toHaveBeenCalledWith({ url: "https://arxiv.org/abs/123v2", type: "paper" });
   });
 
   it("creates one job per pasted URL and waits for all of them", async () => {
     const done = vi.fn();
     render(
       <CaptureSheet
-        seed={{ text: "https://one.test, https://two.test" }}
+        seed={{ text: "https://one.test?gclid=ad, https://two.test?id=1,2&mc_cid=x" }}
         defaultKind="newsletter"
         onClose={() => {}}
         onDone={done}
@@ -82,7 +81,7 @@ describe("capture", () => {
     await waitFor(() => expect(done).toHaveBeenCalledWith("newsletter"));
     expect(convex.calls.get("jobs:create")?.mock.calls).toEqual([
       [{ url: "https://one.test", type: "newsletter" }],
-      [{ url: "https://two.test", type: "newsletter" }],
+      [{ url: "https://two.test?id=1,2", type: "newsletter" }],
     ]);
   });
 
@@ -90,7 +89,7 @@ describe("capture", () => {
     const done = vi.fn();
     render(
       <CaptureSheet
-        seed={{ text: "A quote\n\nAnother quote" }}
+        seed={{ text: "A quote\n\nAnother quote https://example.org/?q=a&igshid=1" }}
         defaultKind="insight"
         onClose={() => {}}
         onDone={done}
@@ -98,8 +97,30 @@ describe("capture", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Process" }));
     await waitFor(() => expect(done).toHaveBeenCalledWith("insight"));
-    expect(convex.calls.get("insights:add")).toHaveBeenCalledWith({ raw: "A quote\n\nAnother quote" });
+    expect(convex.calls.get("insights:add")).toHaveBeenCalledWith({
+      raw: "A quote\n\nAnother quote https://example.org/?q=a",
+    });
     expect(convex.calls.get("jobs:create")).not.toHaveBeenCalled();
+  });
+
+  it("keeps a manual kind and removes tracking from article text", async () => {
+    const done = vi.fn();
+    render(
+      <CaptureSheet
+        seed={{ text: "See https://example.org/read?v=abc&fbclid=x" }}
+        defaultKind="paper"
+        onClose={vi.fn()}
+        onDone={done}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Article" }));
+    fireEvent.click(screen.getByRole("button", { name: "Process" }));
+    await waitFor(() => expect(done).toHaveBeenCalledWith("article"));
+    expect(convex.calls.get("jobs:create")).toHaveBeenCalledWith({
+      url: "",
+      type: "article",
+      content: "See https://example.org/read?v=abc",
+    });
   });
 
   it("keeps the sheet and input when a mutation fails, then allows retry", async () => {

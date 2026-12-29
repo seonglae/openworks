@@ -57,6 +57,16 @@ async function walkPaged(t: Harness, numItems: number, status?: Doc<"insights">[
 }
 
 describe("pasting insights by hand", () => {
+  it("returns the inserted IDs in paragraph order only on request", async () => {
+    const t = withConvex();
+    const result = await t.mutation(api.insights.add, { ...auth, raw: " first\nline\n\n second ", returnIds: true });
+    expect(result.added).toBe(2);
+    const rows = await Promise.all(result.ids!.map((id) => readInsight(t, id)));
+    expect(rows.map((row) => row?.text)).toEqual(["first\nline", "second"]);
+    expect(await t.mutation(api.insights.add, { ...auth, raw: "  ", returnIds: true })).toEqual({ added: 0, ids: [] });
+    expect(await t.mutation(api.insights.add, { ...auth, raw: "last", returnIds: false })).toEqual({ added: 1 });
+  });
+
   it("makes one insight per blank-line-separated paragraph", async () => {
     const t = withConvex();
     const res = await t.mutation(api.insights.add, { ...auth, raw: "first thought\n\nsecond thought" });

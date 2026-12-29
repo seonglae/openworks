@@ -1,19 +1,15 @@
 # Getting started
 
-Openworks is one Convex deployment, one browser UI and two worker processes,
-all of them yours. Nothing here calls a service we run, because there isn't
-one.
+Openworks uses your Convex deployment, a web app and two worker processes.
 
 ## What you need
 
 - Node 22 or newer, and pnpm
-- A [Convex](https://convex.dev) account. The free tier is enough for one
-  operator.
-- At least one agent CLI already signed in: `codex`, `antigravity` or `claude`.
-  This is where every model call goes, so with none of them installed the
-  intake queue fills up and nothing leaves it.
-- Optional: a [Clerk](https://clerk.com) application, needed only when the
-  deployment becomes reachable from somewhere other than your own machine.
+- A [Convex](https://convex.dev) account
+- At least one signed-in agent CLI on the worker's PATH. Choose `codex`,
+  `agy` (Antigravity) or `claude`.
+- A [Clerk](https://clerk.com) application if you plan to use the web app
+  outside local development
 
 ## Provision the backend
 
@@ -26,10 +22,9 @@ cp .env.example .env.local
 npx convex dev --once          # creates the deployment, writes CONVEX_DEPLOYMENT
 ```
 
-The backend refuses every call until it has a service key. This is deliberate:
-the deployment URL ships inside the browser bundle, so the moment the UI is
-reachable the backend is too, by anyone who loads the page. Generate a key and
-give it to both the deployment and your shell.
+Generate a service key for the workers and the capture command. Save the
+same key on the deployment and in the checkout's `.env.local`. Keep this
+terminal open for the next step.
 
 ```bash
 KEY=$(openssl rand -hex 32)
@@ -39,40 +34,48 @@ echo "OPENWORKS_SERVICE_KEY=$KEY" >> .env.local
 
 ## Start the UI
 
-The browser reads its own environment file and `convex dev` does not write it.
-Skip this and the UI loads to a blank page.
+The browser reads its own environment file. Set `VITE_CONVEX_URL` in
+`browser/.env.local` to the `CONVEX_URL` from the checkout's `.env.local`.
 
 ```bash
 cp browser/.env.local.example browser/.env.local
-# fill in VITE_CONVEX_URL from .env.local, then, for local dev only:
+# Edit browser/.env.local to set VITE_CONVEX_URL, then run these commands.
 echo "VITE_OPENWORKS_SERVICE_KEY=$KEY" >> browser/.env.local
 
 pnpm --filter openworks-browser dev    # http://localhost:6001
 ```
 
-That last line is honoured only by a dev build served from localhost. It is
-stripped from production bundles at compile time, so it cannot leak into a
-deployed page.
+The web app uses `VITE_OPENWORKS_SERVICE_KEY` only in a local development
+build on a loopback address. For a hosted app, set up [sign-in](/docs/auth/).
 
 ## Start the workers
 
-In a second and third terminal, from the repo root:
+Run each command in a separate terminal from the Openworks folder.
 
 ```bash
 npx tsx scripts/worker.mts             # intake, chat, PR fixes
 npx tsx scripts/agent-worker.mts       # agent subscriptions
 ```
 
-Both are long-running, and started this way they stay dead once anything stops
-them. For anything but a debugging session install them as supervised jobs
-instead; see [Workers](/docs/workers/).
+Keep both processes running. See [Workers](/docs/workers/) for ways to
+restart them automatically.
 
 ## Check it works
 
-Paste an arXiv link into the Paper tab. A job appears as `pending`, a worker
-claims it, an agent CLI reads the paper and writes back a summary and a score,
-and the row settles. If it sits at `pending` forever the worker is not running;
-if it fails at `summarizing` no agent CLI was reachable on the worker's PATH.
+Paste an arXiv link into the web app and choose **Process**. You can also
+install the [capture command](/docs/intake/#capture-from-a-terminal) from
+the Openworks folder and add your first paper from any terminal.
+
+```bash
+pnpm cli:install
+openworks 'https://arxiv.org/abs/1706.03762'
+```
+
+Open the link the command prints. A new job starts as `pending` and changes
+to `summarizing` when a worker claims it. Open the finished job to see the
+summary and score. If the job stays pending, check that the intake worker
+is running against the same deployment. If it fails, check the worker log
+and confirm that an agent CLI is signed in and on the worker's PATH.
 
 ## Next
 

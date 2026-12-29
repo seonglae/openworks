@@ -121,6 +121,7 @@ processes that spend your agent quota stay where your logins already are.
 
 Newsletters, papers and articles arrive as jobs, get distilled and scored, and leave as
 one line each. The queue is triage, not reading.
+Run `pnpm cli:install` once, then [capture from any folder](docs/intake.md#capture-from-a-terminal) with `openworks <url | image | text | ->`.
 
 ### The digest
 

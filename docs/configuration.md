@@ -1,63 +1,78 @@
 # Configuration
 
-Two files and a deployment. `.env.local` is read by the workers and the MCP
-server; `browser/.env.local` is read by the browser build; and anything marked
-"deployment" also has to be set on Convex itself, which does not read either
-file:
+The workers, the MCP server and the `openworks` command read `.env.local` in
+the checkout. Start with `.env.example`. The browser reads `browser/.env.local`.
+
+Set values marked **Deployment** on Convex itself. Convex does not read your
+local files.
 
 ```bash
 npx convex env set <KEY> <VALUE>
 ```
 
-`.env.example` is the tracked template and lists everything below.
-
 ## Required
 
-| Variable                | What it does                                                                       |
-| ----------------------- | ---------------------------------------------------------------------------------- |
-| `CONVEX_DEPLOYMENT`     | your deployment, written by `npx convex dev` on first run                          |
-| `CONVEX_URL`            | the deployment's URL, instead of the name above, for a [hosted](/docs/deploy/) one |
-| `OPENWORKS_SERVICE_KEY` | the shared secret the workers and MCP present. Deployment too.                     |
+Set the service key and choose a deployment name or URL.
+
+| Variable                | What it does                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------ |
+| `CONVEX_DEPLOYMENT`     | Identifies your deployment. The Convex CLI writes it during setup.                               |
+| `CONVEX_URL`            | Points workers and the capture command directly at a [hosted deployment](/docs/deploy/).         |
+| `OPENWORKS_SERVICE_KEY` | Authenticates the workers, capture command and MCP server. Set the same value on the deployment. |
+
+For [terminal capture](/docs/intake/#capture-from-a-terminal), the command
+checks `CONVEX_URL` in the shell and then in the checkout's `.env.local`.
+If neither sets it, the command looks for `CONVEX_DEPLOYMENT` in the same
+order. The file in the folder where you run `openworks` has no effect
+unless that folder is the checkout itself.
 
 ## Locking it down
 
-| Variable                  | What it does                                                   |
-| ------------------------- | -------------------------------------------------------------- |
-| `CLERK_ISSUER_URL`        | Clerk JWT issuer. Deployment.                                  |
-| `OPENWORKS_OWNER_EMAIL`   | the owner, matched against the JWT's email claim. Preferred.   |
-| `OPENWORKS_OWNER_USER_ID` | the owner as a Clerk subject, if the template carries no email |
+| Variable                  | What it does                                                                                 |
+| ------------------------- | -------------------------------------------------------------------------------------------- |
+| `CLERK_ISSUER_URL`        | Clerk JWT issuer. Deployment.                                                                |
+| `OPENWORKS_OWNER_EMAIL`   | Matches the owner's email in the Clerk token. Takes precedence over the user ID. Deployment. |
+| `OPENWORKS_OWNER_USER_ID` | Identifies the owner by Clerk user ID when the token has no email. Deployment.               |
 
 See [Auth and sharing](/docs/auth/).
 
 ## Optional
 
-| Variable                                                            | Unset means                                                                       |
-| ------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| `OPENWORKS_DIGEST_TO`, `OPENWORKS_DIGEST_HOUR`, `OPENWORKS_APP_URL` | no digest is ever sent                                                            |
-| `GITHUB_TOKEN`                                                      | PR calls are anonymous: no private repos, and the rate limit runs out             |
-| `NOTION_OAUTH_CLIENT_ID`, `NOTION_OAUTH_CLIENT_SECRET`              | Settings offers no Notion sign-in, only a pasted integration token. Deployment    |
-| `NOTION_TOKEN`                                                      | Notion is connected only from Settings; without either, edits are not written     |
-| `NOTION_INSIGHTS_ROOT`                                              | the agent searches the whole workspace, and picks a worse page the bigger it is   |
-| `SCREENSHOT_INGEST_SECRET`                                          | the mobile ingest endpoint answers 503, so no open ingest exists by accident      |
-| `OPENALEX_MAILTO`                                                   | author lookups use the common pool instead of the polite one                      |
-| `OPENWORKS_EMBED_MODEL`                                             | related reading uses the default local model. Deployment too, with the same value |
-| `AI_PROVIDER`                                                       | the default provider order applies                                                |
-| `OUTLOOK_CALENDAR_ID`, `OUTLOOK_EXTRA_CALENDAR_IDS`                 | the sync reads the account's default calendar                                     |
-| `OPENWORKS_USAGE_RETENTION_DAYS`                                    | usage rows are kept 180 days                                                      |
-| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`            | no web push. All three are required for any. Deployment.                          |
-| `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`                      | no notifications on the [iPhone app](/docs/iphone/). Deployment.                  |
+| Variable                                                 | Unset means                                                                                                          |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `OPENWORKS_APP_URL`                                      | The capture command and digest link to `http://localhost:6001/`. Set this to the address where you open the web app. |
+| `OPENWORKS_DIGEST_TO`                                    | The worker skips digest mail.                                                                                        |
+| `OPENWORKS_DIGEST_HOUR`                                  | The worker checks for mail due from 8 a.m. local time. Set an hour from 0 to 23. A blank value means midnight.       |
+| `GITHUB_TOKEN`                                           | Convex cannot fetch pull requests from GitHub. Deployment.                                                           |
+| `NOTION_OAUTH_CLIENT_ID`, `NOTION_OAUTH_CLIENT_SECRET`   | Settings accepts a Notion integration token but hides the sign-in button. Deployment.                                |
+| `NOTION_TOKEN`                                           | Connect Notion in Settings to enable edits. Deployment.                                                              |
+| `NOTION_INSIGHTS_ROOT`                                   | The agent searches the whole workspace for a place to file an insight.                                               |
+| `SCREENSHOT_INGEST_SECRET`                               | The mobile screenshot endpoint returns HTTP 503. Deployment.                                                         |
+| `OPENALEX_MAILTO`                                        | OpenAlex author lookups use the common pool. Deployment.                                                             |
+| `OPENWORKS_EMBED_MODEL`                                  | Related reading uses the default local model. If you change it, use the same model on the worker and deployment.     |
+| `AI_PROVIDER`                                            | The intake worker reports its default provider at startup. Job type and attachments determine the order it tries.    |
+| `OUTLOOK_CALENDAR_ID`, `OUTLOOK_EXTRA_CALENDAR_IDS`      | The sync reads the account's default calendar.                                                                       |
+| `OPENWORKS_USAGE_RETENTION_DAYS`                         | Omitting this setting keeps usage data for 180 days. A blank value keeps only one day.                               |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push is off. Set all three values to enable it. Deployment.                                                      |
+| `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`           | The [iPhone app](/docs/iphone/) gets no notifications. Deployment.                                                   |
 
 ## Connectors
 
-Settings, and the onboarding on a fresh deployment, list where content comes in and where it goes: links, the iPhone app, Gmail, GitHub, Notion and Obsidian. Gmail and GitHub sign in through the `gws` and `gh` CLIs on the worker's machine. An Obsidian vault is a folder on that machine, which the worker checks for `.obsidian/`. [Workflows](/docs/workflows/) read notes from it and write notes to it; nothing else does.
+Open Settings to connect Gmail, GitHub, Notion or Obsidian. The worker
+checks Gmail and GitHub sign-in through the `gws` and `gh` commands.
+For Obsidian, choose a vault folder on the worker's machine. The worker
+checks for `.obsidian/` before a [workflow](/docs/workflows/) can read or write
+notes there.
 
-Notion connects one of two ways. A pasted internal-integration token works on any deployment. The sign-in button needs a public integration of your own: at notion.so/profile/integrations make one, set its redirect URI to `<your deployment>.convex.site/oauth/notion/callback`, and set its client id and secret as `NOTION_OAUTH_CLIENT_ID` and `NOTION_OAUTH_CLIENT_SECRET` on the deployment. `NOTION_TOKEN`, set on the deployment, is the fallback when no workspace is connected.
+For Notion, paste an internal integration token in Settings or create a
+public integration for sign-in. Set its redirect URI to
+`https://<your deployment>.convex.site/oauth/notion/callback`. Set
+`NOTION_OAUTH_CLIENT_ID` and `NOTION_OAUTH_CLIENT_SECRET` on the deployment.
+Convex uses `NOTION_TOKEN` when no workspace is connected.
 
 ## Machine-local
 
-Every one has a working default, and
-`node scripts/configure-machine.mjs` writes the same answers to
-`~/.config/openworks/config.json`, which wins over the environment.
+You can leave these settings at their defaults.
 
 | Variable                  | Default                 |
 | ------------------------- | ----------------------- |
@@ -65,16 +80,18 @@ Every one has a working default, and
 | `OPENWORKS_PROJECTS_ROOT` | the parent of this repo |
 | `OPENWORKS_PR_ROOT`       | `../PR`                 |
 
-Project directories are discovered rather than listed: any git checkout sitting
-under the projects root, slugged from its directory name. A written-in list is
-only ever right on the machine it was written on.
+Project discovery looks for Git checkouts under the projects root. To save
+the list in `~/.config/openworks/config.json`, export `CONVEX_DEPLOYMENT`
+and run `node scripts/configure-machine.mjs`. The script keeps an existing
+file. Edit its `projects` list when you add or move a checkout.
 
 ## The browser
 
-`browser/.env.local`, from `browser/.env.local.example`:
+Copy `browser/.env.local.example` to `browser/.env.local` and set the
+values for your app.
 
 | Variable                     | What it does                                                                               |
 | ---------------------------- | ------------------------------------------------------------------------------------------ |
 | `VITE_CONVEX_URL`            | the deployment the UI talks to                                                             |
-| `VITE_CLERK_PUBLISHABLE_KEY` | enables sign-in; without it the UI falls back to an unauthenticated provider               |
+| `VITE_CLERK_PUBLISHABLE_KEY` | Enables Clerk sign-in unless the local development key is in use.                          |
 | `VITE_OPENWORKS_SERVICE_KEY` | local dev only, honoured on localhost and stripped from production bundles at compile time |

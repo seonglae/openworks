@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { mutation, query, internalQuery, internalMutation } from "./_generated/server";
+import type { Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 
 // Display order: whatever still needs the user's attention comes first, then
@@ -20,19 +21,19 @@ const STATUS = v.union(
 // insight (an insight is short, at most one paragraph). A multi-line quote with
 // no internal blank line stays a single row.
 export const add = mutation({
-  args: { raw: v.string(), serviceKey: v.optional(v.string()) },
+  args: { raw: v.string(), returnIds: v.optional(v.boolean()), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const chunks = args.raw
       .split(/\n\s*\n/)
       .map((s) => s.trim())
       .filter(Boolean);
-    let added = 0;
+    const ids: Id<"insights">[] = [];
     for (const text of chunks) {
-      await ctx.db.insert("insights", { text, origin: "manual", status: "new", createdAt: Date.now() });
-      added++;
+      const id = await ctx.db.insert("insights", { text, origin: "manual", status: "new", createdAt: Date.now() });
+      ids.push(id);
     }
-    return { added };
+    return { added: ids.length, ...(args.returnIds ? { ids } : {}) };
   },
 });
 

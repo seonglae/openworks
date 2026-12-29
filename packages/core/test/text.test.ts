@@ -1,7 +1,56 @@
 import { describe, expect, it } from "vitest";
-import { truncateSafe } from "../src/text.ts";
+import { stripTrackingFromText, stripTrackingParams, truncateSafe } from "../src/text.ts";
 
 const EMOJI = "\u{1F916}"; // U+1F916, one code point, two UTF-16 code units
+
+describe("stripTrackingParams", () => {
+  it("matches whole names, including encoded, mixed-case and repeated trackers", () => {
+    const trackers = [
+      "UTM_campaign",
+      "%75tm_source",
+      "gclid",
+      "fbclid",
+      "mc_cid",
+      "mc_eid",
+      "ck_subscriber_id",
+      "igshid",
+      "igsh",
+      "ref",
+      "REF",
+      "source",
+      "r",
+      "s",
+    ];
+    const query = trackers.map((key) => `${key}=value`).join("&");
+    expect(stripTrackingParams(`https://example.org/post?${query}#part`)).toBe("https://example.org/post#part");
+    expect(stripTrackingParams(`https://example.org/post?${query}&referrer=a&sort=desc`)).toBe(
+      "https://example.org/post?referrer=a&sort=desc",
+    );
+  });
+
+  it("keeps query bytes, duplicate selectors and the entire fragment", () => {
+    const url = "https://example.org/watch?v=1&q=a%20b+c&id=a%2Fb&gclid=x&id=2&token=a=b&%zz#p?utm_id=1";
+    expect(stripTrackingParams(url)).toBe(url.replace("&gclid=x", ""));
+    expect(stripTrackingParams("https://example.org/#view?utm_source=x")).toBe(
+      "https://example.org/#view?utm_source=x",
+    );
+    expect(stripTrackingParams("https://arxiv.org/abs/1706.03762v4?utm_medium=chat")).toBe(
+      "https://arxiv.org/abs/1706.03762v4",
+    );
+  });
+
+  it("leaves site searches and tab filters usable", () => {
+    expect(stripTrackingParams("https://example.org/?s=plants&fbclid=x")).toBe("https://example.org/?s=plants");
+    const tab = "https://example.org/?tab=newsletter&source=weekly";
+    expect(stripTrackingParams(`${tab}&igshid=x`)).toBe(tab);
+  });
+
+  it("cleans links inside prose without consuming punctuation or paragraph breaks", () => {
+    expect(
+      stripTrackingFromText("Read (https://example.org/p?utm_medium=x).\n\nSee https://example.org/q?q=a&r=b!"),
+    ).toBe("Read (https://example.org/p).\n\nSee https://example.org/q?q=a!");
+  });
+});
 
 // A lone surrogate survives a round trip through a JS string but cannot be
 // encoded as UTF-8, which is exactly how this reached production: the value

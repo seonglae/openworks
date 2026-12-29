@@ -1,3 +1,5 @@
+import { stripTrackingFromText, stripTrackingParams } from "@openworks/core";
+import { captureUrls } from "@openworks/domain";
 import { useMutation } from "convex/react";
 import { X } from "lucide-react";
 import { useState } from "react";
@@ -38,17 +40,18 @@ export function CaptureSheet({
     if (kind === "insight") {
       for (const file of images ?? [])
         await addInsightImage({ imageId: await upload(await insightUploadUrl({}), file) });
-      if (input) await addInsight({ raw: input });
+      if (input) await addInsight({ raw: stripTrackingFromText(input) });
     } else {
       const imageIds: Id<"_storage">[] = [];
       for (const file of images ?? []) imageIds.push(await upload(await jobUploadUrl({}), file));
-      const tokens = input.split(/[\s,]+/).filter(Boolean);
-      if (imageIds.length === 0 && tokens.length > 1 && tokens.every((t) => /^https?:\/\//i.test(t))) {
-        for (const url of tokens) await createJob({ url, type: kind });
+      const urls = captureUrls(input);
+      if (imageIds.length === 0 && urls && urls.length > 1) {
+        for (const url of urls) await createJob({ url: stripTrackingParams(url), type: kind });
       } else {
         const isUrl = /^https?:\/\//i.test(input);
+        const value = urls?.length === 1 ? stripTrackingParams(input) : stripTrackingFromText(input);
         await createJob({
-          ...(isUrl ? { url: input } : { url: "", ...(input ? { content: input } : {}) }),
+          ...(isUrl ? { url: value } : { url: "", ...(value ? { content: value } : {}) }),
           type: kind,
           ...(imageIds.length > 0 ? { imageIds } : {}),
         });

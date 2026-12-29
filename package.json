@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "test": "vitest run",
+    "cli:install": "node scripts/install-cli.mjs",
     "worker": "tsx scripts/worker.mts",
     "agent-worker": "tsx scripts/agent-worker.mts",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json && pnpm --filter openworks-browser typecheck && tsc -p convex/tsconfig.json && tsc -p convex/tsconfig.test.json && pnpm --filter @openworks/core typecheck && pnpm --filter @openworks/domain typecheck && pnpm --filter @openworks/node typecheck && pnpm --filter @openworks/workflow typecheck && pnpm --filter openworks-site typecheck",

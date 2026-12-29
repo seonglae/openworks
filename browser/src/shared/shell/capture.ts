@@ -1,28 +1,24 @@
+import { CAPTURE_TYPES, type CaptureKind } from "@openworks/domain";
 import type { Mode } from "../types";
 
-export type CaptureKind = "newsletter" | "paper" | "article" | "insight";
+export { guessKind, type CaptureKind } from "@openworks/domain";
 
-export const CAPTURE_KINDS: { key: CaptureKind; label: string; placeholder: string; tab: Mode }[] = [
-  { key: "article", label: "Article", placeholder: "Paste article URL or text...", tab: "article" },
-  { key: "paper", label: "Paper", placeholder: "Paste arXiv URL, DOI, or paper title...", tab: "paper" },
-  { key: "newsletter", label: "Newsletter", placeholder: "Paste newsletter URL or content...", tab: "newsletter" },
-  {
-    key: "insight",
+const fields = {
+  article: { label: "Article", placeholder: "Paste article URL or text..." },
+  paper: { label: "Paper", placeholder: "Paste arXiv URL, DOI, or paper title..." },
+  newsletter: { label: "Newsletter", placeholder: "Paste newsletter URL or content..." },
+  insight: {
     label: "Insight",
     placeholder: "Paste a quote / insight — a blank line separates multiple. Or paste a screenshot.",
-    tab: "insights",
   },
-];
+};
 
-const PAPER_HOST =
-  /^https?:\/\/(www\.)?(arxiv\.org|doi\.org|openreview\.net|aclanthology\.org|proceedings\.mlr\.press|proceedings\.neurips\.cc)\//i;
-
-export function guessKind(text: string, fallback: CaptureKind): CaptureKind {
-  return PAPER_HOST.test(text.trim()) ? "paper" : fallback;
-}
+export const CAPTURE_KINDS = CAPTURE_TYPES.map((key) => ({
+  key,
+  tab: key === "insight" ? ("insights" as const) : key,
+  ...fields[key],
+}));
 
 export function captureKindFor(mode: Mode): CaptureKind {
-  if (mode === "newsletter" || mode === "paper" || mode === "article") return mode;
-  if (mode === "insights") return "insight";
-  return "article";
+  return CAPTURE_KINDS.find((kind) => kind.tab === mode)?.key ?? "article";
 }
