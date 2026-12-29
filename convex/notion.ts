@@ -406,23 +406,23 @@ export const importVocabFromNotion = action({
 
 export const approveAndExecute = action({
   args: { suggestionId: v.id("suggestions"), serviceKey: v.optional(v.string()) },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ url: string } | null> => {
     await requireOwner(ctx, args.serviceKey);
     const suggestion = await ctx.runQuery(internal.suggestions.internalGetById, { suggestionId: args.suggestionId });
     if (!suggestion) throw new Error("Suggestion not found");
+    if (suggestion.status === "rejected" || suggestion.status === "executed") return null;
 
+    const token = await notionToken(ctx);
     await ctx.runMutation(internal.suggestions.internalSetStatus, {
       suggestionId: args.suggestionId,
       status: "approved",
     });
 
-    const token = await notionToken(ctx);
-
     const cleanPageId = bareId(suggestion.pageId);
     const blocks = markdownToBlocks(suggestion.content);
     const afterBlockId = await findInsertionBlock(token, cleanPageId, suggestion.contextBefore);
 
-    await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
+    const inserted = await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
       children: blocks,
       ...(afterBlockId ? { after: afterBlockId } : {}),
     });
@@ -437,6 +437,7 @@ export const approveAndExecute = action({
     await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, {
       jobId: suggestion.jobId,
     });
+    return { url: notionUrl(cleanPageId, inserted.results?.[0]?.id) };
   },
 });
 
@@ -523,7 +524,7 @@ export const importInsightsFromNotion = action({
 // the stored markdown, anchor via contextBefore, append, mark the row placed.
 export const placeInsight = action({
   args: { insightId: v.id("insights"), serviceKey: v.optional(v.string()) },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<{ url: string }> => {
     await requireOwner(ctx, args.serviceKey);
     const insight = await ctx.runQuery(internal.insights.internalGetById, { id: args.insightId });
     if (!insight) throw new Error("Insight not found");
@@ -537,12 +538,13 @@ export const placeInsight = action({
     const blocks = markdownToBlocks(insight.notionContent);
     const afterBlockId = await findInsertionBlock(token, cleanPageId, insight.notionContextBefore);
 
-    await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
+    const inserted = await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
       children: blocks,
       ...(afterBlockId ? { after: afterBlockId } : {}),
     });
 
     await ctx.runMutation(internal.insights.internalMarkPlaced, { id: args.insightId });
+    return { url: notionUrl(cleanPageId, inserted.results?.[0]?.id) };
   },
 });
 
@@ -769,7 +771,7 @@ export async function runWorkflowNotion(
 export const markExecuted = internalMutation({
   args: { suggestionId: v.id("suggestions") },
   handler: async (ctx, args) => {
-    await ctx.db.patch(args.suggestionId, { status: "executed" });
+    await ctx.db.patch(args.suggestionId, { status: "executed", rejectReason: undefined });
   },
 });
 

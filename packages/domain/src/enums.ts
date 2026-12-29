@@ -74,6 +74,10 @@ export const JOB_STATUSES = [
 ] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
 
+// The order also assigns the keyboard shortcuts in the review controls.
+export const REJECT_REASONS = ["wrong-fact", "not-worth-it", "wrong-place", "duplicate"] as const;
+export type RejectReason = (typeof REJECT_REASONS)[number];
+
 // Statuses the pipeline is finished with: no worker will touch the job again
 // without a user action. `suggested` counts because the agent's work is done
 // and it is waiting on a human, not on a worker. Not the same as the set

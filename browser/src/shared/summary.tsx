@@ -1,17 +1,18 @@
 import { useState, useRef } from "react";
 import { useQuery, useMutation } from "convex/react";
+import type { UiLabelKey } from "@openworks/domain";
 import { api } from "../../../convex/_generated/api";
 import type { Id, Doc } from "../../../convex/_generated/dataModel";
 import { X, BookOpen, ScrollText, ExternalLink, Loader2, Send } from "lucide-react";
 import { Md } from "../components/markdown";
 import { AgentIcon } from "../AgentIcons";
 import { BlockSkeleton } from "./ui";
+import { useUiText } from "./useUiText.ts";
 
 // ── Summary View ───────────────────────────────────────────────────────
 
-// Pull an arxiv (or alphaxiv) abs/pdf URL out of a summary so newsletter
-// readers can promote a paper into the paper queue with one click. Matches
-// the canonical paper-id forms; ignores forum/category landing pages.
+// Recognize paper links in newsletter summaries so they can go straight
+// into the paper queue. Skip forum and category pages.
 const ARXIV_URL_RE = /(https?:\/\/(?:www\.)?(?:arxiv|alphaxiv)\.org\/(?:abs|pdf)\/[\w.\-]+(?:v\d+)?)/i;
 
 function extractArxivUrl(s: { url?: string; summary?: string }): string | null {
@@ -34,6 +35,7 @@ function isPaperUrl(url: string): boolean {
 }
 
 export function SummaryView({ jobId, jobType }: { jobId: Id<"jobs">; jobType?: string }) {
+  const { t } = useUiText();
   const summaries = useQuery(api.summaries.listByJob, { jobId });
   const removeSummary = useMutation(api.summaries.remove);
   const createPaperJob = useMutation(api.jobs.create);
@@ -45,7 +47,7 @@ export function SummaryView({ jobId, jobType }: { jobId: Id<"jobs">; jobType?: s
   }
 
   if (summaries.length === 0) {
-    return <div className="text-ink-3 mono py-8">Waiting for summaries from Claude Code...</div>;
+    return <div className="text-ink-3 mono py-8">{t("waitingSummary")}</div>;
   }
 
   return (
@@ -53,18 +55,11 @@ export function SummaryView({ jobId, jobType }: { jobId: Id<"jobs">; jobType?: s
       {summaries.map((s, i) => (
         <div
           key={s._id}
-          className={`${i < summaries.length - 1 ? "ruled" : ""} py-4 anim d${Math.min(i + 1, 6)} group/summary relative`}
+          className={`${i < summaries.length - 1 ? "ruled" : ""} py-4 anim d${Math.min(i + 1, 6)} break-words`}
         >
-          <button
-            onClick={() => removeSummary({ summaryId: s._id })}
-            className="absolute -right-14 top-4 p-1 text-ink-4 hover:text-rust opacity-0 group-hover/summary:opacity-100 transition-all"
-            title="Delete summary"
-          >
-            <X size={12} />
-          </button>
-          <div className="flex items-baseline gap-2 mb-1.5">
+          <div className="flex items-center gap-2 mb-1.5">
             <span className="mono text-ink-3 text-xs">#{s.index + 1}</span>
-            <h3 className="serif text-lg leading-snug flex-1">{s.title}</h3>
+            <h3 className="serif text-lg leading-snug flex-1 min-w-0">{s.title}</h3>
             {(() => {
               // Promotion is valid from any job type to any OTHER type;
               // promoting into the queue the item already lives in is not.
@@ -96,10 +91,10 @@ export function SummaryView({ jobId, jobType }: { jobId: Id<"jobs">; jobType?: s
                     className={`shrink-0 self-center mono text-[11px] tracking-wider px-2 py-0.5 transition-colors flex items-center gap-1 ${
                       pushed ? "text-ink-4 cursor-default" : "text-rust hover:bg-rust-dim"
                     } rounded-full`}
-                    title={pushed ? "Queued in Paper tab" : "Queue as paper job (downloads PDF + extracts full text)"}
+                    title={t(pushed ? "paperQueued" : "queuePaper")}
                   >
                     <BookOpen size={10} />
-                    {pushed ? "Queued" : "→ Paper"}
+                    {pushed ? t("queued") : `→ ${t("paper")}`}
                   </button>
                 );
               }
@@ -129,22 +124,25 @@ export function SummaryView({ jobId, jobType }: { jobId: Id<"jobs">; jobType?: s
                   className={`shrink-0 self-center mono text-[11px] tracking-wider px-2 py-0.5 transition-colors flex items-center gap-1 ${
                     pushed ? "text-ink-4 cursor-default" : "text-slate hover:bg-slate-dim"
                   } rounded-full`}
-                  title={
-                    pushed
-                      ? "Queued in Article tab"
-                      : "Queue as article job (fetches the URL + summarizes the full body)"
-                  }
+                  title={t(pushed ? "articleQueued" : "queueArticle")}
                 >
                   <ScrollText size={10} />
-                  {pushed ? "Queued" : "→ Article"}
+                  {pushed ? t("queued") : `→ ${t("article")}`}
                 </button>
               );
             })()}
             {s.provider && (
-              <span className="shrink-0 self-center" title={`written by ${s.provider}`}>
+              <span className="inline-flex shrink-0 items-center" title={t("writtenBy", s.provider)}>
                 <AgentIcon provider={s.provider} size={12} />
               </span>
             )}
+            <button
+              onClick={() => removeSummary({ summaryId: s._id })}
+              className="inline-flex shrink-0 items-center p-2 text-ink-4 hover:text-rust transition-colors"
+              title={t("deleteSummary")}
+            >
+              <X size={12} />
+            </button>
           </div>
           <div className="flex items-center gap-2 mb-2 flex-wrap">
             <span className="chip text-slate">{s.category}</span>
@@ -181,6 +179,7 @@ export function SummaryView({ jobId, jobType }: { jobId: Id<"jobs">; jobType?: s
 function ScoreRadar({ axes }: { axes: { label: string; value: number }[] }) {
   // N axes around a regular polygon; score normalized to /10. Pure SVG,
   // no chart lib. Compact so it sits next to the score grid.
+  const { t } = useUiText();
   const SIZE = 130;
   const cx = SIZE / 2;
   const cy = SIZE / 2;
@@ -194,7 +193,7 @@ function ScoreRadar({ axes }: { axes: { label: string; value: number }[] }) {
   const grid = [0.25, 0.5, 0.75, 1];
   const scorePoly = polyPath(axes.map((a) => (a.value / 10) * R));
   return (
-    <svg width={SIZE} height={SIZE} className="shrink-0" aria-label="score radar">
+    <svg width={SIZE} height={SIZE} className="shrink-0" aria-label={t("scoreRadar")}>
       {grid.map((g) => (
         <polygon
           key={g}
@@ -248,7 +247,40 @@ function ScoreRadar({ axes }: { axes: { label: string; value: number }[] }) {
   );
 }
 
+function ReviewScores({
+  criteria,
+  overall,
+  confidence,
+}: {
+  criteria: [UiLabelKey, string, number][];
+  overall: number;
+  confidence?: number;
+}) {
+  const { t, lang } = useUiText();
+  return (
+    <div className="flex flex-wrap items-start gap-3">
+      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 mono text-[11px] text-ink-3 flex-1 min-w-48">
+        {criteria.map(([key, , value]) => (
+          <span key={key}>
+            <span className="text-ink-4">{t(key)}</span> {value}
+          </span>
+        ))}
+        <span className="text-ink-2">
+          <span className="text-ink-4">{t("overall")}</span> <b>{overall}</b>
+        </span>
+        {typeof confidence === "number" && (
+          <span>
+            <span className="text-ink-4">{t("confidence")}</span> {confidence}
+          </span>
+        )}
+      </div>
+      <ScoreRadar axes={criteria.map(([key, short, value]) => ({ label: lang === "ko" ? t(key) : short, value }))} />
+    </div>
+  );
+}
+
 function PeerReviewBlock({ s }: { s: Doc<"summaries"> }) {
+  const { t } = useUiText();
   if (!s.researchLevel && !s.scores && !s.articleScores && !s.priorWork && !s.reasoning) return null;
   const scores = s.scores;
   const aScores = s.articleScores;
@@ -256,98 +288,46 @@ function PeerReviewBlock({ s }: { s: Doc<"summaries"> }) {
     <div className="mt-2 mb-3 border-t border-rule-light pt-2 space-y-2">
       {s.researchLevel && (
         <div className="flex items-baseline gap-2">
-          <span className="mono text-[11px] tracking-wider text-ink-4">Research Level</span>
+          <span className="mono text-[11px] tracking-wider text-ink-4">{t("researchLevel")}</span>
           <span className="mono text-xs text-rust">{s.researchLevel}</span>
         </div>
       )}
       {aScores?.verdict && (
         <div className="flex items-baseline gap-2">
-          <span className="mono text-[11px] tracking-wider text-ink-4">Verdict</span>
+          <span className="mono text-[11px] tracking-wider text-ink-4">{t("verdict")}</span>
           <span className="mono text-xs text-rust">{aScores.verdict}</span>
         </div>
       )}
       {scores && (
-        <div className="flex items-start gap-3">
-          <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 mono text-[11px] text-ink-3 flex-1">
-            <span>
-              <span className="text-ink-4">Soundness</span> {scores.soundness}
-            </span>
-            <span>
-              <span className="text-ink-4">Originality</span> {scores.originality}
-            </span>
-            <span>
-              <span className="text-ink-4">Experiments</span> {scores.experiments}
-            </span>
-            <span>
-              <span className="text-ink-4">Clarity</span> {scores.clarity}
-            </span>
-            <span>
-              <span className="text-ink-4">Impact</span> {scores.impact}
-            </span>
-            <span>
-              <span className="text-ink-4">Significance</span> {scores.significance}
-            </span>
-            <span className="text-ink-2">
-              <span className="text-ink-4">Overall</span> <b>{scores.overall}</b>
-            </span>
-            {typeof scores.confidence === "number" && (
-              <span>
-                <span className="text-ink-4">Conf</span> {scores.confidence}
-              </span>
-            )}
-          </div>
-          <ScoreRadar
-            axes={[
-              { label: "Sound", value: scores.soundness },
-              { label: "Orig", value: scores.originality },
-              { label: "Exp", value: scores.experiments },
-              { label: "Clr", value: scores.clarity },
-              { label: "Imp", value: scores.impact },
-              { label: "Sig", value: scores.significance },
-            ]}
-          />
-        </div>
+        <ReviewScores
+          overall={scores.overall}
+          confidence={scores.confidence}
+          criteria={[
+            ["soundness", "Sound", scores.soundness],
+            ["originality", "Orig", scores.originality],
+            ["experiments", "Exp", scores.experiments],
+            ["clarity", "Clr", scores.clarity],
+            ["impact", "Imp", scores.impact],
+            ["significance", "Sig", scores.significance],
+          ]}
+        />
       )}
       {aScores && (
-        <div className="flex items-start gap-3">
-          <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 mono text-[11px] text-ink-3 flex-1">
-            <span>
-              <span className="text-ink-4">Evidence</span> {aScores.evidence}
-            </span>
-            <span>
-              <span className="text-ink-4">Logic</span> {aScores.logic}
-            </span>
-            <span>
-              <span className="text-ink-4">Objectivity</span> {aScores.objectivity}
-            </span>
-            <span>
-              <span className="text-ink-4">Novelty</span> {aScores.novelty}
-            </span>
-            <span>
-              <span className="text-ink-4">Clarity</span> {aScores.clarity}
-            </span>
-            <span>
-              <span className="text-ink-4">Impact</span> {aScores.impact}
-            </span>
-            <span className="text-ink-2">
-              <span className="text-ink-4">Overall</span> <b>{aScores.overall}</b>
-            </span>
-          </div>
-          <ScoreRadar
-            axes={[
-              { label: "Evid", value: aScores.evidence },
-              { label: "Logic", value: aScores.logic },
-              { label: "Obj", value: aScores.objectivity },
-              { label: "Nov", value: aScores.novelty },
-              { label: "Clr", value: aScores.clarity },
-              { label: "Imp", value: aScores.impact },
-            ]}
-          />
-        </div>
+        <ReviewScores
+          overall={aScores.overall}
+          criteria={[
+            ["evidence", "Evid", aScores.evidence],
+            ["logic", "Logic", aScores.logic],
+            ["objectivity", "Obj", aScores.objectivity],
+            ["novelty", "Nov", aScores.novelty],
+            ["clarity", "Clr", aScores.clarity],
+            ["impact", "Imp", aScores.impact],
+          ]}
+        />
       )}
       {s.priorWork && s.priorWork.length > 0 && (
         <div>
-          <div className="mono text-[11px] tracking-wider text-ink-4 mb-1">Prior work</div>
+          <div className="mono text-[11px] tracking-wider text-ink-4 mb-1">{t("priorWork")}</div>
           <ul className="space-y-0.5">
             {s.priorWork.map((p, i) => (
               <li key={i} className="text-xs text-ink-2">
@@ -360,7 +340,7 @@ function PeerReviewBlock({ s }: { s: Doc<"summaries"> }) {
       )}
       {s.reasoning && (
         <div>
-          <div className="mono text-[11px] tracking-wider text-ink-4 mb-1">Reasoning</div>
+          <div className="mono text-[11px] tracking-wider text-ink-4 mb-1">{t("reasoning")}</div>
           <div className="text-xs text-ink-2 leading-relaxed">{s.reasoning}</div>
         </div>
       )}
@@ -371,6 +351,7 @@ function PeerReviewBlock({ s }: { s: Doc<"summaries"> }) {
 // ── Followup Chat ─────────────────────────────────────────────────────
 
 export function FollowupChat({ jobId }: { jobId: Id<"jobs"> }) {
+  const { t } = useUiText();
   const chats = useQuery(api.chats.listByJob, { jobId });
   const sendChat = useMutation(api.chats.send);
   const [input, setInput] = useState("");
@@ -404,7 +385,7 @@ export function FollowupChat({ jobId }: { jobId: Id<"jobs"> }) {
               onClick={() => setShowAll(true)}
               className="mono text-[11px] text-ink-4 hover:text-ink-3 transition-colors"
             >
-              Show {chats.length - VISIBLE_COUNT} earlier messages
+              {t("earlierMessages", chats.length - VISIBLE_COUNT)}
             </button>
           )}
           {(visibleChats || []).map((c) => (
@@ -413,7 +394,7 @@ export function FollowupChat({ jobId }: { jobId: Id<"jobs"> }) {
               className={`flex ${c.role === "user" ? "justify-end" : "justify-start"} items-start gap-1.5`}
             >
               {c.role === "assistant" && c.provider && (
-                <span className="shrink-0 mt-2.5" title={`reply by ${c.provider}`}>
+                <span className="shrink-0 mt-2.5" title={t("replyBy", c.provider)}>
                   <AgentIcon provider={c.provider} size={12} />
                 </span>
               )}
@@ -431,7 +412,7 @@ export function FollowupChat({ jobId }: { jobId: Id<"jobs"> }) {
           {waiting && (
             <div className="flex items-center gap-2 text-ink-3 mono text-xs">
               <Loader2 size={12} className="animate-spin" />
-              thinking...
+              {t("thinking")}
             </div>
           )}
           <div ref={bottomRef} />
@@ -453,11 +434,12 @@ export function FollowupChat({ jobId }: { jobId: Id<"jobs"> }) {
             el.style.height = "auto";
             el.style.height = Math.min(el.scrollHeight, 120) + "px";
           }}
-          placeholder={waiting ? "Waiting for response..." : "Ask a followup question... (Shift+Enter for newline)"}
-          className="flex-1 bg-transparent outline-none text-ink placeholder:text-ink-4 mono text-xs py-1.5 border-b border-rule-light focus:border-rust transition-colors resize-none overflow-hidden"
+          placeholder={t(waiting ? "waitingReply" : "askFollowup")}
+          className="min-w-0 flex-1 bg-transparent outline-none text-ink placeholder:text-ink-4 mono text-xs py-1.5 border-b border-rule-light focus:border-rust transition-colors resize-none overflow-hidden"
         />
         <button
           type="submit"
+          aria-label={t("send")}
           disabled={!input.trim() || waiting === true}
           className="p-1.5 text-ink-3 hover:text-rust disabled:opacity-30 transition-colors"
         >

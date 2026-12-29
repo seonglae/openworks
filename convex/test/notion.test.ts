@@ -1,5 +1,63 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../_generated/api";
+import { auth, withConvex } from "./harness.setup.ts";
 import { anchorNeedle, blockSearchText, resolveAnchorIndex } from "../notion";
+
+describe("links after applying a Notion edit", () => {
+  beforeEach(() => {
+    vi.stubEnv("NOTION_TOKEN", "test-token");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ results: [{ id: "block-1" }, { id: "block-2" }] })),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("links to the first new block once and skips an already resolved edit", async () => {
+    const t = withConvex();
+    const suggestionId = await t.run(async (ctx) => {
+      const jobId = await ctx.db.insert("jobs", { type: "newsletter", url: "", createdAt: 1, status: "suggested" });
+      return ctx.db.insert("suggestions", {
+        jobId,
+        status: "pending",
+        summaryIndex: 0,
+        topic: "Topic",
+        pageName: "Notes",
+        pageId: "page-1",
+        pageUrl: "",
+        action: "append",
+        content: "First\nSecond",
+      });
+    });
+    const apply = () => t.action(api.notion.approveAndExecute, { ...auth, suggestionId });
+    expect(await apply()).toEqual({ url: "https://www.notion.so/page1#block1" });
+    expect(await apply()).toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("links to the page when the placement response has no block id", async () => {
+    const t = withConvex();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ results: [] }));
+    const insightId = await t.run((ctx) =>
+      ctx.db.insert("insights", {
+        origin: "manual",
+        text: "Note",
+        status: "suggested",
+        createdAt: 1,
+        notionPageId: "page-2",
+        notionContent: "Note",
+      }),
+    );
+    expect(await t.action(api.notion.placeInsight, { ...auth, insightId })).toEqual({
+      url: "https://www.notion.so/page2",
+    });
+    expect((await t.run((ctx) => ctx.db.get(insightId)))?.status).toBe("placed");
+  });
+});
 
 // A suggestion's contextBefore is markdown, produced by fetchPageAsMarkdown.
 // The insertion anchor is looked up against live Notion blocks. Those are two

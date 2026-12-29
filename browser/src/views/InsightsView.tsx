@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { RejectReason } from "@openworks/domain";
 import { useQuery, useMutation, useAction, usePaginatedQuery } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id, Doc } from "../../../convex/_generated/dataModel";
@@ -6,6 +7,9 @@ import { ChevronRight } from "lucide-react";
 import { AgentIcon } from "../AgentIcons";
 import { useInfiniteScroll } from "../shared/hooks";
 import { OFFSCREEN_SKIP, PaginationFooter } from "../shared/ui";
+import { useNotionTab } from "../shared/useNotionTab.tsx";
+import { RejectReasonPicker } from "../shared/RejectReasonPicker.tsx";
+import { useUiText } from "../shared/useUiText.ts";
 
 function InsightImage({ id }: { id: Id<"insights"> }) {
   const url = useQuery(api.insights.imageUrl, { id });
@@ -23,12 +27,13 @@ const INSIGHT_STATUS_STYLE: Record<string, string> = {
 
 type InsightStatus = Doc<"insights">["status"];
 
-function InsightStatusPill({ status }: { status: string }) {
+function InsightStatusPill({ status }: { status: InsightStatus }) {
+  const { t } = useUiText();
   return (
     <span
       className={`mono text-[10px] tracking-wider px-1.5 py-0.5 rounded-full shrink-0 ${INSIGHT_STATUS_STYLE[status] ?? "text-ink-4"}`}
     >
-      {status}
+      {t(`status.${status}`)}
     </span>
   );
 }
@@ -36,6 +41,7 @@ function InsightStatusPill({ status }: { status: string }) {
 const INSIGHTS_PAGE = 25;
 
 export function InsightsView() {
+  const { t } = useUiText();
   const [statusFilter, setStatusFilter] = useState<InsightStatus | null>(null);
   const {
     results: rows,
@@ -50,6 +56,7 @@ export function InsightsView() {
   const genUrl = useMutation(api.insights.generateUploadUrl);
   const removeInsight = useMutation(api.insights.remove);
   const setStatus = useMutation(api.insights.setStatus);
+  const { openNotion, notionLink } = useNotionTab();
   const placeInsight = useAction(api.notion.placeInsight);
   const importFromNotion = useAction(api.notion.importInsightsFromNotion);
 
@@ -113,12 +120,20 @@ export function InsightsView() {
   const doPlace = async (id: Id<"insights">) => {
     setBusy(id);
     try {
-      await placeInsight({ insightId: id });
-      setMsg("placed into Notion");
+      await openNotion(() => placeInsight({ insightId: id }));
+      setMsg(t("placed"));
     } catch (e) {
-      setMsg(`place failed: ${String((e as Error).message).slice(0, 80)}`);
+      setMsg(`${t("notionFailed")} ${String((e as Error).message).slice(0, 80)}`);
     } finally {
       setBusy(null);
+    }
+  };
+
+  const dismiss = async (id: Id<"insights">, reason?: RejectReason) => {
+    try {
+      await setStatus({ id, status: "dismissed", ...(reason ? { reason } : {}) });
+    } catch {
+      setMsg(t("decisionFailed"));
     }
   };
 
@@ -169,6 +184,7 @@ export function InsightsView() {
             />
           </label>
           {msg && <span className="mono text-[11px] text-sage">{msg}</span>}
+          {notionLink}
         </div>
         <details className="mt-2">
           <summary className="mono text-[11px] tracking-wider text-ink-4 hover:text-rust cursor-pointer">
@@ -204,7 +220,7 @@ export function InsightsView() {
                 statusFilter === s ? "droplet text-rust" : "text-ink-4 hover:text-ink-3"
               }`}
             >
-              {s ?? "all"} {n}
+              {s ? t(`status.${s}`) : t("all")} {n}
             </button>
           );
         })}
@@ -223,10 +239,10 @@ export function InsightsView() {
                 <span
                   className={`flex-1 min-w-0 text-[13px] text-ink break-words ${open ? "whitespace-pre-line" : "line-clamp-2"}`}
                 >
-                  {it.text || "[image] awaiting extraction…"}
+                  {it.text || t("extracting")}
                 </span>
                 {it.provider && (
-                  <span className="mt-1 shrink-0 flex items-center" title={`enriched by ${it.provider}`}>
+                  <span className="mt-1 shrink-0 flex items-center" title={t("processedBy", it.provider)}>
                     <AgentIcon provider={it.provider} size={11} />
                   </span>
                 )}
@@ -258,7 +274,7 @@ export function InsightsView() {
                         onClick={() => setStatus({ id: it._id, status: "new" })}
                         className="mono text-[11px] tracking-wider text-ink-4 hover:text-rust"
                       >
-                        retry
+                        {t("retry")}
                       </button>
                     </div>
                   )}
@@ -278,41 +294,44 @@ export function InsightsView() {
                           </a>
                         </div>
                         {it.notionContent && (
-                          <pre className="mono text-[11px] text-ink-2 whitespace-pre-wrap mt-1">{it.notionContent}</pre>
+                          <pre className="mono text-[11px] text-ink-2 whitespace-pre-wrap break-words mt-1">
+                            {it.notionContent}
+                          </pre>
                         )}
-                        <div className="flex gap-2 mt-2">
+                        <div className="flex flex-wrap gap-2 mt-2">
                           <button
                             onClick={() => doPlace(it._id)}
                             disabled={busy === it._id}
                             className="droplet px-3 py-1 mono text-[11px] tracking-wider text-rust disabled:opacity-40"
                           >
-                            {busy === it._id ? "placing…" : "place"}
+                            {t(busy === it._id ? "placing" : "place")}
                           </button>
-                          <button
-                            onClick={() => setStatus({ id: it._id, status: "dismissed" })}
-                            className="mono text-[11px] tracking-wider text-ink-4 hover:text-rust"
+                          <RejectReasonPicker
+                            disabled={busy === it._id}
+                            onReject={(reason) => dismiss(it._id, reason)}
+                            className="px-2 py-1.5 mono text-[11px] tracking-wider text-ink-4 hover:text-rust"
                           >
-                            dismiss
-                          </button>
+                            {t("dismiss")}
+                          </RejectReasonPicker>
                         </div>
                       </div>
                     ) : (
                       <div className="flex items-center gap-2">
                         <span className="mono text-[11px] text-ink-4 break-words">
-                          no fitting Notion page{it.notionReason ? `: ${it.notionReason}` : ""}
+                          {t("noPage")} {it.notionReason}
                         </span>
                         <button
-                          onClick={() => setStatus({ id: it._id, status: "dismissed" })}
+                          onClick={() => dismiss(it._id)}
                           className="mono text-[11px] tracking-wider text-ink-4 hover:text-rust"
                         >
-                          dismiss
+                          {t("dismiss")}
                         </button>
                       </div>
                     ))}
 
                   {it.status === "placed" && (
                     <div className="mono text-[11px] text-sage">
-                      ✓ placed
+                      ✓ {t("status.placed")}
                       {it.notionPageUrl && (
                         <>
                           {" → "}
@@ -328,7 +347,7 @@ export function InsightsView() {
                     onClick={() => removeInsight({ id: it._id })}
                     className="mono text-[10px] tracking-wider text-ink-4 hover:text-rust"
                   >
-                    delete
+                    {t("delete")}
                   </button>
                 </div>
               )}

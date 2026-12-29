@@ -11,6 +11,7 @@ const VOCABULARIES = [
   "RESEARCH_KINDS",
   "JOB_TYPES",
   "JOB_STATUSES",
+  "REJECT_REASONS",
   "PAPER_SOURCES",
 ] as const;
 
@@ -45,6 +46,7 @@ describe("vocabularies", () => {
     ]);
     expect(domain.AGENT_RUN_STATUSES).toEqual(["pending", "running", "workflow", "done", "error"]);
     expect(domain.JOB_TYPES).toEqual(["newsletter", "paper", "article", "pr-fix"]);
+    expect(domain.REJECT_REASONS).toEqual(["wrong-fact", "not-worth-it", "wrong-place", "duplicate"]);
     expect(domain.PAPER_SOURCES).toEqual(["arxiv", "openreview", "manual", "bibtex"]);
   });
 

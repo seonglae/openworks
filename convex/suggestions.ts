@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
+import { rejectReason } from "./validators.ts";
 
 // Reaching a successful terminal owes the same bookkeeping jobs.updateStatus
 // does: drop the error a previous failed attempt left behind, so the UI does not
@@ -75,13 +76,17 @@ export const updateStatus = mutation({
   args: {
     suggestionId: v.id("suggestions"),
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("executed")),
+    reason: v.optional(rejectReason),
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const s = await ctx.db.get(args.suggestionId);
     if (!s) return;
-    await ctx.db.patch(args.suggestionId, { status: args.status });
+    await ctx.db.patch(args.suggestionId, {
+      status: args.status,
+      rejectReason: args.status === "rejected" ? args.reason : undefined,
+    });
     if (args.status === "rejected" || args.status === "executed") {
       await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, { jobId: s.jobId });
     }
@@ -105,7 +110,7 @@ export const approveAll = mutation({
 });
 
 export const rejectAll = mutation({
-  args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
+  args: { jobId: v.id("jobs"), reason: v.optional(rejectReason), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const suggestions = await ctx.db
@@ -114,7 +119,7 @@ export const rejectAll = mutation({
       .collect();
     for (const s of suggestions) {
       if (s.status === "pending") {
-        await ctx.db.patch(s._id, { status: "rejected" });
+        await ctx.db.patch(s._id, { status: "rejected", rejectReason: args.reason });
       }
     }
     await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, { jobId: args.jobId });
@@ -142,7 +147,7 @@ export const markExecuted = mutation({
     // unresolved suggestion.
     const s = await ctx.db.get(args.suggestionId);
     if (!s) return;
-    await ctx.db.patch(args.suggestionId, { status: "executed" });
+    await ctx.db.patch(args.suggestionId, { status: "executed", rejectReason: undefined });
     await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, { jobId: s.jobId });
   },
 });
@@ -171,7 +176,7 @@ export const internalSetStatus = internalMutation({
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("executed")),
   },
   handler: async (ctx, args) => {
-    await ctx.db.patch(args.suggestionId, { status: args.status });
+    await ctx.db.patch(args.suggestionId, { status: args.status, rejectReason: undefined });
   },
 });
 

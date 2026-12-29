@@ -20,7 +20,7 @@ import {
   WORKFLOW_RUN_STATUSES,
   WORKFLOW_STEP_STATUSES,
 } from "@openworks/domain";
-import { agentTargetType, literals, workflowAttachment } from "./validators";
+import { agentTargetType, literals, rejectReason, workflowAttachment } from "./validators.ts";
 
 // The table definitions are what Convex enforces on every write, so they read
 // from the same vocabularies the mutation validators do. Spelled out here
@@ -452,6 +452,7 @@ export default defineSchema({
     contextBefore: v.optional(v.string()),
     contextAfter: v.optional(v.string()),
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("executed")),
+    rejectReason: v.optional(rejectReason),
   })
     .index("by_jobId", ["jobId"])
     .index("by_status", ["status"]),
@@ -1245,6 +1246,7 @@ export default defineSchema({
       v.literal("dismissed"),
       v.literal("error"),
     ),
+    rejectReason: v.optional(rejectReason),
     error: v.optional(v.string()),
     placedAt: v.optional(v.number()),
     createdAt: v.number(),

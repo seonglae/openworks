@@ -168,6 +168,31 @@ describe("listing suggestions", () => {
 });
 
 describe("triaging a single suggestion", () => {
+  it("keeps the reason only while the edit is rejected", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    await t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions: [suggestion(0)] });
+    const [suggestionId] = await suggestionIds(t, jobId);
+    const read = () => t.query(internal.suggestions.internalGetById, { suggestionId });
+    await t.mutation(api.suggestions.updateStatus, { ...auth, suggestionId, status: "rejected", reason: "wrong-fact" });
+    expect(await read()).toMatchObject({ status: "rejected", rejectReason: "wrong-fact" });
+    await setStatus(t, suggestionId, "pending");
+    expect(await read()).not.toHaveProperty("rejectReason");
+  });
+
+  it("refuses an unknown reason for either rejection before changing anything", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    await t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions: [suggestion(0)] });
+    const [suggestionId] = await suggestionIds(t, jobId);
+    const reason = "other" as never;
+    await expect(
+      t.mutation(api.suggestions.updateStatus, { ...auth, suggestionId, status: "rejected", reason }),
+    ).rejects.toThrow();
+    await expect(t.mutation(api.suggestions.rejectAll, { ...auth, jobId, reason })).rejects.toThrow();
+    expect(await statuses(t, jobId)).toEqual(["pending"]);
+  });
+
   it("keeps the job open while an approved suggestion is still waiting to execute", async () => {
     const t = withConvex();
     const jobId = await seedJob(t);
@@ -183,6 +208,9 @@ describe("triaging a single suggestion", () => {
     await t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions: [suggestion(0)] });
     const [id] = await suggestionIds(t, jobId);
     await setStatus(t, id, "rejected");
+    expect(await t.query(internal.suggestions.internalGetById, { suggestionId: id })).not.toHaveProperty(
+      "rejectReason",
+    );
     expect((await readJob(t, jobId))?.status).toBe("done");
   });
 
@@ -242,6 +270,33 @@ describe("triaging a single suggestion", () => {
 });
 
 describe("triaging every suggestion at once", () => {
+  it("records one reason on all pending edits and preserves existing decisions", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    await t.mutation(api.suggestions.addBatch, {
+      ...auth,
+      jobId,
+      suggestions: [suggestion(0), suggestion(1), suggestion(2), suggestion(3)],
+    });
+    const [first, second] = await suggestionIds(t, jobId);
+    await t.mutation(api.suggestions.updateStatus, {
+      ...auth,
+      suggestionId: first,
+      status: "rejected",
+      reason: "duplicate",
+    });
+    await setStatus(t, second, "executed");
+    await t.mutation(api.suggestions.rejectAll, { ...auth, jobId, reason: "not-worth-it" });
+    const rows = await t.query(api.suggestions.listByJob, { ...auth, jobId });
+    expect(rows.map((s) => [s.status, s.rejectReason])).toEqual([
+      ["rejected", "duplicate"],
+      ["executed", undefined],
+      ["rejected", "not-worth-it"],
+      ["rejected", "not-worth-it"],
+    ]);
+    expect((await readJob(t, jobId))?.status).toBe("done");
+  });
+
   it("promotes only the pending rows and leaves already-triaged ones as they are", async () => {
     const t = withConvex();
     const jobId = await seedJob(t);
@@ -271,6 +326,9 @@ describe("triaging every suggestion at once", () => {
     await t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions: [suggestion(0), suggestion(1)] });
     await t.mutation(api.suggestions.rejectAll, { ...auth, jobId });
     expect(await statuses(t, jobId)).toEqual(["rejected", "rejected"]);
+    for (const row of await t.query(api.suggestions.listByJob, { ...auth, jobId })) {
+      expect(row).not.toHaveProperty("rejectReason");
+    }
     expect((await readJob(t, jobId))?.status).toBe("done");
   });
 

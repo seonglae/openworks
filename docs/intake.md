@@ -1,7 +1,13 @@
 # Intake
 
-Save a link, text or a screenshot to your queue. Open the job to see the
+Save a link, text or a screenshot to your queue. Open the item to see the
 summary when it is ready. Short notes and quotes can go straight to Insights.
+
+In the web app choose **Add** or press **C**. Pick Newsletter, Paper, Article or
+Insight, then paste a link, text or a screenshot and choose **Process**. A link to
+a paper is recognised by itself, and several links at once make one item each.
+You can also [use a terminal](#capture-from-a-terminal), the
+[iPhone app](/docs/iphone/) or [a shortcut](/docs/iphone/#screenshots-from-a-shortcut).
 
 ## Capture from a terminal
 
@@ -58,41 +64,91 @@ address.
 
 ## The pipeline
 
-In the web app, paste outside a text field or press `c` to open the capture
-sheet. Check the selected type and choose **Process**. The sheet starts
-with the current tab where possible and recognises a pasted paper link.
+Each item starts as a pending job. A [worker](/docs/workers/) claims the job
+by changing its status to **summarizing**. It asks an agent to read the source
+and save the result in Openworks. For papers, the worker tries to get the full
+text. Check the summary for a note if the agent could only read the abstract.
 
-1. A new job appears as `pending`.
-2. A worker claims it by changing its status to `summarizing`. A second
-   worker cannot claim the same pending job.
-3. For a paper link, the worker tries to fetch the PDF and extract the text.
-   It can leave downloaded files and text in the checkout's `tmp/` folder.
-4. An agent CLI reads the source and saves the result. If processing fails,
-   check the error on the job and the worker log before retrying.
+If an item stays pending, check that the worker is running. If it shows an
+error, check the message and the worker log. **Re-process** deletes the
+item's summaries and suggested edits before starting again. It leaves changes
+already made in Notion in place.
 
 ## Types
 
-| Type         | Source                                                  | What comes back                           |
-| ------------ | ------------------------------------------------------- | ----------------------------------------- |
-| `newsletter` | a link, pasted content or an unread email               | a summary of each link                    |
-| `paper`      | arXiv, OpenReview, DOI, a pasted title, or a screenshot | summary, scores, keywords, related papers |
-| `article`    | a link, text, a screenshot or a feed entry              | summary, category, score                  |
-| `insight`    | a quote, note or screenshot                             | a separate entry in Insights              |
-| `pr-fix`     | the PR queue                                            | a diff, dispatched to `codex` first       |
+| Type         | Source                                              | What you get                                               |
+| ------------ | --------------------------------------------------- | ---------------------------------------------------------- |
+| `newsletter` | Link, text, screenshot or a message from Mailbox    | Summaries of individual entries and possible edits         |
+| `paper`      | Paper link, DOI, title, pasted text or a screenshot | A summary, scores and links to related work when available |
+| `article`    | Link, text, screenshot or a feed                    | A summary, category and scores                             |
+| `insight`    | A quote, a note or a screenshot                     | Its own entry in [Insights](/docs/everyday/#insights)      |
+| `pr-fix`     | The [pull request queue](/docs/pull-requests/)      | A report on what the agent changed or why it stopped       |
+
+## Open an item
+
+Select the arrow beside an item to expand it in place. **Summary** shows the
+agent's work and a box for follow-up questions. For a paper, **Suggestion**
+shows related projects and papers when available.
+
+Copy the address while an item is open to link to it. The link opens the
+item on **Summary** at the top of its tab. Collapse it to return to the list.
+In Settings, **Display language** changes the controls between English and
+Korean. **Output language** controls what agents write on future runs.
+
+## Suggested Notion edits
+
+[Connect Notion first](/docs/configuration/#connectors) and give the
+connection permission to edit the pages you want to use.
+
+When an agent summarizes a newsletter, it can suggest text to add to a
+matching Notion page. An agent can also suggest where to file a quote or
+note from Insights. If no page fits, there may be no edit to review.
+
+The Feed shows up to two pending edits per item. Open the item and choose
+**Suggestion** to see all its edits, the destination pages and any surrounding
+text. You can also review a proposed placement by expanding the note in
+**Insights**.
+
+Choose **Apply** in the Feed, **Approve** on the item or **Place** in Insights.
+Openworks inserts the proposed text after the matching passage. If it cannot
+find that passage, it adds the text at the end of the page. A new tab opens
+the page at the first new block when Notion supplies its address. If your
+browser blocks the tab, select **Open in Notion**.
+**Approve All** applies the pending edits on that item. Check each page
+using the links on the item.
+
+If an edit fails, check the Notion connection and the page permissions.
+Check the destination page before trying again to avoid adding the text twice.
+
+Choose **Reject** on an edit or **Dismiss** on a placement to see **Why reject?**
+Select a reason or press its number.
+
+1. **Wrong fact** means the proposed text is inaccurate.
+2. **Not worth it** means the information adds too little to keep.
+3. **Wrong place** means the text belongs on a different page.
+4. **Duplicate** means the information is already there.
+
+Openworks saves the reason with the decision. This feedback distinguishes
+problems with the text from problems with its destination. Rejecting leaves
+Notion unchanged. **Reject All** asks once and records the same reason on every
+pending edit for that item. Press **Escape** to cancel without deciding.
+If an insight has no proposed page, **Dismiss** closes it without asking why.
 
 ## Scoring
 
-The agent scores papers and articles out of ten. Use the scores to decide
-what to read first. Once a tab has at least three scores, **Score distribution**
-shows how they compare. Archived jobs have a separate distribution.
+Agents score papers and articles out of ten. Open **Stats** to see how the
+scores compare within that tab once there are at least three scores.
+Choose **Archived** to see the distribution for archived items separately.
 
 ## Embeddings
 
-The worker downloads an embedding model on first use and runs it locally
-on the CPU. It uses the model to find related papers and jobs.
+The worker downloads a model on first use and runs it locally on the CPU
+with ONNX. It represents summaries as lists of numbers called embeddings so
+Openworks can find related material. This step needs no API key.
 
 ## Feeds
 
-Openworks checks enabled RSS and Atom feeds daily. New entries become
-article jobs. When you subscribe, you can include up to 25 existing entries
-or start with new entries only.
+In **Article**, choose **Feeds** to add an RSS or Atom feed. Openworks checks
+enabled feeds daily and adds new entries as articles. To include existing
+entries, select **register all current items now** when adding the feed.
+Choose **Poll now** to check for updates or see errors before the next daily run.

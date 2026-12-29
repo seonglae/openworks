@@ -319,11 +319,37 @@ describe("editing and status changes", () => {
     }
   });
 
-  it("moves an insight to a chosen status", async () => {
+  it("stores the placement decision until the insight is reopened", async () => {
+    const t = withConvex();
+    const id = await seedInsight(t, { status: "suggested" });
+    await t.mutation(api.insights.setStatus, { ...auth, id, status: "dismissed", reason: "wrong-place" });
+    expect(await readInsight(t, id)).toMatchObject({ status: "dismissed", rejectReason: "wrong-place" });
+    await t.mutation(api.insights.setStatus, { ...auth, id, status: "new" });
+    expect(await readInsight(t, id)).not.toHaveProperty("rejectReason");
+  });
+
+  it("drops the old placement reason when the text changes", async () => {
+    const t = withConvex();
+    const id = await seedInsight(t, { status: "dismissed", rejectReason: "duplicate" });
+    await t.mutation(api.insights.updateText, { ...auth, id, text: "Updated quote" });
+    expect(await readInsight(t, id)).not.toHaveProperty("rejectReason");
+  });
+
+  it("refuses an unknown placement reason", async () => {
+    const t = withConvex();
+    const id = await seedInsight(t, { status: "suggested" });
+    await expect(
+      t.mutation(api.insights.setStatus, { ...auth, id, status: "dismissed", reason: "other" as never }),
+    ).rejects.toThrow();
+    expect((await readInsight(t, id))?.status).toBe("suggested");
+  });
+
+  it("accepts a dismissal without a reason", async () => {
     const t = withConvex();
     const id = await seedInsight(t, { status: "suggested" });
     await t.mutation(api.insights.setStatus, { ...auth, id, status: "dismissed" });
     expect((await readInsight(t, id))?.status).toBe("dismissed");
+    expect(await readInsight(t, id)).not.toHaveProperty("rejectReason");
   });
 
   it("refuses a status outside the five the schema allows", async () => {

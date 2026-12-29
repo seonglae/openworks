@@ -1,13 +1,16 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id, Doc } from "../../../convex/_generated/dataModel";
 import { Md } from "../components/markdown";
 import { DiffBlock } from "../shared/diff";
+import { RejectReasonPicker } from "../shared/RejectReasonPicker.tsx";
+import { useNotionTab } from "../shared/useNotionTab.tsx";
+import { useUiText } from "../shared/useUiText.ts";
 import { AgentIcon } from "../AgentIcons";
 import { SummaryView } from "../shared/summary";
-import { isTerminalJobStatus } from "@openworks/domain";
+import { isTerminalJobStatus, type RejectReason } from "@openworks/domain";
 import { truncateSafe } from "@openworks/core";
 import { useDropletRect } from "../shared/hooks";
 import { BlockSkeleton } from "../shared/ui";
@@ -36,10 +39,10 @@ import {
 
 type Step = "summary" | "suggestion" | "execution";
 
-const STEPS: { key: Step; label: string; icon: typeof FileText }[] = [
-  { key: "summary", label: "Summary", icon: FileText },
-  { key: "suggestion", label: "Suggestion", icon: Lightbulb },
-  { key: "execution", label: "Update", icon: Rocket },
+const STEPS: { key: Step; icon: typeof FileText }[] = [
+  { key: "summary", icon: FileText },
+  { key: "suggestion", icon: Lightbulb },
+  { key: "execution", icon: Rocket },
 ];
 
 function stepFromStatus(status: Doc<"jobs">["status"] | undefined): Step {
@@ -56,22 +59,6 @@ function stepFromStatus(status: Doc<"jobs">["status"] | undefined): Step {
     case "error":
       return "execution";
   }
-}
-
-function statusLabel(status: string): string {
-  const labels: Record<string, string> = {
-    pending: "pending",
-    summarizing: "summarizing",
-    suggesting: "suggesting",
-    suggested: "suggested",
-    executing: "executing",
-    done: "settled",
-    error: "error",
-    approved: "approved",
-    rejected: "rejected",
-    executed: "executed",
-  };
-  return labels[status] ?? status;
 }
 
 // ── Input ──────────────────────────────────────────────────────────────
@@ -913,7 +900,8 @@ function StepNav({
   jobStatus: Doc<"jobs">["status"] | undefined;
   provider?: string;
 }) {
-  const stepOrder: Step[] = ["summary", "suggestion", "execution"];
+  const { t } = useUiText();
+  const stepOrder = STEPS.map((step) => step.key);
   const activeIdx = stepOrder.indexOf(stepFromStatus(jobStatus));
   const navRef = useRef<HTMLElement | null>(null);
   const droplet = useDropletRect(navRef, active, []);
@@ -936,15 +924,17 @@ function StepNav({
           <button
             key={s.key}
             data-tabkey={s.key}
-            onClick={() => isReachable && onSelect(s.key)}
-            className={`flex flex-1 items-center justify-center gap-1.5 px-4 py-2 mono text-xs tracking-wider transition-colors relative z-10 rounded-full whitespace-nowrap
+            aria-pressed={isActive}
+            disabled={!isReachable}
+            onClick={() => onSelect(s.key)}
+            className={`flex min-w-0 flex-1 items-center justify-center gap-1 px-1 py-2 mono text-[11px] sm:gap-1.5 sm:px-4 sm:text-xs sm:tracking-wider transition-colors relative z-10 rounded-full whitespace-nowrap
               ${isActive ? "text-rust" : isReachable ? "text-ink-2 hover:text-ink" : "text-ink-4 cursor-default"}
             `}
           >
-            <Icon size={14} />
-            {s.label}
+            <Icon size={14} className="hidden shrink-0 sm:block" />
+            <span className="truncate">{t(s.key)}</span>
             {provider && i <= activeIdx && (s.key === "summary" || s.key === "suggestion") && (
-              <span title={`processed by ${provider}`} className="ml-0.5">
+              <span title={t("processedBy", provider)} className="ml-0.5 hidden shrink-0 items-center sm:inline-flex">
                 <AgentIcon provider={provider} size={11} />
               </span>
             )}
@@ -957,7 +947,8 @@ function StepNav({
 
 // ── Status Badge ───────────────────────────────────────────────────────
 
-function StatusBadge({ status }: { status: string }) {
+function StatusBadge({ status }: { status: Doc<"jobs">["status"] | Doc<"suggestions">["status"] }) {
+  const { t } = useUiText();
   const colors: Record<string, string> = {
     pending: "text-ochre bg-ochre-dim border border-ochre/60",
     summarizing: "text-slate bg-slate-dim border border-slate/60",
@@ -974,15 +965,11 @@ function StatusBadge({ status }: { status: string }) {
   const spinning = status === "summarizing" || status === "suggesting" || status === "executing";
 
   return (
-    <span className={`mono text-[10px] tracking-wider px-2 py-0.5 ${colors[status] ?? "text-ink-3"} rounded-full`}>
-      {spinning ? (
-        <span className="inline-flex items-center gap-1">
-          <Loader2 size={10} className="animate-spin" />
-          {statusLabel(status)}
-        </span>
-      ) : (
-        statusLabel(status)
-      )}
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap mono text-[10px] tracking-wider px-2 py-0.5 ${colors[status]} rounded-full`}
+    >
+      {spinning && <Loader2 size={10} className="animate-spin" />}
+      {t(`status.${status}`)}
     </span>
   );
 }
@@ -992,6 +979,7 @@ function StatusBadge({ status }: { status: string }) {
 // The list payload omits `content`, so the modal fetches the full text for the
 // one row the user opened.
 export function ContentModal({ jobId, onClose }: { jobId: Id<"jobs">; onClose: () => void }) {
+  const { t } = useUiText();
   const content = useQuery(api.jobs.getContent, { jobId });
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -1008,12 +996,16 @@ export function ContentModal({ jobId, onClose }: { jobId: Id<"jobs">; onClose: (
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex justify-end mb-3">
-          <button onClick={onClose} className="p-1 text-ink-3 hover:text-ink transition-colors">
+          <button aria-label={t("close")} onClick={onClose} className="p-1 text-ink-3 hover:text-ink transition-colors">
             <X size={16} />
           </button>
         </div>
         <div className="prose prose-sm max-w-none text-ink-2 [&_a]:text-rust [&_h1]:serif [&_h2]:serif [&_h3]:serif">
-          {content === undefined ? <span className="mono text-xs text-ink-4">loading…</span> : <Md>{content ?? ""}</Md>}
+          {content === undefined ? (
+            <span className="mono text-xs text-ink-4">{t("loading")}</span>
+          ) : (
+            <Md>{content ?? ""}</Md>
+          )}
         </div>
       </div>
     </div>
@@ -1030,6 +1022,7 @@ function scorePct(score: number) {
 // referencing in one of your projects) + vector-only "Related papers". Replaces
 // the Notion-suggestion flow, which does not apply to paper jobs.
 function PaperSuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
+  const { t } = useUiText();
   const summaries = useQuery(api.summaries.listByJob, { jobId });
   const links = useQuery(api.paperLinks.listByJob, { jobId });
   const relatedPapersFn = useAction(api.paperLinks.relatedPapers);
@@ -1054,11 +1047,11 @@ function PaperSuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
   return (
     <div className="space-y-8 py-2">
       <section>
-        <div className="mono text-[11px] tracking-wider text-ink-4 mb-3">Related research</div>
+        <div className="mono text-[11px] tracking-wider text-ink-4 mb-3">{t("relatedResearch")}</div>
         {links === undefined ? (
           <BlockSkeleton rows={2} />
         ) : links.length === 0 ? (
-          <div className="text-ink-4 mono text-xs italic">No related research (nothing worth forcing a link to).</div>
+          <div className="text-ink-4 mono text-xs italic">{t("noResearch")}</div>
         ) : (
           <div className="space-y-0">
             {links.map((l, i) => (
@@ -1076,20 +1069,20 @@ function PaperSuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
                   <div className="flex items-center gap-1 shrink-0">
                     <span className="mono text-[11px] text-ink-4">{scorePct(l.score)}</span>
                     {l.status === "linked" ? (
-                      <span className="mono text-[10px] tracking-wider text-sage px-1.5 py-0.5">linked</span>
+                      <span className="mono text-[10px] tracking-wider text-sage px-1.5 py-0.5">{t("linked")}</span>
                     ) : (
                       <>
                         <button
                           onClick={() => setStatus({ linkId: l._id, status: "linked" })}
                           className="p-1.5 text-slate hover:bg-slate-dim transition-colors rounded"
-                          title="Link this paper to the project"
+                          title={t("linkPaper")}
                         >
                           <Check size={14} />
                         </button>
                         <button
                           onClick={() => setStatus({ linkId: l._id, status: "rejected" })}
                           className="p-1.5 text-ink-3 hover:bg-paper-warm transition-colors rounded"
-                          title="Dismiss"
+                          title={t("dismiss")}
                         >
                           <X size={14} />
                         </button>
@@ -1104,11 +1097,11 @@ function PaperSuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
       </section>
 
       <section>
-        <div className="mono text-[11px] tracking-wider text-ink-4 mb-3">Related papers</div>
+        <div className="mono text-[11px] tracking-wider text-ink-4 mb-3">{t("relatedPapers")}</div>
         {related === null ? (
           <BlockSkeleton rows={3} />
         ) : related.length === 0 ? (
-          <div className="text-ink-4 mono text-xs italic">No related papers found.</div>
+          <div className="text-ink-4 mono text-xs italic">{t("noPapers")}</div>
         ) : (
           <div className="space-y-0">
             {related.map((p, i) => (
@@ -1131,7 +1124,15 @@ function PaperSuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
                   )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  {p.type && <span className="mono text-[10px] tracking-wider text-ink-4">{p.type}</span>}
+                  {p.type && (
+                    <span className="mono text-[10px] tracking-wider text-ink-4">
+                      {p.type === "pr-fix"
+                        ? "PR"
+                        : p.type === "paper" || p.type === "article" || p.type === "newsletter"
+                          ? t(p.type)
+                          : p.type}
+                    </span>
+                  )}
                   <span className="mono text-[11px] text-ink-4">{scorePct(p.score)}</span>
                 </div>
               </div>
@@ -1144,28 +1145,37 @@ function PaperSuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
 }
 
 function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
+  const { t } = useUiText();
   const suggestions = useQuery(api.suggestions.listByJob, { jobId });
   const job = useQuery(api.jobs.getById, { jobId });
   const updateStatus = useMutation(api.suggestions.updateStatus);
   const rejectAll = useMutation(api.suggestions.rejectAll);
-  const approveAndExecuteAction = useAction(api.notion.approveAndExecute);
-  const approveAllAndExecuteAction = useAction(api.notion.approveAllAndExecute);
+  const { openNotion, notionLink } = useNotionTab();
+  const approve = useAction(api.notion.approveAndExecute);
+  const approveAll = useAction(api.notion.approveAllAndExecute);
   const [error, setError] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
 
-  const approveAndExecute = async (args: { suggestionId: Id<"suggestions"> }) => {
+  const apply = async (suggestionId?: Id<"suggestions">) => {
+    setError(null);
+    setApplying(true);
     try {
-      setError(null);
-      await approveAndExecuteAction(args);
-    } catch (e: any) {
-      setError(e.message || "Notion update failed");
+      if (suggestionId) await openNotion(() => approve({ suggestionId }));
+      else await approveAll({ jobId });
+    } catch (e) {
+      setError(e instanceof Error ? `${t("notionFailed")} ${e.message}` : t("notionFailed"));
+    } finally {
+      setApplying(false);
     }
   };
-  const approveAllAndExecute = async (args: { jobId: Id<"jobs"> }) => {
+
+  const reject = async (reason: RejectReason, suggestionId?: Id<"suggestions">) => {
+    setError(null);
     try {
-      setError(null);
-      await approveAllAndExecuteAction(args);
-    } catch (e: any) {
-      setError(e.message || "Notion update failed");
+      if (suggestionId) await updateStatus({ suggestionId, status: "rejected", reason });
+      else await rejectAll({ jobId, reason });
+    } catch {
+      setError(t("decisionFailed"));
     }
   };
 
@@ -1176,14 +1186,8 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
   if (job?.type === "paper") return <PaperSuggestionView jobId={jobId} />;
 
   if (suggestions.length === 0) {
-    if (job && (job.type === "article" || job.type === "pr-fix")) {
-      return (
-        <div className="text-ink-4 mono text-xs py-8 italic text-center">
-          Notion suggestions are skipped for {job.type === "pr-fix" ? "PR" : job.type} jobs.
-        </div>
-      );
-    }
-    return <div className="text-ink-3 mono py-8">Waiting for Notion suggestions from Claude Code...</div>;
+    const note = job?.type === "article" ? "skipArticle" : job?.type === "pr-fix" ? "skipPr" : "noSuggestions";
+    return <div className="text-ink-4 mono text-xs py-8 italic text-center">{t(note)}</div>;
   }
 
   const hasPending = suggestions.some((s) => s.status === "pending");
@@ -1191,36 +1195,39 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
   return (
     <div>
       {error && (
-        <div className="mb-3 px-3 py-2 bg-rust-dim text-rust mono text-xs">
+        <div role="alert" className="mb-3 break-words px-3 py-2 bg-rust-dim text-rust mono text-xs">
           {error}
           <button onClick={() => setError(null)} className="ml-2 hover:underline">
-            dismiss
+            {t("dismiss")}
           </button>
         </div>
       )}
+      {notionLink}
       {hasPending && (
-        <div className="flex gap-2 mb-4 anim">
+        <div className="flex flex-wrap gap-2 mb-4 anim">
           <button
-            onClick={() => approveAllAndExecute({ jobId })}
+            disabled={applying}
+            onClick={() => apply()}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-slate text-paper mono text-xs tracking-wider hover:opacity-90 transition-opacity rounded-full"
           >
             <CheckCheck size={12} />
-            Approve All
+            {t("approveAll")}
           </button>
-          <button
-            onClick={() => rejectAll({ jobId })}
+          <RejectReasonPicker
+            disabled={applying}
+            onReject={reject}
             className="flex items-center gap-1.5 px-3 py-1.5 bg-paper-warm text-ink-2 mono text-xs tracking-wider hover:bg-rule-light transition-colors rounded-full"
           >
             <XCircle size={12} />
-            Reject All
-          </button>
+            {t("rejectAll")}
+          </RejectReasonPicker>
         </div>
       )}
       <div className="space-y-0">
         {suggestions.map((s, i) => (
           <div key={s._id} className={`ruled py-4 anim d${Math.min(i + 1, 6)}`}>
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="flex items-center gap-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-x-2">
+              <div className="flex flex-1 items-center gap-2 min-w-0">
                 <span className="serif text-base truncate min-w-0">
                   {s.topic} &rarr;{" "}
                   <a href={s.pageUrl} target="_blank" rel="noopener noreferrer" className="text-rust hover:underline">
@@ -1230,30 +1237,31 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
                 <StatusBadge status={s.status} />
               </div>
               {s.status === "pending" && (
-                <div className="flex gap-1 shrink-0">
+                <>
                   <button
-                    onClick={() => approveAndExecute({ suggestionId: s._id })}
-                    className="rounded-full bg-accept p-1.5 text-white transition hover:brightness-110"
-                    title="Approve"
+                    disabled={applying}
+                    onClick={() => apply(s._id)}
+                    className="rounded-full bg-accept p-2 text-white transition hover:brightness-110"
+                    title={t("approve")}
+                    aria-label={t("approve")}
                   >
                     <Check size={14} />
                   </button>
-                  <button
-                    onClick={() =>
-                      updateStatus({
-                        suggestionId: s._id,
-                        status: "rejected",
-                      })
-                    }
-                    className="rounded-full bg-decline p-1.5 text-white transition hover:brightness-110"
-                    title="Reject"
+                  <RejectReasonPicker
+                    disabled={applying}
+                    onReject={(reason) => reject(reason, s._id)}
+                    className="rounded-full bg-decline p-2 text-white transition hover:brightness-110"
+                    title={t("reject")}
+                    aria-label={t("reject")}
                   >
                     <X size={14} />
-                  </button>
-                </div>
+                  </RejectReasonPicker>
+                </>
               )}
+              <div className="w-full min-w-0">
+                <DiffBlock contextBefore={s.contextBefore} content={s.content} contextAfter={s.contextAfter} />
+              </div>
             </div>
-            <DiffBlock contextBefore={s.contextBefore} content={s.content} contextAfter={s.contextAfter} />
           </div>
         ))}
       </div>
@@ -1264,13 +1272,14 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
 // ── Execution View ─────────────────────────────────────────────────────
 
 function ExecutionView({ jobId }: { jobId: Id<"jobs"> }) {
+  const { t } = useUiText();
   const suggestions = useQuery(api.suggestions.listByJob, { jobId });
 
   if (!suggestions) {
     return (
       <div className="flex items-center gap-2 text-ink-3 mono py-8">
         <Loader2 size={14} className="animate-spin" />
-        Loading...
+        {t("loading")}
       </div>
     );
   }
@@ -1279,9 +1288,7 @@ function ExecutionView({ jobId }: { jobId: Id<"jobs"> }) {
   const rejected = suggestions.filter((s) => s.status === "rejected");
 
   if (approved.length === 0 && rejected.length === 0) {
-    return (
-      <div className="text-ink-3 mono py-8">No suggestions have been reviewed yet. Go back to approve or reject.</div>
-    );
+    return <div className="text-ink-3 mono py-8">{t("noReviews")}</div>;
   }
 
   return (
@@ -1294,8 +1301,11 @@ function ExecutionView({ jobId }: { jobId: Id<"jobs"> }) {
             ) : (
               <Loader2 size={14} className="text-ochre animate-spin" />
             )}
-            <span className="text-ink-2">
-              {s.topic} &rarr; {s.pageName}
+            <span className="text-ink-2 break-words">
+              {s.topic} &rarr;{" "}
+              <a href={s.pageUrl} target="_blank" rel="noopener noreferrer" className="text-rust hover:underline">
+                {s.pageName}
+              </a>
             </span>
           </div>
           <StatusBadge status={s.status} />
@@ -1303,7 +1313,7 @@ function ExecutionView({ jobId }: { jobId: Id<"jobs"> }) {
       ))}
       {rejected.length > 0 && (
         <div className="pt-4">
-          <p className="mono text-[11px] tracking-wider text-ink-4 mb-2">Rejected</p>
+          <p className="mono text-[11px] tracking-wider text-ink-4 mb-2">{t("rejected")}</p>
           {rejected.map((s) => (
             <div key={s._id} className="py-2 flex items-center gap-2 text-ink-4">
               <Minus size={12} />
@@ -1344,12 +1354,15 @@ export function JobRow({
   onActiveChange?: (open: boolean) => void;
   defaultExpanded?: boolean;
 }) {
+  const { t, lang } = useUiText();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const rowRef = useRef<HTMLDivElement>(null);
   // Toggle the inline detail, telling the parent which row is now the "current"
   // article so a keyboard shortcut can act on it.
   const toggleExpanded = () => {
     const next = !expanded;
+    closeTldrSelf();
+    if (next) setViewStep("summary");
     setExpanded(next);
     onActiveChange?.(next);
   };
@@ -1357,7 +1370,7 @@ export function JobRow({
   useEffect(() => {
     if (!defaultExpanded) return;
     onActiveChange?.(true);
-    rowRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+    rowRef.current?.scrollIntoView({ block: "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [viewStep, setViewStep] = useState<Step>("summary");
@@ -1371,7 +1384,7 @@ export function JobRow({
   // The ellipsis is a claim that something was cut, so it only goes on when the
   // text was actually longer than the window.
   const preview = rowText ? truncateSafe(rowText, 60).replace(/\n/g, " ") + (rowText.length > 60 ? "…" : "") : "";
-  const label = job.title || job.url || preview || "pasted image";
+  const label = job.title || job.url || preview || t("pastedImage");
   // Short-lived URLs of the pasted screenshot(s), so the user can see what they
   // uploaded (thumbnail(s) in the row + full images, laid out horizontally, when
   // expanded).
@@ -1380,6 +1393,7 @@ export function JobRow({
   const imageCount = imageUrls?.length ?? 0;
 
   const hasTldr =
+    !expanded &&
     !job.archived &&
     (job.type === "newsletter" || job.type === "paper" || job.type === "article") &&
     Array.isArray(job.tldr) &&
@@ -1408,14 +1422,26 @@ export function JobRow({
     return a;
   })();
 
-  const closeTldrSelf = () => {
+  const closeTldrSelf = useCallback(() => {
     if (tldrTimerRef.current) {
       clearTimeout(tldrTimerRef.current);
       tldrTimerRef.current = null;
     }
     setTldrOpen(false);
-  };
+  }, []);
+  useEffect(() => {
+    if (!tldrOpen) return;
+    window.addEventListener("scroll", closeTldrSelf, true);
+    window.addEventListener("click", closeTldrSelf, true);
+    return () => {
+      window.removeEventListener("scroll", closeTldrSelf, true);
+      window.removeEventListener("click", closeTldrSelf, true);
+      if (activeTldrCloser === closeTldrSelf) activeTldrCloser = null;
+      if (tldrTimerRef.current) clearTimeout(tldrTimerRef.current);
+    };
+  }, [tldrOpen, closeTldrSelf]);
   const openTldr = () => {
+    if (!hasTldr || !window.matchMedia("(hover: hover)").matches) return;
     if (tldrTimerRef.current) {
       clearTimeout(tldrTimerRef.current);
       tldrTimerRef.current = null;
@@ -1439,11 +1465,7 @@ export function JobRow({
   };
   const scheduleCloseTldr = () => {
     if (tldrTimerRef.current) clearTimeout(tldrTimerRef.current);
-    tldrTimerRef.current = setTimeout(() => {
-      setTldrOpen(false);
-      tldrTimerRef.current = null;
-      if (activeTldrCloser === closeTldrSelf) activeTldrCloser = null;
-    }, 120);
+    tldrTimerRef.current = setTimeout(closeTldrSelf, 120);
   };
   return (
     <div ref={rowRef} className="ruled group relative">
@@ -1452,15 +1474,16 @@ export function JobRow({
         tldrPos &&
         createPortal(
           <div
-            className="fixed z-50 glass rounded-xl px-3 py-2"
+            role="tooltip"
+            className="fixed z-50 rounded-xl border border-rule bg-paper px-3 py-2 shadow-lg"
             style={{ ...tldrPos }}
             onMouseEnter={openTldr}
             onMouseLeave={scheduleCloseTldr}
           >
-            <div className="mono text-[9px] tracking-wider text-ink-4 mb-1">TL;DR</div>
+            <div className="mono text-[9px] tracking-wider text-ink-4 mb-1">{t("tldr")}</div>
             {(job.tldr ?? []).slice(0, 3).map((line, i) => {
-              const newsletterLabels = ["research", "industry", "science"];
-              const labelText = job.type === "newsletter" ? newsletterLabels[i] : null;
+              const newsletterLabels = ["research", "industry", "science"] as const;
+              const labelText = job.type === "newsletter" ? t(newsletterLabels[i]) : null;
               return (
                 <div key={i} className="text-xs text-ink-2 leading-relaxed flex gap-1.5">
                   {labelText ? (
@@ -1476,7 +1499,7 @@ export function JobRow({
               <div className="mt-2 pt-2 border-t border-rule-light flex items-center gap-3 mono text-[11px]">
                 {paperBadge.overall != null && (
                   <span className="text-ink-3">
-                    <span className="text-ink-4">overall</span>{" "}
+                    <span className="text-ink-4">{t("overall")}</span>{" "}
                     <span className="text-rust font-bold">{paperBadge.overall}</span>
                     <span className="text-ink-4">/10</span>
                   </span>
@@ -1488,7 +1511,7 @@ export function JobRow({
               <div className="mt-2 pt-2 border-t border-rule-light space-y-1 mono text-[11px]">
                 <div className="flex items-center gap-3">
                   <span className="text-ink-3">
-                    <span className="text-ink-4">overall</span>{" "}
+                    <span className="text-ink-4">{t("overall")}</span>{" "}
                     <span className="text-rust font-bold">{articleBadge.overall}</span>
                     <span className="text-ink-4">/10</span>
                   </span>
@@ -1496,22 +1519,22 @@ export function JobRow({
                 </div>
                 <div className="text-ink-3 flex flex-wrap gap-x-2.5 gap-y-0.5">
                   <span>
-                    <span className="text-ink-4">evid</span> {articleBadge.evidence}
+                    <span className="text-ink-4">{t("evidence")}</span> {articleBadge.evidence}
                   </span>
                   <span>
-                    <span className="text-ink-4">logic</span> {articleBadge.logic}
+                    <span className="text-ink-4">{t("logic")}</span> {articleBadge.logic}
                   </span>
                   <span>
-                    <span className="text-ink-4">obj</span> {articleBadge.objectivity}
+                    <span className="text-ink-4">{t("objectivity")}</span> {articleBadge.objectivity}
                   </span>
                   <span>
-                    <span className="text-ink-4">nov</span> {articleBadge.novelty}
+                    <span className="text-ink-4">{t("novelty")}</span> {articleBadge.novelty}
                   </span>
                   <span>
-                    <span className="text-ink-4">clr</span> {articleBadge.clarity}
+                    <span className="text-ink-4">{t("clarity")}</span> {articleBadge.clarity}
                   </span>
                   <span>
-                    <span className="text-ink-4">imp</span> {articleBadge.impact}
+                    <span className="text-ink-4">{t("impact")}</span> {articleBadge.impact}
                   </span>
                 </div>
               </div>
@@ -1519,142 +1542,134 @@ export function JobRow({
           </div>,
           document.body,
         )}
-      <button
-        ref={buttonRef}
-        onClick={toggleExpanded}
-        className="w-full text-left flex items-center gap-2 px-2 py-2 hover:bg-paper-warm/30 transition-colors min-w-0"
-      >
-        {expanded ? (
-          <ChevronDown size={12} className="text-ink-4 shrink-0" />
-        ) : (
-          <ChevronRight size={12} className="text-ink-4 shrink-0" />
-        )}
-        {job.imageId && firstImage && (
-          <span className="relative shrink-0">
-            <img src={firstImage} alt="" className="h-7 w-7 object-cover rounded border border-rule" />
-            {imageCount > 1 && (
-              <span className="absolute -bottom-1 -right-1 bg-charcoal text-paper mono text-[8px] leading-none px-1 py-0.5 rounded-full">
-                +{imageCount - 1}
-              </span>
-            )}
-          </span>
-        )}
-        {/* The label sits in a flex-1 truncate wrapper with NO click handler, so
+      <div className="flex min-w-0 items-center">
+        <button
+          ref={buttonRef}
+          aria-expanded={expanded}
+          onClick={toggleExpanded}
+          className="min-w-0 flex-1 text-left flex items-center gap-1.5 sm:gap-2 px-1 sm:px-2 py-2 hover:bg-paper-warm/30 transition-colors"
+        >
+          {expanded ? (
+            <ChevronDown size={12} className="text-ink-4 shrink-0" />
+          ) : (
+            <ChevronRight size={12} className="text-ink-4 shrink-0" />
+          )}
+          {job.imageId && firstImage && (
+            <span className="relative shrink-0">
+              <img src={firstImage} alt="" className="h-7 w-7 object-cover rounded border border-rule" />
+              {imageCount > 1 && (
+                <span className="absolute -bottom-1 -right-1 bg-charcoal text-paper mono text-[8px] leading-none px-1 py-0.5 rounded-full">
+                  +{imageCount - 1}
+                </span>
+              )}
+            </span>
+          )}
+          {/* The label sits in a flex-1 truncate wrapper with NO click handler, so
             the empty space to the right of the text falls through to the row
             button (toggles the fold). Only the text itself opens the link /
             content modal. */}
-        <span className="flex-1 min-w-0 truncate">
-          {job.url ? (
-            <a
-              href={job.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => e.stopPropagation()}
-              onMouseEnter={hasTldr ? openTldr : undefined}
-              onMouseLeave={hasTldr ? scheduleCloseTldr : undefined}
-              className="text-[13.5px] font-medium text-ink hover:text-rust hover:underline"
-            >
-              {label}
-            </a>
-          ) : rowText ? (
+          <span className="flex-1 min-w-0 truncate">
+            {job.url ? (
+              <a
+                href={job.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => e.stopPropagation()}
+                onMouseEnter={hasTldr ? openTldr : undefined}
+                onMouseLeave={hasTldr ? scheduleCloseTldr : undefined}
+                className="text-[13.5px] font-medium text-ink hover:text-rust hover:underline"
+              >
+                {label}
+              </a>
+            ) : rowText ? (
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onContentClick(job._id);
+                }}
+                onMouseEnter={hasTldr ? openTldr : undefined}
+                onMouseLeave={hasTldr ? scheduleCloseTldr : undefined}
+                className="text-[13.5px] font-medium text-ink hover:text-rust hover:underline cursor-pointer"
+              >
+                {label}
+              </span>
+            ) : (
+              <span
+                onMouseEnter={hasTldr ? openTldr : undefined}
+                onMouseLeave={hasTldr ? scheduleCloseTldr : undefined}
+                className="text-[13.5px] text-ink-2"
+              >
+                {label}
+              </span>
+            )}
+          </span>
+          {job.source && (
             <span
-              onClick={(e) => {
-                e.stopPropagation();
-                onContentClick(job._id);
-              }}
-              onMouseEnter={hasTldr ? openTldr : undefined}
-              onMouseLeave={hasTldr ? scheduleCloseTldr : undefined}
-              className="text-[13.5px] font-medium text-ink hover:text-rust hover:underline cursor-pointer"
+              className="mono text-[10px] tracking-wider px-1.5 py-0.5 text-sage bg-sage/10 shrink-0 rounded-full max-w-[24%] truncate hidden sm:inline-flex items-center gap-1"
+              title={t("source", job.source)}
             >
-              {label}
-            </span>
-          ) : (
-            <span
-              onMouseEnter={hasTldr ? openTldr : undefined}
-              onMouseLeave={hasTldr ? scheduleCloseTldr : undefined}
-              className="text-[13.5px] text-ink-2"
-            >
-              {label}
+              <Rss size={8} className="shrink-0" />
+              <span className="truncate">{job.source}</span>
             </span>
           )}
-        </span>
-        {job.source && (
+          {job.provider && (
+            <span className="shrink-0 flex items-center" title={t("processedBy", job.provider)}>
+              <AgentIcon provider={job.provider} size={11} />
+            </span>
+          )}
           <span
-            className="mono text-[10px] tracking-wider px-1.5 py-0.5 text-sage bg-sage/10 shrink-0 rounded-full max-w-[28%] truncate flex items-center gap-1"
-            title={`source: ${job.source}`}
+            className={`mono text-[10px] text-ink-4 shrink-0 whitespace-nowrap ${job.imageId || job.tldrPending || job.error ? "hidden sm:inline" : ""}`}
           >
-            <Rss size={8} />
-            {job.source}
+            {new Date(job.createdAt).toLocaleDateString(lang, { month: "short", day: "numeric" })}
           </span>
-        )}
-        {job.provider && (
-          <span className="shrink-0 flex items-center" title={`processed by ${job.provider}`}>
-            <AgentIcon provider={job.provider} size={11} />
-          </span>
-        )}
-        <span className="mono text-[10px] text-ink-4 shrink-0">
-          {new Date(job.createdAt).toLocaleDateString("en", { month: "short", day: "numeric" })}
-        </span>
-        {job.status !== "suggested" && <StatusBadge status={job.status} />}
-        {job.tldrPending && (
-          <span className="mono text-[10px] tracking-wider px-1.5 py-0.5 text-ochre bg-ochre-dim shrink-0 flex items-center gap-1 rounded-full">
-            <span className="inline-block w-1.5 h-1.5 rounded-full bg-ochre animate-pulse" />
-            TL;DR
-          </span>
-        )}
-        {job.error && <span className="mono text-xs text-rust truncate max-w-[30%]">{job.error}</span>}
-      </button>
-      <div className="absolute -right-24 top-2 flex gap-0 opacity-0 group-hover:opacity-100 transition-all">
-        {onRetry && isTerminalJobStatus(job.status) && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onRetry(job._id);
-            }}
-            className="p-1 text-ink-4 hover:text-ochre transition-colors"
-            title="Re-process"
-          >
-            <RefreshCw size={12} />
-          </button>
-        )}
-        {onArchive && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onArchive(job._id);
-            }}
-            className="p-1 text-ink-4 hover:text-slate transition-colors"
-            title="Archive"
-          >
-            <Archive size={12} />
-          </button>
-        )}
-        {onUnarchive && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onUnarchive(job._id);
-            }}
-            className="p-1 text-ink-4 hover:text-slate transition-colors"
-            title="Unarchive"
-          >
-            <ArchiveRestore size={12} />
-          </button>
-        )}
-        {onDelete && (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onDelete(job._id);
-            }}
-            className="p-1 text-ink-4 hover:text-rust transition-colors"
-            title="Delete"
-          >
-            <X size={12} />
-          </button>
-        )}
+          {job.status !== "suggested" && <StatusBadge status={job.status} />}
+          {job.tldrPending && (
+            <span className="mono text-[10px] tracking-wider px-1.5 py-0.5 text-ochre bg-ochre-dim shrink-0 flex items-center gap-1 rounded-full">
+              <span className="inline-block w-1.5 h-1.5 rounded-full bg-ochre animate-pulse" />
+              <span className="sr-only sm:not-sr-only">{t("tldr")}</span>
+            </span>
+          )}
+          {job.error && <span className="mono text-xs text-rust truncate max-w-[30%]">{job.error}</span>}
+        </button>
+        <div className="flex shrink-0 items-center text-ink-4">
+          {onRetry && isTerminalJobStatus(job.status) && (
+            <button
+              onClick={() => onRetry(job._id)}
+              className="inline-flex items-center p-2 hover:text-ochre transition-colors"
+              title={t("reprocess")}
+            >
+              <RefreshCw size={12} />
+            </button>
+          )}
+          {onArchive && (
+            <button
+              onClick={() => onArchive(job._id)}
+              className="inline-flex items-center p-2 hover:text-slate transition-colors"
+              title={t("archive")}
+            >
+              <Archive size={12} />
+            </button>
+          )}
+          {onUnarchive && (
+            <button
+              onClick={() => onUnarchive(job._id)}
+              className="inline-flex items-center p-2 hover:text-slate transition-colors"
+              title={t("unarchive")}
+            >
+              <ArchiveRestore size={12} />
+            </button>
+          )}
+          {onDelete && (
+            <button
+              onClick={() => onDelete(job._id)}
+              className="inline-flex items-center p-2 hover:text-rust transition-colors"
+              title={t("delete")}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
       </div>
-
       {expanded && (
         <div className="px-2 pb-4">
           {job.imageId &&
@@ -1667,7 +1682,7 @@ export function JobRow({
                     <a key={u} href={u} target="_blank" rel="noopener noreferrer" className="block shrink-0">
                       <img
                         src={u}
-                        alt={`screenshot ${i + 1}`}
+                        alt={t("screenshot", i + 1)}
                         className="max-h-[28rem] w-auto rounded-lg border border-rule"
                       />
                     </a>

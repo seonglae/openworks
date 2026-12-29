@@ -13,6 +13,7 @@ import { InsightsView } from "./views/InsightsView";
 import { FeedView } from "./views/FeedView";
 import { UsageView } from "./views/UsageView";
 import { useUsageTracker } from "./shared/usage";
+import { UiLanguageContext } from "./shared/useUiText.ts";
 import { AuthorsView, PaperSubNav } from "./views/AuthorsView";
 import { PRView } from "./views/PRView";
 import { usePRData } from "./views/usePRData";
@@ -237,7 +238,7 @@ function buildURL(state: ViewState) {
     url.searchParams.delete("d");
     if (state.showDraw) {
       url.searchParams.set("tab", "draw");
-    } else if (state.mode !== "newsletter") {
+    } else if (state.mode !== "feed") {
       url.searchParams.set("tab", state.mode);
     } else {
       url.searchParams.delete("tab");
@@ -276,9 +277,12 @@ export default function App() {
   const [dateFilter, setDateFilter] = useState<string | null>(initial.date);
   const [sourceFilter, setSourceFilter] = useState<string | null>(initial.source);
   const [paperDateBasis, setPaperDateBasis] = useState<"created" | "published">(initial.basis);
-  // Deep-link: ?item=<jobId> opens that job with its inline detail expanded,
-  // even when it isn't on the current page.
-  const [openItem, setOpenItem] = useState<string | null>(initial.item);
+  // A link gets a fresh row above the charts, even when search opens the
+  // same item again. Rows opened by hand stay in the list with a shareable URL.
+  const [{ item: openItem, linkKey }, setSelection] = useState({ item: initial.item, linkKey: initial.item ? 1 : 0 });
+  const followLink = useCallback((item: string | null) => {
+    setSelection((prev) => ({ item, linkKey: item ? prev.linkKey + 1 : 0 }));
+  }, []);
   // The same idea for the tabs whose rows are not jobs, so the digest can land
   // on a project, a card or a pull request instead of just its tab.
   const [focusResearch, setFocusResearch] = useState<string | null>(initial.research);
@@ -312,30 +316,38 @@ export default function App() {
   });
 
   const nav = (
-    patch: { mode?: Mode; showDraw?: boolean; drawingId?: Id<"drawings"> | null },
+    patch: { mode?: Mode; showDraw?: boolean; drawingId?: Id<"drawings"> | null; item?: string },
     opts?: { replace?: boolean },
   ) => {
-    const modeChanged = patch.mode !== undefined && patch.mode !== mode;
+    const resetList = (patch.mode !== undefined && patch.mode !== mode) || patch.item !== undefined;
     const next = viewState({
       ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
       ...(patch.showDraw !== undefined ? { showDraw: patch.showDraw } : {}),
       ...(patch.drawingId !== undefined ? { drawingId: patch.drawingId } : {}),
-      // Switching tabs starts that tab's list fully unfiltered: every filter
-      // searchparam (search text, content toggle, date, source, open item) is
-      // dropped so the URL only carries the new tab.
-      ...(modeChanged
-        ? { q: "", searchContent: false, date: null, source: null, item: null, research: null, expr: null, pr: null }
+      ...(resetList
+        ? {
+            q: "",
+            searchContent: false,
+            date: null,
+            source: null,
+            item: patch.item ?? null,
+            research: null,
+            expr: null,
+            pr: null,
+          }
         : {}),
+      ...(patch.item ? { archived: false } : {}),
     });
     if (patch.mode !== undefined) setModeState(next.mode);
     if (patch.showDraw !== undefined) setShowDrawState(next.showDraw);
     if (patch.drawingId !== undefined) setActiveDrawingIdState(next.drawingId);
-    if (modeChanged) {
+    if (resetList) {
       setSearch("");
       setSearchContent(false);
       setDateFilter(null);
       setSourceFilter(null);
-      setOpenItem(null);
+      followLink(next.item);
+      setShowArchived(next.archived);
       setFocusResearch(null);
       setFocusExpr(null);
       setFocusPR(null);
@@ -411,21 +423,21 @@ export default function App() {
       setDateFilter(s.date);
       setSourceFilter(s.source);
       setPaperDateBasis(s.basis);
-      setOpenItem(s.item);
+      followLink(s.item);
       setFocusResearch(s.research);
       setFocusExpr(s.expr);
       setFocusPR(s.pr);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  }, [followLink]);
   const deleteJob = useMutation(api.jobs.remove);
   const archiveJob = useMutation(api.jobs.archive);
   const unarchiveJob = useMutation(api.jobs.unarchive);
   const retryJob = useMutation(api.jobs.retry);
   // Deep-linked job (?item=). Fetched directly so it opens expanded even when
   // it is not on the current page / in the current filter.
-  const openJob = useQuery(api.jobs.getById, openItem ? { jobId: openItem } : "skip");
+  const openJob = useQuery(api.jobs.getById, linkKey && openItem ? { jobId: openItem } : "skip");
   // Switch to the item's own tab so the surrounding list matches it.
   useEffect(() => {
     if (!openJob) return;
@@ -434,31 +446,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openJob?._id]);
   const [contentModal, setContentModal] = useState<Id<"jobs"> | null>(null);
-  // The article whose inline detail is currently open. Pressing "e" (when not
-  // typing and no detail input is focused) archives it, like Gmail / Superhuman.
-  const [activeJobId, setActiveJobId] = useState<Id<"jobs"> | null>(null);
-  // Switching into the archived view drops the active row, so a later "e" can't
-  // archive a now-hidden job.
-  useEffect(() => {
-    if (showArchived) setActiveJobId(null);
-  }, [showArchived]);
-  useEffect(() => {
-    if (!activeJobId || showArchived) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "e" || e.metaKey || e.ctrlKey || e.altKey) return;
-      const el = document.activeElement;
-      const typing =
-        el instanceof HTMLElement && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-      if (typing || document.querySelector('[aria-modal="true"]')) return;
-      e.preventDefault();
-      const id = activeJobId;
-      setActiveJobId(null);
-      setOpenItem((prev) => (prev === id ? null : prev));
-      void archiveJob({ jobId: id });
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [activeJobId, showArchived, archiveJob]);
   const [showMailbox, setShowMailbox] = useState(false);
   // Back from a Notion sign-in started in Settings, Settings opens again.
   const [showSettings, setShowSettings] = useState(() => {
@@ -528,7 +515,7 @@ export default function App() {
 
   useEffect(() => {
     if (!appSettings) return;
-    if (showDraw) return;
+    if (showDraw || linkKey) return;
     const fallback = fallbackMode(mode, visibleModes);
     if (fallback) nav({ mode: fallback, showDraw: false, drawingId: null }, { replace: true });
     // We intentionally exclude `mode` from deps: this only fires when the
@@ -670,6 +657,7 @@ export default function App() {
   };
   const toggleArchived = (v: boolean) => {
     setShowArchived(v);
+    followLink(null);
     setDateFilter(null);
     setSourceFilter(null);
   };
@@ -688,26 +676,69 @@ export default function App() {
   // Search and date-filter results are already bounded server-side, so they
   // render whole; only the unfiltered feed streams.
   const jobs = isDateFiltered ? (dateJobs ?? []) : isSearching ? (searchResults ?? []) : allJobs;
-  // A deep-linked job that isn't on the current page is prepended to the list as
-  // a normal row (expanded) — no separate panel. When it is already in the list,
-  // it just expands in place.
-  const itemInList = openItem != null && jobs.some((j) => j._id === openItem);
-  // A deep-linked item belongs only when no filter is narrowing the list. The
-  // moment a date / source / search filter is active and the open item isn't in
-  // those results, it no longer belongs to what's being viewed — drop it (and
-  // flush ?item=) instead of pinning a stale row on top. Gated on the filtered
-  // query having resolved so the item isn't cleared mid-load.
-  const filterActive = isDateFiltered || isSearching;
-  const filterResolved = isDateFiltered ? dateJobs !== undefined : isSearching ? searchResults !== undefined : true;
+  const itemInList = openItem ? jobs.find((j) => j._id === openItem) : undefined;
+  const target = linkKey ? (openJob ?? itemInList) : null;
+  const linkedJob = target && (target.type ?? "newsletter") === mode ? target : null;
+  // Wait for the filtered results before dropping a selection outside them.
+  const filterResolved = isDateFiltered ? dateJobs !== undefined : isSearching && searchResults !== undefined;
   useEffect(() => {
-    if (filterActive && filterResolved && openItem != null && openJob !== undefined && !itemInList) {
-      setOpenItem(null);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterActive, filterResolved, openItem, openJob, itemInList]);
-  const displayJobs = openItem && openJob && !itemInList && !filterActive ? [openJob, ...jobs] : jobs;
-  // Archiving / deleting the open item (or collapsing its fold) flushes ?item=.
-  const flushIfOpen = (id: Id<"jobs">) => setOpenItem((prev) => (prev === id ? null : prev));
+    if (linkKey && !linkedJob) return;
+    if (filterResolved && openItem && !itemInList) followLink(null);
+  }, [filterResolved, openItem, itemInList, followLink, linkKey, linkedJob]);
+  const displayJobs = linkedJob ? jobs.filter((job) => job._id !== linkedJob._id) : jobs;
+  const activeJobId = (linkedJob ?? itemInList)?._id;
+  useEffect(() => {
+    if (!activeJobId || showArchived || showDraw) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "e" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = document.activeElement;
+      const typing =
+        el instanceof HTMLElement && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+      if (typing || document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      followLink(null);
+      void archiveJob({ jobId: activeJobId });
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [activeJobId, showArchived, showDraw, archiveJob, followLink]);
+
+  const flushIfOpen = (id: Id<"jobs">) => {
+    if (openItem === id) followLink(null);
+  };
+  const renderJobRow = (job: Doc<"jobs">) => (
+    <JobRow
+      key={job._id}
+      job={job}
+      defaultExpanded={job._id === openItem}
+      onContentClick={setContentModal}
+      onRetry={(id) => retryJob({ jobId: id })}
+      onArchive={
+        job.archived
+          ? undefined
+          : (id) => {
+              flushIfOpen(id);
+              archiveJob({ jobId: id });
+            }
+      }
+      onUnarchive={
+        job.archived
+          ? (id) => {
+              flushIfOpen(id);
+              unarchiveJob({ jobId: id });
+            }
+          : undefined
+      }
+      onDelete={(id) => {
+        flushIfOpen(id);
+        deleteJob({ jobId: id });
+      }}
+      onActiveChange={(open) => {
+        if (!open) return flushIfOpen(job._id);
+        if (openItem !== job._id) setSelection({ item: job._id, linkKey: 0 });
+      }}
+    />
+  );
 
   const emptyMessage = {
     newsletter: {
@@ -719,7 +750,7 @@ export default function App() {
     pr: { title: "", sub: "" },
   };
 
-  return (
+  const shell = (
     <div className="pb-[calc(52px+env(safe-area-inset-bottom))] sm:flex sm:pb-0">
       {latexMenu && <LatexContextMenu menu={latexMenu} onCopy={copyLatex} />}
       {contentModal && <ContentModal jobId={contentModal} onClose={() => setContentModal(null)} />}
@@ -747,15 +778,7 @@ export default function App() {
           onSettings={() => setShowSettings(true)}
           onDraw={() => nav({ showDraw: true })}
           hrefFor={modeHref}
-          onOpen={(id, targetMode) => {
-            setMode(targetMode);
-            setSearch("");
-            setSearchContent(false);
-            setDateFilter(null);
-            setSourceFilter(null);
-            setShowArchived(false);
-            setOpenItem(id);
-          }}
+          onOpen={(item, mode) => nav({ mode, item, showDraw: false, drawingId: null })}
         />
       )}
       <Rail
@@ -833,8 +856,7 @@ export default function App() {
           ) : mode === "feed" ? (
             <FeedView
               onOpen={(tab, item) => {
-                if (item) setOpenItem(item);
-                if ((MODE_KEYS as readonly string[]).includes(tab)) setMode(tab as Mode);
+                if ((MODE_KEYS as readonly string[]).includes(tab)) nav({ mode: tab as Mode, item });
               }}
             />
           ) : mode === "research" ? (
@@ -861,6 +883,11 @@ export default function App() {
             </div>
           ) : (
             <>
+              {linkedJob && (
+                <div key={linkKey} className="panel anim d1 mb-4 [&>.ruled]:border-b-0">
+                  {renderJobRow(linkedJob)}
+                </div>
+              )}
               {mode === "paper" && <PaperSubNav active="paper" hrefFor={modeHref} />}
               {mode === "article" && <FeedsButton />}
               <button
@@ -947,36 +974,7 @@ export default function App() {
 
               {displayJobs.length > 0 ? (
                 <div className="panel anim d3">
-                  <div className="[&>.ruled:last-child]:border-b-0">
-                    {displayJobs.map((job) => (
-                      <JobRow
-                        key={job._id}
-                        job={job}
-                        defaultExpanded={job._id === openItem}
-                        onContentClick={setContentModal}
-                        onRetry={(id) => retryJob({ jobId: id })}
-                        onArchive={
-                          job.archived
-                            ? undefined
-                            : (id) => {
-                                flushIfOpen(id);
-                                archiveJob({ jobId: id });
-                              }
-                        }
-                        onUnarchive={job.archived ? (id) => unarchiveJob({ jobId: id }) : undefined}
-                        onDelete={(id) => {
-                          flushIfOpen(id);
-                          deleteJob({ jobId: id });
-                        }}
-                        onActiveChange={(open) => {
-                          setActiveJobId((prev) => (open ? job._id : prev === job._id ? null : prev));
-                          // Reflect the open row in the URL so it is shareable; clear
-                          // when this row collapses (fold closed flushes ?item=).
-                          setOpenItem((prev) => (open ? job._id : prev === job._id ? null : prev));
-                        }}
-                      />
-                    ))}
-                  </div>
+                  <div className="[&>.ruled:last-child]:border-b-0">{displayJobs.map(renderJobRow)}</div>
                   {!isDateFiltered && !isSearching && (
                     <div ref={jobsSentinelRef} className="py-6 text-center mono text-[10px] tracking-wider text-ink-4">
                       {jobsStatus === "LoadingMore"
@@ -989,7 +987,7 @@ export default function App() {
                 </div>
               ) : jobsStatus === "LoadingFirstPage" || (search.trim() && searchResults === undefined) ? (
                 <JobListSkeleton count={4} />
-              ) : search.trim() ? (
+              ) : linkedJob ? null : search.trim() ? (
                 <div className="text-center py-16 anim d3">
                   <p className="serif text-xl text-ink-3">No matches for "{search.trim()}"</p>
                   <p className="mono text-xs text-ink-4 mt-2">
@@ -1016,4 +1014,5 @@ export default function App() {
       />
     </div>
   );
+  return <UiLanguageContext.Provider value={uiLang}>{shell}</UiLanguageContext.Provider>;
 }

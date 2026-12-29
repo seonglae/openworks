@@ -9,10 +9,19 @@ const convex = vi.hoisted(() => ({
 vi.mock("convex/react", async () => {
   const { getFunctionName } = await import("convex/server");
   return {
-    useQuery: (ref: never, args: unknown) => (args === "skip" ? undefined : convex.queries.get(getFunctionName(ref))),
+    useQuery: (ref: never, args: "skip" | { type?: string }) => {
+      if (args === "skip") return undefined;
+      const name = getFunctionName(ref);
+      if (name === "jobs:searchWithContent" && args.type !== "newsletter") return [];
+      return convex.queries.get(name);
+    },
     useMutation: () => convex.mutate,
     useAction: () => convex.mutate,
-    usePaginatedQuery: () => ({ results: [], status: "Exhausted", loadMore: () => {} }),
+    usePaginatedQuery: (ref: never) => ({
+      results: convex.queries.get(getFunctionName(ref)) ?? [],
+      status: "Exhausted",
+      loadMore: () => {},
+    }),
   };
 });
 vi.mock("../src/shared/usage", () => ({ useUsageTracker: () => {} }));
@@ -28,17 +37,80 @@ beforeEach(() => {
 });
 
 describe("app shell", () => {
+  const issue = { _id: "j1", type: "newsletter", title: "Chosen issue", status: "suggested", createdAt: 1 };
+
+  it("uses the display language independently of the agent output language", () => {
+    window.history.replaceState(null, "", "/?tab=newsletter&item=j1");
+    convex.queries.set("settings:get", { tabs: [], uiLanguage: "ko", language: "en", onboarding: { doneAt: 1 } });
+    convex.queries.set("jobs:getById", issue);
+    convex.queries.set("suggestions:listByJob", [{ _id: "s1", status: "pending", content: "Untranslated edit" }]);
+    render(<App />);
+    expect(screen.getByRole("button", { name: "요약" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "제안" }));
+    expect(screen.getByText("Untranslated edit")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "거절" }));
+    expect(screen.getByRole("group", { name: "거절 이유" })).toHaveAttribute("lang", "ko");
+    fireEvent.keyDown(document.activeElement!, { key: "e" });
+    expect(window.location.search).toContain("item=j1");
+  });
+
+  it("shows a linked item once above Stats even if it already appears on this page", () => {
+    window.history.replaceState(null, "", "/?item=j1");
+    convex.queries.set("jobs:getById", issue);
+    convex.queries.set("jobs:list", [{ ...issue, _id: "j2", title: "Latest issue" }, issue]);
+    convex.queries.set("suggestions:listByJob", [{ _id: "s1", status: "pending" }]);
+    render(<App />);
+    const stats = screen.getByRole("button", { name: "Stats" });
+    const chosen = screen.getByRole("button", { name: /Chosen issue/ });
+    expect(chosen).toHaveAttribute("aria-expanded", "true");
+    expect(chosen.compareDocumentPosition(stats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Summary" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(chosen);
+    expect(window.location.search).not.toContain("item=");
+    const folded = screen.getByRole("button", { name: /Chosen issue/ });
+    expect(folded).toHaveAttribute("aria-expanded", "false");
+    expect(stats.compareDocumentPosition(folded) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(folded);
+    expect(folded).toHaveAttribute("aria-expanded", "true");
+    expect(stats.compareDocumentPosition(folded) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(window.location.search).toContain("item=j1");
+  });
+
+  it("returns to Summary when search opens the same item again", async () => {
+    window.history.replaceState(null, "", "/?tab=newsletter&item=j1");
+    convex.queries.set("jobs:getById", issue);
+    convex.queries.set("jobs:searchWithContent", [issue]);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Suggestion" }));
+    fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Chosen" } });
+    fireEvent.click(await screen.findByRole("option", { name: /Chosen issue/ }));
+    expect(screen.getByRole("button", { name: "Summary" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Chosen issue/ })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("keeps a Feed link across the tab change and opens an item beyond the loaded rows", () => {
+    convex.queries.set("jobs:getById", issue);
+    convex.queries.set("feed:list", {
+      items: [
+        { key: "job:j1", kind: "job", jobId: "j1", at: 1, title: "Issue", open: { tab: "newsletter", item: "j1" } },
+      ],
+    });
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(window.location.search).toContain("tab=newsletter");
+    expect(window.location.search).toContain("item=j1");
+    expect(screen.getByRole("button", { name: /Chosen issue/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Summary" })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("opens on the Feed, with an item's original a click away", () => {
     convex.queries.set("feed:list", {
-      upcoming: [],
-      shorts: [],
-      more: false,
       cursor: null,
       items: [
         {
           key: "job:j1",
           kind: "job",
-          island: "research",
           at: Date.now(),
           title: "A paper worth reading",
           subtitle: "Paper",

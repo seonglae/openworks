@@ -2,7 +2,7 @@
 // The vocabularies stay dependency-free so plain node and the browser can
 // import them; only this file, inside convex/, knows about `v`.
 
-import { ENTITY_TYPES, JOB_TYPES } from "@openworks/domain";
+import { ENTITY_TYPES, JOB_TYPES, REJECT_REASONS } from "@openworks/domain";
 import { v } from "convex/values";
 import type { Validator } from "convex/values";
 
@@ -14,6 +14,7 @@ export function literals<T extends string>(values: readonly T[]) {
 }
 
 export const agentTargetType = literals([...ENTITY_TYPES, ...JOB_TYPES]);
+export const rejectReason = literals(REJECT_REASONS);
 export const agentRunAttachment = v.object({ kind: v.literal("agentRun"), id: v.id("agentRuns") });
 export const workflowAttachment = v.union(
   agentRunAttachment,

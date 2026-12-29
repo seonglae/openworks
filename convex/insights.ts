@@ -3,6 +3,7 @@ import { paginationOptsValidator } from "convex/server";
 import { mutation, query, internalQuery, internalMutation } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
+import { rejectReason } from "./validators.ts";
 
 // Display order: whatever still needs the user's attention comes first, then
 // recency within each bucket. The paginated list leans on this being a
@@ -223,6 +224,7 @@ export const updateText = mutation({
       source: undefined,
       provider: undefined,
       placedAt: undefined,
+      rejectReason: undefined,
       interpretation: undefined,
       evaluation: undefined,
       tags: undefined,
@@ -239,10 +241,13 @@ export const updateText = mutation({
 });
 
 export const setStatus = mutation({
-  args: { id: v.id("insights"), status: STATUS, serviceKey: v.optional(v.string()) },
+  args: { id: v.id("insights"), status: STATUS, reason: v.optional(rejectReason), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.id, { status: args.status });
+    await ctx.db.patch(args.id, {
+      status: args.status,
+      rejectReason: args.status === "dismissed" ? args.reason : undefined,
+    });
   },
 });
 
@@ -301,7 +306,7 @@ export const completeEnrich = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const { id, serviceKey: _sk, text, ...fields } = args;
-    const patch: Record<string, unknown> = { ...fields, status: "suggested" };
+    const patch: Record<string, unknown> = { ...fields, status: "suggested", rejectReason: undefined };
     const incoming = typeof text === "string" ? text.trim() : "";
     if (incoming) {
       const row = await ctx.db.get(id);
@@ -318,7 +323,7 @@ export const setError = mutation({
   args: { id: v.id("insights"), error: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.id, { status: "error", error: args.error.slice(0, 500) });
+    await ctx.db.patch(args.id, { status: "error", error: args.error.slice(0, 500), rejectReason: undefined });
   },
 });
 
@@ -416,6 +421,6 @@ export const internalGetById = internalQuery({
 export const internalMarkPlaced = internalMutation({
   args: { id: v.id("insights") },
   handler: async (ctx, args) => {
-    await ctx.db.patch(args.id, { status: "placed", placedAt: Date.now() });
+    await ctx.db.patch(args.id, { status: "placed", placedAt: Date.now(), rejectReason: undefined });
   },
 });

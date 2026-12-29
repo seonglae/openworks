@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JobRow } from "../src/views/JobsView";
+import { UiLanguageContext } from "../src/shared/useUiText.ts";
 
 // Same shape as dietView.test.tsx: the Convex hooks need a provider, so the
 // client module is swapped for fixtures keyed by the resolved function name.
@@ -76,5 +77,170 @@ describe("job row label", () => {
     row({ imageId: "s1" });
 
     expect(screen.getByText("pasted image")).toBeInTheDocument();
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+const edit = { _id: "s1", status: "pending", topic: "Budget", pageName: "Notes", content: "Check the total" };
+
+function openEdits() {
+  convex.queries.set("suggestions:listByJob", [edit, { ...edit, _id: "s2", topic: "Other" }]);
+  row({ status: "suggested", title: "Issue" });
+  click(/Issue/);
+  click("Suggestion");
+}
+
+describe("suggestion decisions in an opened item", () => {
+  it("only rejects the chosen edit, after a reason is selected", () => {
+    openEdits();
+    const reject = convex.fn("suggestions:updateStatus");
+    const trigger = screen.getAllByRole("button", { name: "Reject" })[1];
+    fireEvent.click(trigger);
+    expect(reject).not.toHaveBeenCalled();
+    click("Wrong fact");
+    expect(reject).toHaveBeenCalledExactlyOnceWith({ suggestionId: "s2", status: "rejected", reason: "wrong-fact" });
+    expect(trigger).toHaveFocus();
+  });
+
+  it("asks once for the whole item and leaves it alone on Escape", () => {
+    openEdits();
+    const rejectAll = convex.fn("suggestions:rejectAll");
+    click("Reject All");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.getByRole("button", { name: "Reject All" })).toHaveFocus();
+    expect(rejectAll).not.toHaveBeenCalled();
+    click("Reject All");
+    expect(screen.getByRole("group", { name: "Why reject?" })).toBeVisible();
+    fireEvent.keyDown(document, { key: "3" });
+    expect(rejectAll).toHaveBeenCalledExactlyOnceWith({ jobId: "j1", reason: "wrong-place" });
+    expect(convex.fn("suggestions:updateStatus")).not.toHaveBeenCalled();
+  });
+
+  it("takes the new tab to the applied edit", async () => {
+    const tab = { location: { href: "" } };
+    vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+    const approve = convex.fn("notion:approveAndExecute").mockResolvedValue({ url: "https://www.notion.so/notes#new" });
+    openEdits();
+    fireEvent.click(screen.getAllByRole("button", { name: "Approve" })[0]);
+    expect(approve).toHaveBeenCalledExactlyOnceWith({ suggestionId: "s1" });
+    await waitFor(() => expect(tab.location.href).toBe("https://www.notion.so/notes#new"));
+  });
+});
+
+describe("item list interaction", () => {
+  it("closes an opaque preview on expansion, then always reopens on Summary", () => {
+    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+    row({ title: "Issue", status: "suggested", tldr: ["Short version"] });
+    const title = screen.getByText("Issue");
+    fireEvent.mouseEnter(title);
+    expect(screen.getByRole("tooltip")).toHaveClass("bg-paper");
+    click(/Issue/);
+    fireEvent.mouseEnter(title);
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+    click("Suggestion");
+    click(/Issue/);
+    click(/Issue/);
+    expect(screen.getByRole("button", { name: "Summary" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps touch taps from leaving a hover preview", () => {
+    vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+    row({ title: "Issue", tldr: ["Short version"] });
+    fireEvent.mouseEnter(screen.getByText("Issue"));
+    expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+  });
+
+  it("keeps row actions outside the expansion button", () => {
+    const archive = vi.fn();
+    render(<JobRow job={job({ status: "done", title: "Report" })} onContentClick={vi.fn()} onArchive={archive} />);
+    const toggle = screen.getByRole("button", { name: /Report/ });
+    const action = screen.getByRole("button", { name: "Archive" });
+    expect(toggle).not.toContainElement(action);
+    fireEvent.click(action);
+    expect(archive).toHaveBeenCalledExactlyOnceWith("j1");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("display language inside an item", () => {
+  const koreanRow = (over: Record<string, unknown>) =>
+    render(
+      <UiLanguageContext.Provider value="ko">
+        <JobRow job={job(over)} onContentClick={vi.fn()} />
+      </UiLanguageContext.Provider>,
+    );
+
+  it("localizes the summary, review and update controls without translating the stored writing", () => {
+    convex.queries.set("suggestions:listByJob", [
+      edit,
+      { ...edit, _id: "s2", status: "executed", pageUrl: "https://www.notion.so/notes" },
+    ]);
+    convex.queries.set("summaries:listByJob", [
+      {
+        _id: "summary",
+        index: 0,
+        title: "Title",
+        keywords: [],
+        summary: "An English summary",
+        reasoning: "Notes",
+        url: "https://example.com/post",
+        articleScores: { evidence: 6, logic: 7, objectivity: 6, novelty: 7, clarity: 5, impact: 8, overall: 6.2 },
+      },
+    ]);
+    koreanRow({ title: "Issue", status: "done" });
+    click(/Issue/);
+    expect(screen.getByText("완료")).toBeVisible();
+    expect(screen.getByRole("button", { name: "요약" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("An English summary")).toBeVisible();
+    expect(screen.getByText("평가 근거")).toBeVisible();
+    expect(screen.getByLabelText("항목별 점수 차트")).toHaveTextContent("객관성");
+    expect(screen.getByText("종합")).toBeVisible();
+    expect(screen.getByText("→ 아티클")).toBeVisible();
+    expect(screen.getByPlaceholderText(/추가 질문/)).toBeVisible();
+    click("제안");
+    expect(screen.getByText("모두 적용")).toBeVisible();
+    expect(screen.getByText("대기")).toBeVisible();
+    click("모두 거절");
+    expect(screen.getByRole("group", { name: "거절 이유" })).toBeVisible();
+    click("중복");
+    expect(convex.fn("suggestions:rejectAll")).toHaveBeenCalledExactlyOnceWith({ jobId: "j1", reason: "duplicate" });
+    click("업데이트");
+    expect(screen.getByText("적용됨")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Notes" })).toHaveAttribute("href", "https://www.notion.so/notes");
+  });
+
+  it("localizes paper links and their controls", async () => {
+    convex.queries.set("jobs:getById", job({ type: "paper" }));
+    convex.queries.set("summaries:listByJob", [
+      { _id: "summary", index: 0, title: "Paper", keywords: [], summary: "Text" },
+    ]);
+    convex.queries.set("paperLinks:listByJob", [
+      { _id: "l1", researchTitle: "Project", score: 0.7, status: "suggested" },
+    ]);
+    convex.queries.set("suggestions:listByJob", []);
+    convex.fn("paperLinks:relatedPapers").mockResolvedValue([]);
+    koreanRow({ title: "Study", status: "suggested", type: "paper" });
+    click(/Study/);
+    click("제안");
+    expect(screen.getByText("관련 연구")).toBeVisible();
+    expect(screen.getByRole("button", { name: "이 논문을 프로젝트에 연결" })).toBeVisible();
+    expect(screen.getByText("관련 논문")).toBeVisible();
+    expect(await screen.findByText("관련 논문이 없어요.")).toBeVisible();
+    click("닫기");
+    expect(convex.fn("paperLinks:setStatus")).toHaveBeenCalledExactlyOnceWith({ linkId: "l1", status: "rejected" });
+    expect(screen.queryByRole("group", { name: "거절 이유" })).not.toBeInTheDocument();
+  });
+
+  it("explains why an article has no Notion suggestions", () => {
+    convex.queries.set("jobs:getById", job({ type: "article" }));
+    convex.queries.set("suggestions:listByJob", []);
+    koreanRow({ title: "Article", status: "suggested", type: "article" });
+    click(/Article/);
+    click("제안");
+    expect(screen.getByText("아티클에는 Notion 수정 제안이 없어요.")).toBeVisible();
   });
 });
