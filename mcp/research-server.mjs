@@ -11,10 +11,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { execFile } from "child_process";
+import { readFileSync } from "fs";
 import { promisify } from "util";
 import { resolve } from "path";
 import { z } from "zod";
-import { AGENT_EVENT_TYPES, AGENT_RUN_STATUSES, JOB_TYPES } from "@openworks/domain";
 
 const execFileP = promisify(execFile);
 
@@ -25,9 +25,34 @@ const CONVEX_BIN = resolve(PROJECT_ROOT, "node_modules/.bin/convex");
 // stop here instead.
 const DEPLOYMENT = process.env.CONVEX_DEPLOYMENT;
 
+// The shared package holds these lists too, as TypeScript. An agent CLI starts
+// this file under whichever node is on its PATH, and node 22 only learned to
+// load .ts by itself in 22.18, so importing them would keep the server from
+// starting on an older one. A test holds the two copies equal.
+const AGENT_EVENT_TYPES = [
+  "entity.created",
+  "entity.updated",
+  "state.transitioned",
+  "comment.posted",
+  "job.summarized",
+];
+const AGENT_RUN_STATUSES = ["pending", "running", "workflow", "done", "error"];
+const JOB_TYPES = ["newsletter", "paper", "article", "pr-fix"];
+
+function fromEnvLocal(name) {
+  try {
+    const line = readFileSync(resolve(PROJECT_ROOT, ".env.local"), "utf8").match(new RegExp(`^${name}=(.*)$`, "m"));
+    return line ? line[1].trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 // Single-owner service key, injected into every backend call so the MCP server
 // (admin CLI, no Clerk session) clears the requireOwner gate once it is set.
-const OPENWORKS_SERVICE_KEY = process.env.OPENWORKS_SERVICE_KEY;
+// An agent CLI started in another project does not export it, so it falls back
+// to .env.local, where the convex CLI already finds the deployment.
+const OPENWORKS_SERVICE_KEY = process.env.OPENWORKS_SERVICE_KEY || fromEnvLocal("OPENWORKS_SERVICE_KEY");
 
 async function convex(fn, args = {}) {
   if (OPENWORKS_SERVICE_KEY && args && typeof args === "object" && args.serviceKey == null) {

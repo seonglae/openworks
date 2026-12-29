@@ -2,25 +2,25 @@
 
 Openworks is a native SwiftUI client for the same personal content workspace as the browser. It requires iOS 18 or later and uses the existing Convex service-key connection.
 
-The tabs follow the browser's order: Newsletters, Papers, Articles, PRs, Plans, Research, Diet, Vocab, Insights and Usage. The first four enabled modes appear in the tab bar; More contains the remaining modes, Dashboard, Mailbox, Drawings, Search and Settings. Authors opens from the Papers menu. Swipe horizontally across an unobstructed part of a root screen to change tab; row actions and nested navigation keep their own gestures.
+The app opens on the Feed: one item per screen, with its suggested Notion edits to apply or turn down. The other tabs follow the browser's order: Newsletters, Papers, Articles, PRs, Plans, Research, Diet, Vocab, Insights and Usage. The first four enabled modes appear in the tab bar; More contains the remaining modes, Dashboard, Mailbox, Drawings, Search and Settings. Authors opens from the Papers menu. Swipe horizontally across an unobstructed part of a root screen to change tab; row actions and nested navigation keep their own gestures.
 
-| Screen | Available work |
-| --- | --- |
-| Newsletters, Papers, Articles | Paginated lists, search, add links or text, archive, change type, summaries, scores, images and suggested Notion edits |
-| Statistics | Newsletter arrivals and sources; paper and article score distributions with list filters |
-| PRs | Repository groups, checks, inline merge/close/update actions and agent conversations |
-| Plans | Calendar, agenda, date ranges, event editing, todos and calendar sync |
-| Research | Own projects and reviews, phase transitions, visibility, files, linked papers and history |
-| Insights | Personal insights, filters, image attachments and suggested output placement |
-| Vocab | Expressions, spaced reviews, bulk import and Notion import/export |
-| Diet | Daily entries, food photos, nutrition totals and trends |
-| Usage | Web activity totals, per-tab time, daily charts and transitions |
-| Authors | Ranked authors and their papers |
-| Dashboard | Weekly reading activity, research phases and PR status |
-| Mailbox | Request unread newsletters and send them for processing |
-| Drawings | Thumbnail gallery, rename and delete; drawing creation stays on the web |
-| Search | Search newsletter, paper and article titles and content |
-| Settings | Service connection, connectors, onboarding, display and agent languages, enabled tabs, notifications and local appearance values |
+| Screen                        | Available work                                                                                                                   |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| Newsletters, Papers, Articles | Paginated lists, search, add links or text, archive, change type, summaries, scores, images and suggested Notion edits           |
+| Statistics                    | Newsletter arrivals and sources; paper and article score distributions with list filters                                         |
+| PRs                           | Repository groups, checks, inline merge/close/update actions and agent conversations                                             |
+| Plans                         | Calendar, agenda, date ranges, event editing, todos and calendar sync                                                            |
+| Research                      | Own projects and reviews, phase transitions, visibility, files, linked papers and history                                        |
+| Insights                      | Personal insights, filters, image attachments and suggested output placement                                                     |
+| Vocab                         | Expressions, spaced reviews, bulk import and Notion import/export                                                                |
+| Diet                          | Daily entries, food photos, nutrition totals and trends                                                                          |
+| Usage                         | Web activity totals, per-tab time, daily charts and transitions                                                                  |
+| Authors                       | Ranked authors and their papers                                                                                                  |
+| Dashboard                     | Weekly reading activity, research phases and PR status                                                                           |
+| Mailbox                       | Request unread newsletters and send them for processing                                                                          |
+| Drawings                      | Thumbnail gallery, rename and delete; drawing creation stays on the web                                                          |
+| Search                        | Search newsletter, paper and article titles and content                                                                          |
+| Settings                      | Service connection, connectors, onboarding, display and agent languages, enabled tabs, notifications and local appearance values |
 
 Pretendard typography, monochrome kind and island icons, light and dark palettes, shared segmented buttons and content-shaped skeletons are used throughout. Images reserve their frame while loading. Pull to refresh preserves the background and shows its spinner below the navigation bar for at least 0.6 seconds. Failed loads are labeled separately from empty results, and applied suggestions show their state and destination link.
 
@@ -56,7 +56,7 @@ For a manual demo, add `-OpenworksDemo` to the app's launch arguments. Optional 
 
 Reading counts use `jobs:count`; score bands filter the `summaryScores` returned by `jobs:listOffset`. Personal insight counts and filters use `insights:list`. Dashboard combines `jobs:jobDateStats`, research and GitHub queries instead of a dedicated summary endpoint; personal citation metrics are omitted because no endpoint supplies them. Research phases come from `research:getStateInfo`, connector types are defined locally from the supported catalog, and Usage reads `usage:overview` and `usage:flow`.
 
-There is no map, city metadata or weather layer because this backend lacks `plans:resolveCities`, and no retry-publishing control because it lacks `notionPush:retry`. Search is limited to reading items because there is no `feed:search`. Notion supports token setup, a root page and the vocabulary database; its settings endpoint has no per-output language or excluded-page arguments, and its OAuth action does not support a native callback. Feed, Home flow, Routine, Friends, Reels, Uploads, Topics and a share extension are outside this client's scope.
+There is no map, city metadata or weather layer because this backend lacks `plans:resolveCities`, and no retry-publishing control because it lacks `notionPush:retry`. Search is limited to reading items because there is no `feed:search`. Notion supports token setup, a root page and the vocabulary database; its settings endpoint has no per-output language or excluded-page arguments, and its OAuth action does not support a native callback. Workflows are drawn and run on the web only, and there is no share extension yet.
 
 ## Notifications
 

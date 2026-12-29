@@ -60,6 +60,13 @@ said there.
 
 ## Events
 
-Four event types fan out to subscribed agents: `entity.created`,
-`entity.updated`, `state.transitioned`, `comment.posted`. See
-[Agents](/docs/agents/).
+Five event types reach subscribed agents. Four come from projects:
+`entity.created`, `entity.updated`, `state.transitioned` and `comment.posted`.
+The fifth, `job.summarized`, says that a newsletter, paper or article has been
+read. See [Agents](/docs/agents/).
+
+## Workflows
+
+A [workflow](/docs/workflows/) joins the two halves. It is a saved graph of
+steps, agents among them, that can start from any of these events, read from and
+write to your tools, and leave its result as a memo on a project.

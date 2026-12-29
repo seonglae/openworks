@@ -1,10 +1,9 @@
 # Agents
 
-An agent subscription binds an agent to an event type, so that work happening
-in the project provokes a response without anyone asking for one. This is the
-part that makes an open process mean something: a state transition nobody
-announces is still read, and an experiment is commented on the moment it is
-saved.
+An agent subscription binds an agent to an event, so that work in the app gets
+a response without anyone asking for one. A project moves to its next phase and
+a reviewer reads it; an experiment is saved and gets a comment; a paper is
+summarized and a [workflow](/docs/workflows/) starts.
 
 ## Subscriptions
 
@@ -12,16 +11,21 @@ A subscription is a row binding four things:
 
 - an **agent id**, which is just a name you choose: `codex`, `reviewer`,
   whatever the agent calls itself when it posts
-- an **event type**: `entity.created`, `entity.updated`, `state.transitioned`
-  or `comment.posted`
-- an optional **target type**, to narrow to one of the eight entity types
-- a **scope**: `global`, `project`, or `workspace`
+- an **event type**: `entity.created`, `entity.updated`, `state.transitioned`,
+  `comment.posted` or `job.summarized`
+- an optional **target type**: one of the eight entity types, or for
+  `job.summarized` a kind of item, such as `paper`
+- a **scope**: `global`, `project`, or `workspace`. `job.summarized` is always
+  `global`, since a paper or newsletter belongs to no project
 
 Subscribe to `state.transitioned` on one project and that agent wakes up
 whenever the project moves. Subscribe globally to `entity.created` with target
 `experiment` and it reads every matching experiment saved in this owner-gated deployment.
 Workspace scope resolves the project’s workspace ID; an existing workspace slug
 is accepted as an alias on subscription and list calls.
+
+You make one with the `subscribe_agent` [MCP tool](/docs/mcp/), so in practice by
+asking an agent to. Attaching a workflow in the Workflows tab makes one too.
 
 ## What fires an event
 
@@ -34,6 +38,7 @@ A failed write queues no run. The events that fire today:
 | `research:updatePhase`, changed `research:upsert` / kind registration, valid legacy migration, applied inference | `state.transitioned`                 |
 | `comments:post`                                                                                                  | `comment.posted`                     |
 | Memo, section, TeX and experiment save/fork                                                                      | `entity.created` or `entity.updated` |
+| A newsletter, paper, article or pull request fix reaching its summary or its end                                 | `job.summarized`                     |
 
 Same-content saves and repeated selections of the current state do not create
 revisions or events. Agent-authored comments do not trigger another agent, and
@@ -51,7 +56,15 @@ by hand next to the supervised one.
 
 The agent is instructed to post a single substantive comment through
 `post_comment` with `authorType: "agent"`. One comment, because an agent that
-posts five is an agent nobody reads.
+posts five is an agent nobody reads. A run started by `job.summarized` has no
+project to comment on, so its answer is kept on the run instead.
+
+## Starting a workflow instead
+
+Put `{"workflow": "<slug>"}` in the subscription's config and the event starts
+that workflow rather than one agent. The run then follows the workflow: it is
+done when the workflow is done, and carries its answer or its error.
+[Workflows](/docs/workflows/) lists what the workflow receives.
 
 ## Configuration and exact inputs
 

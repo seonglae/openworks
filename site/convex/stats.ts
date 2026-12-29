@@ -3,7 +3,6 @@ import { mutation, query, internalQuery } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import type { QueryCtx } from "./_generated/server";
 import { requireOwner, requireReportAccess } from "./auth";
-import { TRACKED_PAGES } from "./telemetry";
 import { CRAWLER_RULES } from "./crawlers";
 import { ipMatcher, ipPrefix, isValidRule } from "./ip";
 
@@ -40,14 +39,14 @@ function tally<T>(items: T[], key: (item: T) => string | undefined) {
   return [...counts.entries()].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
 }
 
-const LONGFORM_PAGES = new Set([...TRACKED_PAGES].filter((path) => path.startsWith("/docs/")));
+const isLongform = (path: string) => path.startsWith("/docs/");
 
 function isBounce(session: Doc<"sessions">): boolean {
   return session.maxScroll < 25 && session.activeMs < 10000;
 }
 
 function summarize(sessions: Doc<"sessions">[]) {
-  const longform = sessions.filter((session) => LONGFORM_PAGES.has(session.articleId));
+  const longform = sessions.filter((session) => isLongform(session.articleId));
   let completionRate = 0;
   if (longform.length > 0) {
     completionRate = longform.filter((s) => s.completed).length / longform.length;
@@ -332,7 +331,7 @@ function visitDetails(s: Doc<"sessions">, excluded: boolean) {
     maxScroll: s.maxScroll,
     completed: s.completed,
     eventCount: s.eventCount,
-    longform: LONGFORM_PAGES.has(s.articleId),
+    longform: isLongform(s.articleId),
     bounced: isBounce(s),
     city: s.city,
     region: s.region,

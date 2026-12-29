@@ -82,15 +82,20 @@ replaces it; deleting the file hands the URL back to the cache.
 ## Deploying
 
 `openworksai.app` is a Cloudflare Pages project named `openworks`, with no git
-provider attached: it is published from here and nowhere else, so a push that
-is never deployed leaves the live site on the previous version.
-
-The root script builds the site, copies the demo, then runs Pages deployment
-from `site/` so Wrangler includes `functions/` alongside `dist/`.
+provider attached, so a push does not publish by itself. CI keeps the site it
+built from each push to `main` as the artifact `site` for 14 days. To publish
+that build, from `site/` in a checkout of the same commit:
 
 ```bash
-pnpm site:deploy
+gh run download <run id> -n site -D dist
+wrangler pages deploy dist --project-name=openworks --branch=main --commit-hash=<commit>
 ```
+
+Wrangler compiles `functions/` on the way. Cloudflare keeps the commit hash, and
+`wrangler pages deployment list --project-name=openworks` shows which one is live.
+
+`pnpm site:deploy` at the root builds and publishes in one step, for a change
+that cannot wait for CI.
 
 The repo's `vercel.json` builds the app, not this. Running `vercel deploy site`
 does not deploy the homepage; it creates a stray Vercel project, fails for want

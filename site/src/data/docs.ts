@@ -1,4 +1,6 @@
-export type DocPage = { slug: string; title: string; blurb: string };
+// `tabs` names the app's tabs a page explains. A test compares them with the
+// app's own list, so a new tab cannot ship without a page.
+export type DocPage = { slug: string; title: string; blurb: string; tabs?: string[] };
 export type DocGroup = { label: string; items: DocPage[] };
 
 // The sidebar is also the allow-list: `docs/` holds design notes and runbooks
@@ -29,9 +31,22 @@ export const DOC_GROUPS: DocGroup[] = [
     label: "Working",
     items: [
       {
+        slug: "feed",
+        title: "Feed",
+        blurb: "Where the app opens: one summarized item per screen, with its suggested Notion edits to decide on.",
+        tabs: ["feed"],
+      },
+      {
         slug: "intake",
         title: "Intake",
         blurb: "Newsletters, papers, articles and feeds arrive as jobs, get distilled and scored, and leave as a line.",
+        tabs: ["newsletter", "paper", "article"],
+      },
+      {
+        slug: "workflows",
+        title: "Workflows",
+        blurb: "Draw a graph of agent steps, rooms and your own tools, then run it by hand or from an event.",
+        tabs: ["workflows"],
       },
       {
         slug: "content-management",
@@ -48,6 +63,7 @@ export const DOC_GROUPS: DocGroup[] = [
         title: "Research",
         blurb:
           "Projects on a state machine, with memos, experiments, tables, figures, sections and venues hanging off them.",
+        tabs: ["research"],
       },
       {
         slug: "agents",
@@ -58,11 +74,19 @@ export const DOC_GROUPS: DocGroup[] = [
         slug: "pull-requests",
         title: "Pull requests",
         blurb: "Open PRs across your accounts and orgs in one queue, with a fix dispatched to a CLI.",
+        tabs: ["pr"],
       },
       {
         slug: "digest",
         title: "Digest",
         blurb: "A daily and a weekly mail of what moved, what was cleared, and what is due.",
+      },
+      {
+        slug: "everyday",
+        title: "Plans, insights and the rest",
+        blurb:
+          "Trips and todos, quotes filed into Notion, vocabulary with spaced review, meals, and your time in the app.",
+        tabs: ["plan", "insights", "vocab", "diet", "usage"],
       },
     ],
   },
@@ -77,7 +101,12 @@ export const DOC_GROUPS: DocGroup[] = [
       {
         slug: "mcp",
         title: "MCP server",
-        blurb: "~50 tools so codex, antigravity and claude can read and write the graph directly.",
+        blurb: "Over 60 tools so codex, antigravity and claude can read and write the graph directly.",
+      },
+      {
+        slug: "iphone",
+        title: "iPhone app",
+        blurb: "Build the native app from source, connect it to your deployment, and turn on its notifications.",
       },
       {
         slug: "workers",

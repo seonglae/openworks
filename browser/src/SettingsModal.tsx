@@ -69,9 +69,9 @@ const TAB_META: Record<TabKey, TabMeta> = {
     key: "newsletter",
     label: "Newsletter",
     icon: Newspaper,
-    blurb: "Korean summaries of AI newsletters (AlphaSignal, TLDR, alphaXiv) with optional Notion suggestion drops.",
+    blurb: "Newsletters summarized item by item in the language your agents write in, with suggested Notion edits.",
     requirements: [
-      { label: "Agent CLI", detail: "claude, codex, or gemini on PATH (one is enough)." },
+      { label: "Agent CLI", detail: "codex, antigravity or claude on PATH. One is enough." },
       {
         label: "Mailbox fetch (optional)",
         detail: "gws CLI authed to your Gmail to pull unread newsletters straight into the queue.",
@@ -83,15 +83,15 @@ const TAB_META: Record<TabKey, TabMeta> = {
     key: "paper",
     label: "Paper",
     icon: BookOpen,
-    blurb: "Per-paper Korean summary with peer-review fields, paper-grounded chat, and a 3-line takeaway block.",
-    requirements: [{ label: "Agent CLI", detail: "claude, codex, or gemini on PATH (one is enough)." }],
+    blurb: "A summary and scores for each paper, a chat grounded in its text, and a three-line takeaway.",
+    requirements: [{ label: "Agent CLI", detail: "codex, antigravity or claude on PATH. One is enough." }],
   },
   article: {
     key: "article",
     label: "Article",
     icon: ScrollText,
     blurb: "Long-form article summarizer with claim / evidence / so-what hover tldr.",
-    requirements: [{ label: "Agent CLI", detail: "claude, codex, or gemini on PATH (one is enough)." }],
+    requirements: [{ label: "Agent CLI", detail: "codex, antigravity or claude on PATH. One is enough." }],
   },
   pr: {
     key: "pr",
@@ -114,10 +114,13 @@ const TAB_META: Record<TabKey, TabMeta> = {
     key: "plan",
     label: "Plans",
     icon: Calendar,
-    blurb: "Daily / weekly plans synced with calendar + todos.",
+    blurb: "Trips, conferences and todos on one calendar.",
     requirements: [
-      { label: "Plan markdown source", detail: "Run plans:sync once with your plan markdown to seed the deployment." },
-      { label: "Calendar (optional)", detail: "Google Calendar integration for two-way event sync." },
+      { label: "Plan files (optional)", detail: "node scripts/sync-plans.mjs reads every plan.md under your PR root." },
+      {
+        label: "Outlook (optional)",
+        detail: "The sync button on a day reads its events through the Microsoft Graph CLI.",
+      },
     ],
   },
   diet: {
@@ -125,7 +128,7 @@ const TAB_META: Record<TabKey, TabMeta> = {
     label: "Diet",
     icon: Apple,
     blurb: "Photograph a meal and log its calorie / macro estimate over time.",
-    requirements: [{ label: "Agent CLI", detail: "claude, codex, or gemini on PATH for the food-image estimate." }],
+    requirements: [{ label: "Agent CLI", detail: "codex, antigravity or claude on PATH to estimate a meal." }],
   },
   vocab: {
     key: "vocab",

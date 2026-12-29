@@ -1,6 +1,17 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { AGENT_EVENT_TYPES, AGENT_RUN_STATUSES, JOB_TYPES } from "@openworks/domain";
 import { afterAll, describe, expect, it } from "vitest";
 
 // The research MCP server is the one thing here that no other test can reach.
@@ -25,13 +36,16 @@ const SERVER = resolve(process.cwd(), "mcp/research-server.mjs");
 
 type Rpc = {
   id?: number;
-  result?: { tools?: { name: string; inputSchema?: { properties?: Record<string, unknown> } }[] };
+  result?: {
+    tools?: { name: string; inputSchema?: { properties?: Record<string, any> } }[];
+    content?: { text: string }[];
+  };
 };
 
 // A live stdio session, torn down once for the whole file: startup dominates
 // the cost and every case here asks the same process a different question.
-function session() {
-  const proc = spawn("node", [SERVER], { stdio: ["pipe", "pipe", "pipe"] });
+function session(server = SERVER, env = process.env) {
+  const proc = spawn("node", [server], { stdio: ["pipe", "pipe", "pipe"], env });
   let stdout = "";
   let stderr = "";
   proc.stdout.setEncoding("utf8");
@@ -144,5 +158,55 @@ describe("the research MCP server", () => {
     for (const name of ["get_content_head", "list_content_revisions", "get_content_revision"])
       expect(tools.has(name)).toBe(true);
     expect(tools.get("post_comment")?.inputSchema?.properties).toHaveProperty("runId");
+  }, 30_000);
+
+  // node 22 loads .ts by itself only from 22.18 on, and the CLI that starts this
+  // file brings its own node, so a workspace import keeps it from starting there.
+  it("loads no TypeScript, and its copies of the domain's lists are equal", async () => {
+    expect(readFileSync(SERVER, "utf8")).not.toMatch(/from "@openworks\//);
+    const res = await s.call(4, "tools/list", {});
+    const property = (tool: string, name: string) =>
+      res.result?.tools?.find((t) => t.name === tool)?.inputSchema?.properties?.[name];
+    expect(property("subscribe_agent", "eventType").enum).toEqual([...AGENT_EVENT_TYPES]);
+    expect(property("list_agent_runs", "status").enum).toEqual([...AGENT_RUN_STATUSES]);
+    expect(JSON.stringify(property("subscribe_agent", "targetType"))).toContain(JSON.stringify([...JOB_TYPES]));
+  }, 30_000);
+
+  it("has a line in the docs for every tool", async () => {
+    const res = await s.call(5, "tools/list", {});
+    const page = readFileSync(resolve(process.cwd(), "docs/mcp.md"), "utf8");
+    expect((res.result?.tools ?? []).map((t) => t.name).filter((name) => !page.includes(`\`${name}\``))).toEqual([]);
+  }, 30_000);
+});
+
+// An agent working in some other project exports nothing, so the server has to
+// find the key by itself. Without it every tool answers "auth required".
+describe("the service key", () => {
+  it("comes from .env.local when the CLI that started the server exports none", async () => {
+    const root = mkdtempSync(join(tmpdir(), "openworks-mcp-"));
+    mkdirSync(join(root, "mcp"));
+    mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
+    copyFileSync(SERVER, join(root, "mcp/research-server.mjs"));
+    for (const name of ["@modelcontextprotocol", "zod"])
+      symlinkSync(resolve(process.cwd(), "node_modules", name), join(root, "node_modules", name));
+    // Stands in for the convex CLI and answers with the arguments it was given.
+    const cli = join(root, "node_modules/.bin/convex");
+    writeFileSync(cli, '#!/bin/sh\nprintf "%s" "$3"\n');
+    chmodSync(cli, 0o755);
+    writeFileSync(join(root, ".env.local"), "OPENWORKS_SERVICE_KEY=from-the-file\n");
+
+    const { OPENWORKS_SERVICE_KEY: _exported, ...env } = process.env;
+    const other = session(join(root, "mcp/research-server.mjs"), env);
+    try {
+      await other.call(1, "initialize", {
+        protocolVersion: "2024-11-05",
+        capabilities: {},
+        clientInfo: { name: "vitest", version: "1" },
+      });
+      const res = await other.call(2, "tools/call", { name: "list_workflows", arguments: {} });
+      expect(JSON.parse(res.result!.content![0].text)).toEqual({ serviceKey: "from-the-file" });
+    } finally {
+      other.stop();
+    }
   }, 30_000);
 });

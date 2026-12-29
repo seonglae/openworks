@@ -20,6 +20,14 @@ export const TELEMETRY = {
 
 // The dynamic docs route publishes exactly the sidebar slugs.
 export const TRACKED_PAGES = new Set(["/", "/demo", "/docs", ...DOC_SLUGS.map((slug) => `/docs/${slug}`), "/404"]);
+
+// The Pages Function ships with the site and knows its pages exactly. This
+// backend is deployed apart from it, so it checks the shape of a page's path
+// instead: a new page must not lose its visits until the backend follows.
+export function isPageId(value: string): boolean {
+  return value.length <= 80 && /^\/(?:demo|404|docs(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)?)?$/.test(value);
+}
+
 const KNOWN_TYPES = new Set(["pageview", "scroll", "section", "dwell", "click", "outbound", "copy", "exit"]);
 
 const RecordSchema = z.record(z.string(), z.unknown());

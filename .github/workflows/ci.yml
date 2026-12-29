@@ -36,3 +36,12 @@ jobs:
       # runs here and nowhere else, so a docs page listed in the sidebar with no
       # markdown behind it fails on this step.
       - run: pnpm site:build
+      # openworksai.app is published from these files, so what passed here is
+      # what goes live and nobody has to build it a second time.
+      - uses: actions/upload-artifact@v7
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: site
+          path: site/dist
+          if-no-files-found: error
+          retention-days: 14

@@ -1,6 +1,6 @@
 // DaySyncButton — per-day "sync" button that asks the worker to pull
 // outlook calendar events for this date and fold them into planItems via
-// the planner agent (gemini → codex → claude through actor.runActor).
+// the planner agent (the default provider order, through actor.runActor).
 
 import { useState } from "react";
 import { useMutation, useQuery } from "convex/react";

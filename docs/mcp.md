@@ -1,40 +1,46 @@
 # MCP server
 
-`mcp/research-server.mjs` exposes the research graph to agent CLIs over stdio:
-~50 tools covering every entity type, references, comments, reports
-and subscriptions.
+`mcp/research-server.mjs` lets agent CLIs read and change your research projects,
+workflows and reading, over stdio.
 
 ## Registering it
 
-The server is a plain node script. Register its path with whichever CLIs you
-use:
+Run the line for each CLI you use, from the checkout:
 
 ```bash
-node mcp/research-server.mjs      # stdio; put this path in your CLI config
+claude mcp add --scope user openworks -- node "$PWD/mcp/research-server.mjs"
+codex mcp add openworks -- node "$PWD/mcp/research-server.mjs"
 ```
 
-For `claude`, `claude mcp add --scope user` makes it reachable from any folder,
-not just the checkout. That matters: an agent working in a project directory
-elsewhere on your disk is the one that files reports about that project.
+Any other CLI needs the same two things in its MCP settings: the command `node`,
+and the full path of `mcp/research-server.mjs` as its argument.
 
-It reads `OPENWORKS_SERVICE_KEY` and the deployment out of the repo's
-`.env.local` when the spawning CLI exports neither, which is the usual case.
+After that an agent can use the tools from any folder, which is the point: the
+one working in a project elsewhere on your disk is the one that reports on it.
+The agents that Openworks starts itself have the tools already.
+
+The server takes `OPENWORKS_SERVICE_KEY` and the deployment from the checkout's
+`.env.local`, so there is no key to copy into a CLI's settings.
 
 ## The tools
 
-Grouped by what they touch:
-
-- **Projects**: `register`, `get_state`, `advance`, `list_projects`
-- **Entities**: `save_` / `get_` / `list_` / `delete_` for memo, experiment,
-  table, figure, section, tex and venue
-- **Structure**: `add_reference`, `list_references`, `list_backlinks`,
-  `delete_reference`, `fork_section`, `fork_tex`
-- **Discussion**: `post_comment`, `list_comments`, `edit_comment`,
-  `delete_comment`, `count_comments`, `list_my_comments`
-- **Reporting**: `save_report`, `list_reports`
-- **Agents**: `subscribe_agent`, `list_subscriptions`, `list_agent_runs`
-- **Artifacts**: `log_artifact`
-- **History**: `get_content_head`, `list_content_revisions`, `get_content_revision`
+| What        | Tools                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------ |
+| Projects    | `register`, `get_state`, `advance`, `list_projects`, `timeline`                                              |
+| Memos       | `save_memo`, `get_memo`, `list_memos`, `delete_memo`                                                         |
+| Experiments | `save_experiment`, `get_experiment`, `list_experiments`, `delete_experiment`                                 |
+| Tables      | `save_table`, `get_table`, `list_tables`, `delete_table`                                                     |
+| Figures     | `save_figure`, `get_figure`, `list_figures`, `delete_figure`, `log_artifact`                                 |
+| Sections    | `save_section`, `get_section`, `list_sections`, `delete_section`, `fork_section`                             |
+| TeX         | `save_tex`, `get_tex`, `list_tex`, `delete_tex`, `fork_tex`                                                  |
+| Venues      | `save_venue`, `get_venue`, `list_venues`, `delete_venue`                                                     |
+| References  | `add_reference`, `list_references`, `list_backlinks`, `delete_reference`                                     |
+| Comments    | `post_comment`, `list_comments`, `list_my_comments`, `count_comments`, `edit_comment`, `delete_comment`      |
+| History     | `get_content_head`, `list_content_revisions`, `get_content_revision`                                         |
+| Reports     | `save_report`, `list_reports`                                                                                |
+| Agents      | `subscribe_agent`, `unsubscribe_agent`, `list_subscriptions`, `set_subscription_enabled`, `list_agent_runs`  |
+| Workflows   | `list_workflows`, `get_workflow`, `save_workflow`, `run_workflow`, `get_workflow_run`, `cancel_workflow_run` |
+| Reading     | `similar_articles`                                                                                           |
 
 For memo, experiment, section and TeX writes, first call `get_*`, then pass its
 `revision` as `expectedRevision` on save/delete. Forks also need the source read’s
@@ -48,18 +54,14 @@ Every one of these ten write/delete/fork tool schemas exposes the token and opti
 `post_comment` accepts run/source IDs for validated agent attribution. A worker’s
 plain stdout is not evidence that an output comment was saved.
 
-## It fails closed, and quietly
+## Check that it works
 
-A CLI whose MCP server fails to start simply has no research tools and carries
-on without them. Nothing errors, nothing is logged where you would see it, and
-the visible symptom is that projects stop being able to file anything, which
-reads as the projects being idle.
+Ask the agent to list your projects. If it says it has no such tool, the server did not start, and most CLIs do not mention that. Start it by hand in the checkout to see why:
 
-That happened here for weeks: `zod` was imported but never declared, which
-npm's flat `node_modules` resolved anyway and pnpm's does not. Every launch
-died before serving a tool.
+```bash
+node mcp/research-server.mjs
+```
 
-So the only liveness check worth running is a real handshake. Send `initialize`,
-then `tools/list`, and count what comes back; `claude mcp list` reported the
-server as connected the entire time it was crashing. There is a test in the
-suite that does exactly this against the real binary.
+It should print nothing and wait. An error about a missing package means that `pnpm install` has not run there.
+
+If the tools are there but answer `auth required`, the `OPENWORKS_SERVICE_KEY` in `.env.local` is not the one set on the deployment.

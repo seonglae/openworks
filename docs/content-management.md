@@ -64,6 +64,11 @@ for their target format, apply their owner/access checks and obtain destination
 permissions before transmitting material. The feed record is internal export data,
 not a promise of conformance to an external feed specification.
 
+The app writes to Notion and has a [Feed](/docs/feed/) without these adapters.
+Applying a suggested edit and a [workflow](/docs/workflows/)'s Notion step use
+their own code, and the Feed reads the queue directly. The two output rows above
+are about preparing a list for export somewhere else.
+
 ## Example
 
 ```ts

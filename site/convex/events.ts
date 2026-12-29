@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { internalMutation, mutation } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
 import { requireIngestKey } from "./auth";
-import { TELEMETRY, TRACKED_PAGES, boundedNumber, clip, parseEvents, record, stringMap, validId } from "./telemetry";
+import { TELEMETRY, boundedNumber, clip, isPageId, parseEvents, record, stringMap, validId } from "./telemetry";
 
 const eventValidator = v.object({
   type: v.string(),
@@ -98,7 +98,7 @@ export const ingest = mutation({
       return { accepted: 0 };
     }
     const { articleId, sessionId, visitorId } = args;
-    if (!TRACKED_PAGES.has(articleId) || !validId(sessionId) || !validId(visitorId)) {
+    if (!isPageId(articleId) || !validId(sessionId) || !validId(visitorId)) {
       return { accepted: 0 };
     }
     const session = await ctx.db

@@ -1245,6 +1245,16 @@ body:not(:has(.homepage)) footer .wrap {
   text-align: left;
   vertical-align: top;
   color: var(--ink-2);
+  /* The page's "anywhere" lets a column shrink until "input" breaks in two. */
+  overflow-wrap: break-word;
+}
+
+/* A table too wide for a phone scrolls by itself instead of widening the page. */
+@media (max-width: 660px) {
+  .prose table {
+    display: block;
+    overflow-x: auto;
+  }
 }
 
 .prose th {

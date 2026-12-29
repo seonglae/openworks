@@ -59,7 +59,7 @@ describe("connectors", () => {
   it("offers no sign-in when the deployment has no OAuth client", async () => {
     const t = withConvex();
     await expect(
-      t.action(api.connectors.beginNotionOAuth, { returnTo: "https://quire.test/", ...auth }),
+      t.action(api.connectors.beginNotionOAuth, { returnTo: "https://openworks.test/", ...auth }),
     ).resolves.toBeNull();
   });
 
@@ -85,7 +85,7 @@ describe("the Notion sign-in callback", () => {
     process.env.NOTION_OAUTH_CLIENT_ID = "client";
     process.env.NOTION_OAUTH_CLIENT_SECRET = "shh";
     const t = withConvex();
-    const begun = await t.action(api.connectors.beginNotionOAuth, { returnTo: "https://quire.test/?a=1", ...auth });
+    const begun = await t.action(api.connectors.beginNotionOAuth, { returnTo: "https://openworks.test/?a=1", ...auth });
     const state = new URL(begun!.url).searchParams.get("state")!;
     return { t, state };
   };
@@ -107,7 +107,7 @@ describe("the Notion sign-in callback", () => {
     vi.stubGlobal("fetch", exchange);
     const res = await t.fetch(`/oauth/notion/callback?state=${state}&code=c`, { method: "GET" });
     expect(res.status).toBe(302);
-    expect(res.headers.get("Location")).toBe("https://quire.test/?a=1&connector=notion");
+    expect(res.headers.get("Location")).toBe("https://openworks.test/?a=1&connector=notion");
     const [, init] = exchange.mock.calls[0] as unknown as [string, RequestInit];
     expect((init.headers as Record<string, string>).Authorization).toBe(`Basic ${btoa("client:shh")}`);
     expect(JSON.parse(init.body as string)).toMatchObject({ grant_type: "authorization_code", code: "c" });
@@ -124,7 +124,7 @@ describe("the Notion sign-in callback", () => {
       vi.fn(async () => new Response("bad code", { status: 400 })),
     );
     const res = await t.fetch(`/oauth/notion/callback?state=${state}&code=c`, { method: "GET" });
-    expect(res.headers.get("Location")).toBe("https://quire.test/?a=1&connector=notion-error");
+    expect(res.headers.get("Location")).toBe("https://openworks.test/?a=1&connector=notion-error");
     await expect(t.query(api.connectors.list, { ...auth })).resolves.toEqual([]);
   });
 });

@@ -164,9 +164,17 @@ describe("telemetry writer", () => {
       utm: { source: "known", campaign: "a".repeat(64) },
     });
   });
+  it("counts a docs page that is newer than the deployed backend", async () => {
+    const t = convexTest(schema, modules);
+    expect(await t.mutation(api.events.ingest, batch({ articleId: "/docs/written-tomorrow" }))).toEqual({
+      accepted: 1,
+    });
+  });
   it.each([
     { articleId: "../admin" },
     { articleId: "/demo/" },
+    { articleId: "/docs/../admin" },
+    { articleId: "/docs/" + "a".repeat(80) },
     { sessionId: "x".repeat(65) },
     { visitorId: "bad\nvisitor" },
     { events: [{ type: "unknown", ts: NOW }] },

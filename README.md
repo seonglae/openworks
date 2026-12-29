@@ -42,7 +42,7 @@ Openworks runs them through one **Input → Processing → Output** loop around 
 - **Processing keeps working content apart from evidence.** Agent CLIs distill and score material while the source and the steps applied to it are kept.
 - **Output has its own boundary.** Preparing a Notion export plan or a portable feed record does not publish it.
 
-The adapters are a typed foundation, not a claim that every worker has moved onto them: intake uses the input boundary today, and live Notion publishing, a hosted feed and video rendering are separate work. See [Content input/output](docs/content-management.md).
+The adapters are a typed foundation, not a claim that every worker has moved onto them: intake uses the input boundary today. Applying a suggested Notion edit and the Feed tab work through their own code, and a feed for other readers and video rendering are separate work. See [Content input/output](docs/content-management.md).
 
 ### Open while it moves
 
@@ -110,7 +110,9 @@ processes that spend your agent quota stay where your logins already are.
 | Content contracts   | separate Input, Processing and Output adapters sharing ordered content lists; Notion and feed export preparation, without publication                                                       |
 | Persisted integrity | immutable memo/section/TeX/experiment revisions, required read tokens on versioned writes, pinned agent inputs and audited state changes; [migration and limits](docs/content-integrity.md) |
 | Agents              | subscriptions that fan out on entity events and queue autonomous runs, results posted back as comments                                                                                      |
-| MCP                 | ~50 tools so `codex` / `antigravity` / `claude` can read and write the graph directly                                                                                                       |
+| Workflows           | graphs of agent steps, agent rooms, branches, Notion and Obsidian, run by hand or from an event ([docs](https://openworksai.app/docs/workflows/))                                           |
+| MCP                 | over 60 tools so `codex` / `antigravity` / `claude` can read and write the graph directly                                                                                                   |
+| Feed                | the app's first screen, on the web and the iPhone: one summarized item at a time, with its suggested Notion edits to apply or turn down                                                     |
 | Intake              | newsletters, arXiv papers, articles and RSS distilled and scored, so the queue is triage rather than reading                                                                                |
 | Pull requests       | open PRs across your accounts and orgs in one queue                                                                                                                                         |
 | Digest              | a daily or weekly email of what moved, what was cleared, and what is due                                                                                                                    |
@@ -199,10 +201,11 @@ npx convex env set OPENWORKS_OWNER_USER_ID user_xxx
 
 ### Agent CLIs
 
-Register the MCP server with whichever CLIs you use, pointing at your checkout:
+Register the MCP server with the CLIs you use, from your checkout:
 
 ```bash
-node mcp/research-server.mjs      # stdio; register this path in your CLI config
+claude mcp add --scope user openworks -- node "$PWD/mcp/research-server.mjs"
+codex mcp add openworks -- node "$PWD/mcp/research-server.mjs"
 ```
 
 The dispatch order per task type lives in `ORDERS` in `scripts/actor.mts`. The default chain is
@@ -222,8 +225,9 @@ feature and its page is in the same repository as the change.
 
 The phone client is a native SwiftUI app in [`ios/`](ios/Openworks), talking to
 the same Convex backend over the owner service key. It is not a wrapper around
-the web app: the desktop keeps the surfaces that need a keyboard and a canvas,
-and the phone gets reading, the plan, and the research timelines.
+the web app: it opens on the Feed and carries every tab except Workflows, and
+the canvases stay on the desktop. [Building it](https://openworksai.app/docs/iphone/)
+takes Xcode and your own Apple account.
 
 ## License
 
