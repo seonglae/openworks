@@ -147,22 +147,27 @@ export const listRuns = query({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    const { agentId, researchSlug, status } = args;
     let runs;
-    if (args.researchSlug) {
+    if (researchSlug) {
       runs = await ctx.db
         .query("agentRuns")
-        .withIndex("by_research", (q) => q.eq("researchSlug", args.researchSlug))
+        .withIndex("by_research", (q) => q.eq("researchSlug", researchSlug))
         .collect();
-      if (args.status) runs = runs.filter((run) => run.status === args.status);
-    } else if (args.agentId && args.status) {
+      if (agentId !== undefined) runs = runs.filter((run) => run.agentId === agentId);
+      if (status) runs = runs.filter((run) => run.status === status);
+    } else if (agentId !== undefined) {
       runs = await ctx.db
         .query("agentRuns")
-        .withIndex("by_agent_status", (q) => q.eq("agentId", args.agentId!).eq("status", args.status!))
+        .withIndex("by_agent_status", (q) => {
+          const range = q.eq("agentId", agentId);
+          return status ? range.eq("status", status) : range;
+        })
         .collect();
-    } else if (args.status) {
+    } else if (status) {
       runs = await ctx.db
         .query("agentRuns")
-        .withIndex("by_status_createdAt", (q) => q.eq("status", args.status!))
+        .withIndex("by_status_createdAt", (q) => q.eq("status", status))
         .collect();
     } else {
       runs = await ctx.db.query("agentRuns").collect();

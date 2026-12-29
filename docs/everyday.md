@@ -46,9 +46,16 @@ again replaces its days and items**, including what you added in the app.
 In **list**, choose **sync** beside a day to import Outlook events.
 The [main worker](/docs/workers/) needs a signed-in Microsoft Graph CLI
 at `~/.local/msgraph-cli/mgc` and an available agent CLI. It queries the
-UTC day and includes one-off events and modified exceptions. For missing
-events, check the worker log for calendar errors, even if you see a check
-mark. See [Configuration](/docs/configuration/#optional) to change calendars.
+UTC day and includes one-off events and modified exceptions.
+
+If the worker cannot read any calendar, **sync** turns red. Hover over it
+to see **Outlook could not be read**. Check your Microsoft Graph CLI
+sign-in and calendar IDs, then choose **sync** again.
+
+An empty day still gets a check mark. If only some calendars fail, the
+worker imports events from the others. For missing events, check the
+worker log for calendar errors, even if you see a check mark.
+See [Configuration](/docs/configuration/#optional) to change calendars.
 
 ## Insights
 

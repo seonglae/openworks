@@ -66,8 +66,9 @@ The agent worker can hand this off without a ready CLI. The run shows
 ## Check a run
 
 Create a matching item, then call `list_agent_runs`. It returns the 100
-newest runs by default. Look for the subscription ID. To filter by
-`agentId`, include `status` and omit `researchSlug`.
+newest runs by default. Look for the subscription ID. Pass `agentId` to
+see one agent's runs. You can narrow the list by project (`researchSlug`),
+by `status` or by both. Set `limit` to 1 to see the newest matching run.
 
 The worker normally listens for queue changes. A run starts as `pending`
 and changes to `running` when claimed. If it stays pending, check the

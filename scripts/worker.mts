@@ -5,6 +5,7 @@ import { preparePullRequest, prRoot } from "./pr-fix.mts";
 import { createWorkerQueues, createConvexRun } from "./worker-queues.mts";
 import { processJob } from "./job-worker.mts";
 import { sendPeriod } from "./digest-send.mts";
+import { readOutlookEvents } from "./outlook.mts";
 import { execFile, execFileSync } from "child_process";
 import { readFileSync, statSync, writeFileSync, mkdirSync } from "fs";
 import { join, resolve } from "path";
@@ -1897,9 +1898,7 @@ async function handleCalendar() {
   try {
     const start = `${date}T00:00:00Z`;
     const end = `${date}T23:59:59Z`;
-    // Fetch one calendar's events as an array. Throws on mgc failure; caller
-    // collects errors per calendar so a single bad ID doesn't fail the day.
-    const fetchCal = async (calId: string | null): Promise<Array<Record<string, unknown>>> => {
+    const fetchView = async (calId: string | null) => {
       const args = calId
         ? [
             "me",
@@ -1932,30 +1931,13 @@ async function handleCalendar() {
             "--orderby",
             "start/dateTime",
           ];
-      const { stdout: out } = await execAsync(MGC_BIN, args, { timeout: 30_000, encoding: "utf8" });
-      return (JSON.parse(out).value || []) as Array<Record<string, unknown>>;
+      const { stdout } = await execAsync(MGC_BIN, args, { timeout: 30_000, encoding: "utf8" });
+      return stdout;
     };
-    // Merge primary + extras. mgc returns event.id as a globally unique
-    // identifier so cross-calendar dedupe via Set<id> is safe.
-    const allCalIds = OUTLOOK_CALENDAR_ID
-      ? [OUTLOOK_CALENDAR_ID, ...OUTLOOK_EXTRA_CALENDAR_IDS]
-      : [null, ...OUTLOOK_EXTRA_CALENDAR_IDS.map((id) => id as string)];
-    const rawEvents: Array<Record<string, unknown>> = [];
-    const seenIds = new Set<string>();
-    for (const cid of allCalIds) {
-      try {
-        for (const e of await fetchCal(cid)) {
-          const eid = (e as { id?: string }).id;
-          if (eid && seenIds.has(eid)) continue;
-          if (eid) seenIds.add(eid);
-          rawEvents.push(e);
-        }
-      } catch (err) {
-        console.error(
-          `[calendar] ${planSlug}/${date} cal=${(cid ?? "default").slice(0, 16)}... fetch failed: ${(err as Error).message}`,
-        );
-      }
-    }
+    const calendarIds = [OUTLOOK_CALENDAR_ID || null, ...OUTLOOK_EXTRA_CALENDAR_IDS];
+    const rawEvents = await readOutlookEvents(calendarIds, fetchView, (id, message) => {
+      console.error(`[calendar] ${planSlug}/${date} cal=${(id ?? "default").slice(0, 16)}... fetch failed: ${message}`);
+    });
     // Drop everything from a recurring series — both `occurrence` instances
     // and the `seriesMaster` template. Only one-off events (singleInstance)
     // and modified-instance overrides (exception) ever become plan items.

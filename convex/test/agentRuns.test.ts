@@ -9,11 +9,18 @@ const NOW = 1_700_000_000_000;
 
 async function seedRun(
   t: Harness,
-  run: { status: "pending" | "running" | "workflow" | "done" | "error"; startedAt?: number; createdAt?: number },
+  run: {
+    status: "pending" | "running" | "workflow" | "done" | "error";
+    agentId?: string;
+    researchSlug?: string;
+    startedAt?: number;
+    createdAt?: number;
+  },
 ) {
   return await t.run(async (ctx) => {
+    const agentId = run.agentId ?? "phase-coach";
     const subscriptionId = await ctx.db.insert("agentSubscriptions", {
-      agentId: "phase-coach",
+      agentId,
       eventType: "state.transitioned",
       scope: "global",
       enabled: true,
@@ -22,10 +29,11 @@ async function seedRun(
     });
     return await ctx.db.insert("agentRuns", {
       subscriptionId,
-      agentId: "phase-coach",
+      agentId,
       triggerType: "state.transitioned",
       triggerEntityType: "research",
-      triggerEntityKey: "sae",
+      triggerEntityKey: run.researchSlug ?? "sae",
+      researchSlug: run.researchSlug,
       status: run.status,
       createdAt: run.createdAt ?? NOW,
       startedAt: run.startedAt,
@@ -41,6 +49,30 @@ async function statusOf(t: Harness, id: string) {
 }
 
 describe("worker run reads", () => {
+  it("filters by agent before taking the newest matching runs", async () => {
+    const t = withConvex();
+    const args = { ...auth, agentId: "reviewer", limit: 1 };
+    const done = await seedRun(t, { agentId: "reviewer", status: "done", createdAt: 1 });
+    const pending = await seedRun(t, { agentId: "reviewer", status: "pending", createdAt: 2 });
+    await seedRun(t, { status: "done", createdAt: 3 });
+
+    expect(await t.query(api.agentSubscriptions.listRuns, args)).toMatchObject([{ _id: pending }]);
+    expect(await t.query(api.agentSubscriptions.listRuns, { ...args, status: "done" })).toMatchObject([{ _id: done }]);
+  });
+
+  it("keeps the agent filter when listing runs for a project", async () => {
+    const t = withConvex();
+    const filter = { agentId: "reviewer", researchSlug: "project-a" };
+    const done = await seedRun(t, { ...filter, status: "done", createdAt: 1 });
+    const pending = await seedRun(t, { ...filter, status: "pending", createdAt: 2 });
+    await seedRun(t, { researchSlug: "project-a", status: "done", createdAt: 3 });
+    await seedRun(t, { ...filter, researchSlug: "project-b", status: "done", createdAt: 4 });
+
+    const args = { ...auth, ...filter };
+    expect(await t.query(api.agentSubscriptions.listRuns, args)).toMatchObject([{ _id: pending }, { _id: done }]);
+    expect(await t.query(api.agentSubscriptions.listRuns, { ...args, status: "done" })).toMatchObject([{ _id: done }]);
+  });
+
   it("finds a workflow behind a newer pending CLI call during a provider outage", async () => {
     const t = withConvex();
     const workflow = await seedRun(t, { status: "pending", createdAt: 1 });
