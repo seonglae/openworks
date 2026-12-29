@@ -59,6 +59,88 @@ describe("links after applying a Notion edit", () => {
   });
 });
 
+describe("a Notion write that fails or never ended", () => {
+  const ok = () => Response.json({ results: [{ id: "block-1" }] });
+  const refused = () => Response.json({ message: "object_not_found" }, { status: 404 });
+  const written = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH").length;
+  beforeEach(() => {
+    vi.stubEnv("NOTION_TOKEN", "test-token");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ok()),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  async function edits(...rows: { status: "pending" | "approved"; approvedAt?: number }[]) {
+    const t = withConvex();
+    const { jobId, ids } = await t.run(async (ctx) => {
+      const jobId = await ctx.db.insert("jobs", { type: "newsletter", url: "", createdAt: 1, status: "suggested" });
+      const ids = [];
+      for (const [i, row] of rows.entries())
+        ids.push(
+          await ctx.db.insert("suggestions", {
+            jobId,
+            summaryIndex: i,
+            topic: "Topic",
+            pageName: `Page ${i}`,
+            pageId: `page-${i}`,
+            pageUrl: "",
+            action: "append",
+            content: "Text",
+            ...row,
+          }),
+        );
+      return { jobId, ids };
+    });
+    const apply = (i = 0) => t.action(api.notion.approveAndExecute, { ...auth, suggestionId: ids[i] });
+    const statuses = async () => (await t.query(api.suggestions.listByJob, { ...auth, jobId })).map((s) => s.status);
+    return { t, jobId, apply, statuses };
+  }
+
+  it("puts the edit back to be decided, and the next try writes it", async () => {
+    const { apply, statuses } = await edits({ status: "pending" });
+    vi.mocked(fetch).mockImplementation(async () => refused());
+    await expect(apply()).rejects.toThrow();
+    expect(await statuses()).toEqual(["pending"]);
+    vi.mocked(fetch).mockImplementation(async () => ok());
+    expect(await apply()).toEqual({ url: "https://www.notion.so/page0#block1" });
+    expect(await statuses()).toEqual(["executed"]);
+  });
+
+  it("writes the text once when it is applied twice at the same moment", async () => {
+    const { apply } = await edits({ status: "pending" });
+    const results = await Promise.all([apply(), apply()]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(written()).toBe(1);
+  });
+
+  it("takes up an edit that was only marked, or whose write died, but not one being written", async () => {
+    const { apply, statuses } = await edits(
+      { status: "approved" },
+      { status: "approved", approvedAt: Date.now() - 10 * 60_000 },
+      { status: "approved", approvedAt: Date.now() },
+    );
+    expect(await apply(0)).not.toBeNull();
+    expect(await apply(1)).not.toBeNull();
+    expect(await apply(2)).toBeNull();
+    expect(await statuses()).toEqual(["executed", "executed", "approved"]);
+  });
+
+  it("goes on past a page that refuses, and says so instead of looking finished", async () => {
+    const { t, jobId, statuses } = await edits({ status: "pending" }, { status: "pending" }, { status: "approved" });
+    vi.mocked(fetch).mockImplementation(async (url) => (String(url).includes("page1") ? refused() : ok()));
+    await expect(t.action(api.notion.approveAllAndExecute, { ...auth, jobId })).rejects.toThrow(
+      "1 of 3 not written. Page 1:",
+    );
+    expect(await statuses()).toEqual(["executed", "pending", "executed"]);
+    expect((await t.run((ctx) => ctx.db.get(jobId)))?.status).toBe("suggested");
+  });
+});
+
 // A suggestion's contextBefore is markdown, produced by fetchPageAsMarkdown.
 // The insertion anchor is looked up against live Notion blocks. Those are two
 // different representations of the same content, and every test here is a

@@ -120,6 +120,19 @@ describe("suggestion decisions in an opened item", () => {
     expect(convex.fn("suggestions:updateStatus")).not.toHaveBeenCalled();
   });
 
+  it("offers an edit again when it was left at approved without being written", () => {
+    convex.queries.set("suggestions:listByJob", [
+      { ...edit, status: "approved" },
+      { ...edit, _id: "s2", status: "approved", approvedAt: Date.now() },
+      { ...edit, _id: "s3", status: "executed" },
+    ]);
+    row({ status: "suggested", title: "Issue" });
+    click(/Issue/);
+    click("Suggestion");
+    expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Approve All" })).toBeVisible();
+  });
+
   it("takes the new tab to the applied edit", async () => {
     const tab = { location: { href: "" } };
     vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);

@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { asUiLanguage, feedCard, type CardBlock } from "@openworks/domain";
+import { asUiLanguage, feedCard, isOpenEdit, type CardBlock } from "@openworks/domain";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
 import { requireOwner } from "./auth";
@@ -131,6 +131,6 @@ async function jobRow(ctx: QueryCtx, j: Doc<"jobs">, kind: { label: string; isla
     open: { tab: j.type!, item: j._id },
     jobId: j._id,
     inputSource: { emailId: j.emailId, url: j.url },
-    notion: edits.filter((s) => s.status === "pending").length,
+    notion: edits.filter((s) => isOpenEdit(s)).length,
   };
 }

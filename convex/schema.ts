@@ -459,6 +459,8 @@ export default defineSchema({
     contextAfter: v.optional(v.string()),
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("executed")),
     rejectReason: v.optional(rejectReason),
+    // When the write that `approved` stands for began.
+    approvedAt: v.optional(v.number()),
   })
     .index("by_jobId", ["jobId"])
     .index("by_status", ["status"]),

@@ -130,8 +130,9 @@ browser blocks the tab, select **Open in Notion**.
 **Approve All** applies the pending edits on that item. Check each page
 using the links on the item.
 
-If an edit fails, check the Notion connection and the page permissions.
-Check the destination page before trying again to avoid adding the text twice.
+If an edit fails, the item says why and the edit stays there to try again.
+Check the Notion connection and the page permissions first. If the connection
+broke in the middle, look at the page too, since the text may already be there.
 
 Choose **Reject** on an edit or **Dismiss** on a placement to see **Why reject?**
 Select a reason or press its number.

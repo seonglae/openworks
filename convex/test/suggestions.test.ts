@@ -337,7 +337,7 @@ describe("triaging every suggestion at once", () => {
     const jobId = await seedJob(t);
     await t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions: [suggestion(0), suggestion(1)] });
     const [first] = await suggestionIds(t, jobId);
-    await setStatus(t, first, "approved");
+    await t.mutation(internal.suggestions.claimWrite, { suggestionId: first });
     await t.mutation(api.suggestions.rejectAll, { ...auth, jobId });
     expect(await statuses(t, jobId)).toEqual(["approved", "rejected"]);
     expect((await readJob(t, jobId))?.status).toBe("suggested");
@@ -473,12 +473,12 @@ describe("internal accessors used by the Notion executor", () => {
     expect(await t.query(internal.suggestions.internalGetById, { suggestionId: id })).toBeNull();
   });
 
-  it("hands back only the pending rows of a job", async () => {
+  it("hands back the rows still open, without one that is being written", async () => {
     const t = withConvex();
     const jobId = await seedJob(t);
     await t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions: [suggestion(0), suggestion(1)] });
     const [first] = await suggestionIds(t, jobId);
-    await setStatus(t, first, "approved");
+    await t.mutation(internal.suggestions.claimWrite, { suggestionId: first });
     const pending = await t.query(internal.suggestions.internalGetPendingByJob, { jobId });
     expect(pending.map((s) => s.pageId)).toEqual(["page-1"]);
   });

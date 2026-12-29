@@ -4,6 +4,7 @@ import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
+import { isOpenEdit } from "@openworks/domain";
 import { rejectReason } from "./validators.ts";
 import { resetJobFields } from "./lib/claimLease.ts";
 
@@ -119,7 +120,7 @@ export const rejectAll = mutation({
       .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
       .collect();
     for (const s of suggestions) {
-      if (s.status === "pending") {
+      if (isOpenEdit(s)) {
         await ctx.db.patch(s._id, { status: "rejected", rejectReason: args.reason });
       }
     }
@@ -167,7 +168,19 @@ export const internalGetPendingByJob = internalQuery({
       .query("suggestions")
       .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
       .collect();
-    return all.filter((s) => s.status === "pending");
+    return all.filter((s) => isOpenEdit(s));
+  },
+});
+
+// Takes an edit for writing, or answers false when it is decided or being
+// written already, so pressing twice adds the text once.
+export const claimWrite = internalMutation({
+  args: { suggestionId: v.id("suggestions") },
+  handler: async (ctx, args) => {
+    const s = await ctx.db.get(args.suggestionId);
+    if (!s || !isOpenEdit(s)) return false;
+    await ctx.db.patch(s._id, { status: "approved", approvedAt: Date.now(), rejectReason: undefined });
+    return true;
   },
 });
 
@@ -177,7 +190,7 @@ export const internalSetStatus = internalMutation({
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("executed")),
   },
   handler: async (ctx, args) => {
-    await ctx.db.patch(args.suggestionId, { status: args.status, rejectReason: undefined });
+    await ctx.db.patch(args.suggestionId, { status: args.status, rejectReason: undefined, approvedAt: undefined });
   },
 });
 

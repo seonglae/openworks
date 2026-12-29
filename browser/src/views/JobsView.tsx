@@ -10,7 +10,7 @@ import { useNotionTab } from "../shared/useNotionTab.tsx";
 import { useUiText } from "../shared/useUiText.ts";
 import { AgentIcon } from "../AgentIcons";
 import { SummaryView } from "../shared/summary";
-import { isTerminalJobStatus, type RejectReason } from "@openworks/domain";
+import { isOpenEdit, isTerminalJobStatus, type RejectReason } from "@openworks/domain";
 import { truncateSafe } from "@openworks/core";
 import { useDropletRect } from "../shared/hooks";
 import { BlockSkeleton } from "../shared/ui";
@@ -1190,7 +1190,7 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
     return <div className="text-ink-4 mono text-xs py-8 italic text-center">{t(note)}</div>;
   }
 
-  const hasPending = suggestions.some((s) => s.status === "pending");
+  const hasPending = suggestions.some((s) => isOpenEdit(s));
 
   return (
     <div>
@@ -1236,7 +1236,7 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
                 </span>
                 <StatusBadge status={s.status} />
               </div>
-              {s.status === "pending" && (
+              {isOpenEdit(s) && (
                 <>
                   <button
                     disabled={applying}

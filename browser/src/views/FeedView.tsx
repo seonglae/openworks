@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
-import type { RejectReason } from "@openworks/domain";
+import { isOpenEdit, type RejectReason } from "@openworks/domain";
 import { Archive, ArrowUpRight, Check, Link2, X } from "lucide-react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
@@ -109,7 +109,7 @@ function FeedItem({
   const updateStatus = useMutation(api.suggestions.updateStatus);
   const { jobId, insightId } = row;
   const edits = useQuery(api.suggestions.listByJob, jobId && row.notion ? { jobId } : "skip");
-  const pending = (edits ?? []).filter((s) => s.status === "pending");
+  const pending = (edits ?? []).filter((s) => isOpenEdit(s));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

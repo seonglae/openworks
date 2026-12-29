@@ -1,6 +1,7 @@
 import { v } from "convex/values";
 import { action, internalMutation, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
+import type { Doc } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { notionToken } from "./connectors";
 
@@ -410,75 +411,63 @@ export const approveAndExecute = action({
     await requireOwner(ctx, args.serviceKey);
     const suggestion = await ctx.runQuery(internal.suggestions.internalGetById, { suggestionId: args.suggestionId });
     if (!suggestion) throw new Error("Suggestion not found");
-    if (suggestion.status === "rejected" || suggestion.status === "executed") return null;
-
-    const token = await notionToken(ctx);
-    await ctx.runMutation(internal.suggestions.internalSetStatus, {
-      suggestionId: args.suggestionId,
-      status: "approved",
-    });
-
-    const cleanPageId = bareId(suggestion.pageId);
-    const blocks = markdownToBlocks(suggestion.content);
-    const afterBlockId = await findInsertionBlock(token, cleanPageId, suggestion.contextBefore);
-
-    const inserted = await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
-      children: blocks,
-      ...(afterBlockId ? { after: afterBlockId } : {}),
-    });
-
-    await ctx.runMutation(internal.suggestions.internalSetStatus, {
-      suggestionId: args.suggestionId,
-      status: "executed",
-    });
+    const written = await writeSuggestion(ctx, await notionToken(ctx), suggestion);
     // Close the job out only after every suggestion on it has been
     // resolved (executed or rejected). No-op while others are still
     // pending/approved.
     await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, {
       jobId: suggestion.jobId,
     });
-    return { url: notionUrl(cleanPageId, inserted.results?.[0]?.id) };
+    return written;
   },
 });
+
+// Null when somebody else has decided the edit or is writing it right now.
+async function writeSuggestion(
+  ctx: ActionCtx,
+  token: string,
+  suggestion: Doc<"suggestions">,
+): Promise<{ url: string } | null> {
+  const suggestionId = suggestion._id;
+  if (!(await ctx.runMutation(internal.suggestions.claimWrite, { suggestionId }))) return null;
+  const setStatus = (status: "pending" | "executed") =>
+    ctx.runMutation(internal.suggestions.internalSetStatus, { suggestionId, status });
+  const pageId = bareId(suggestion.pageId);
+  let inserted: { results?: { id: string }[] };
+  try {
+    const after = await findInsertionBlock(token, pageId, suggestion.contextBefore);
+    inserted = await notionFetch(token, `/blocks/${pageId}/children`, "PATCH", {
+      children: markdownToBlocks(suggestion.content),
+      ...(after ? { after } : {}),
+    });
+  } catch (error) {
+    // Back to where it can be decided again. No client offers any other state.
+    await setStatus("pending");
+    throw error;
+  }
+  await setStatus("executed");
+  return { url: notionUrl(pageId, inserted.results?.[0]?.id) };
+}
 
 export const approveAllAndExecute = action({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const pending = await ctx.runQuery(internal.suggestions.internalGetPendingByJob, { jobId: args.jobId });
-
     const token = await notionToken(ctx);
-
+    const failures: string[] = [];
     for (const suggestion of pending) {
-      await ctx.runMutation(internal.suggestions.internalSetStatus, {
-        suggestionId: suggestion._id,
-        status: "approved",
-      });
-
       try {
-        const cleanPageId = bareId(suggestion.pageId);
-        const blocks = markdownToBlocks(suggestion.content);
-        const afterBlockId = await findInsertionBlock(token, cleanPageId, suggestion.contextBefore);
-
-        await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
-          children: blocks,
-          ...(afterBlockId ? { after: afterBlockId } : {}),
-        });
-
-        await ctx.runMutation(internal.suggestions.internalSetStatus, {
-          suggestionId: suggestion._id,
-          status: "executed",
-        });
+        await writeSuggestion(ctx, token, suggestion);
       } catch (e) {
-        console.error(`Failed to execute suggestion ${suggestion._id}:`, e);
+        failures.push(`${suggestion.pageName}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    // After the batch, flip the job to done if every suggestion is now
-    // resolved (executed/rejected). Stays at 'suggested' if any failed
-    // attempt left a row in approved/pending state.
+    // Stays at 'suggested' while an edit that failed waits to be tried again.
     await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, {
       jobId: args.jobId,
     });
+    if (failures.length) throw new Error(`${failures.length} of ${pending.length} not written. ${failures[0]}`);
   },
 });
 
