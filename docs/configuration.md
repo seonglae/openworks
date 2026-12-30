@@ -54,7 +54,7 @@ See [Auth and sharing](/docs/auth/).
 | `NOTION_OAUTH_CLIENT_ID`, `NOTION_OAUTH_CLIENT_SECRET`   | Settings accepts a Notion integration token but hides the sign-in button. Deployment.                                             |
 | `NOTION_TOKEN`                                           | Connect Notion in Settings to enable edits. Deployment.                                                                           |
 | `NOTION_INSIGHTS_ROOT`                                   | The agent searches the whole workspace for a place to file an insight.                                                            |
-| `SCREENSHOT_INGEST_SECRET`                               | The mobile screenshot endpoint returns HTTP 503. Deployment.                                                                      |
+| `SCREENSHOT_INGEST_SECRET`                               | The [iPhone share sheet](/docs/iphone/#share-from-another-app) and screenshot shortcut get HTTP 503. Deployment.                  |
 | `OPENALEX_MAILTO`                                        | OpenAlex author lookups use the common pool. Deployment.                                                                          |
 | `OPENWORKS_EMBED_MODEL`                                  | Related reading uses the default local model. If you change it, use the same model on the worker and deployment.                  |
 | `AI_PROVIDER`                                            | No CLI is preferred. Set `codex`, `antigravity` or `claude` to put it first in every [order](/docs/agent-clis/) that includes it. |

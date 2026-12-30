@@ -1440,7 +1440,7 @@ export function JobRow({
   onActiveChange,
   defaultExpanded = false,
 }: {
-  job: Doc<"jobs">;
+  job: Doc<"jobs"> & { contentPreview?: string; hasShareCaption?: boolean };
   onContentClick: (jobId: Id<"jobs">) => void;
   onDelete?: (jobId: Id<"jobs">) => void;
   onArchive?: (jobId: Id<"jobs">) => void;
@@ -1473,9 +1473,9 @@ export function JobRow({
   const [tldrPos, setTldrPos] = useState<{ top?: number; bottom?: number; left: number; width: number } | null>(null);
   const tldrTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
-  // Lists ship only a preview; the full text arrives from jobs:getContent
-  // when the row is opened.
-  const rowText = job.content ?? (job as { contentPreview?: string }).contentPreview;
+  const detail = useQuery(api.jobs.getById, expanded && job.hasShareCaption ? { jobId: job._id } : "skip");
+  const caption = job.shareCaption ?? detail?.shareCaption;
+  const rowText = job.content ?? job.contentPreview;
   // The ellipsis is a claim that something was cut, so it only goes on when the
   // text was actually longer than the window.
   const preview = rowText ? truncateSafe(rowText, 60).replace(/\n/g, " ") + (rowText.length > 60 ? "…" : "") : "";
@@ -1775,6 +1775,12 @@ export function JobRow({
       </div>
       {expanded && (
         <div className="px-2 pb-4">
+          {caption && (
+            <div className="mb-3 border-l-2 border-rule pl-3">
+              <div className="mono mb-1 text-xs text-ink-3">{t("sharedText")}</div>
+              <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-sm text-ink-2">{caption}</p>
+            </div>
+          )}
           {job.imageId &&
             (imageUrls === undefined ? (
               <div className="mb-3 h-40 rounded-lg bg-ink/[0.07] animate-pulse" />

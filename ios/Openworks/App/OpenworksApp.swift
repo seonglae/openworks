@@ -21,6 +21,9 @@ struct OpenworksApp: App {
                 .tint(Theme.ink)
                 .preferredColorScheme(ThemeChoice(rawValue: appearance)?.colorScheme)
                 .environment(\.locale, UIText.locale)
+                .onChange(of: language, initial: true) { _, value in
+                    if !DemoMode.isEnabled { Ingest.defaults?.set(value, forKey: UIText.storageKey) }
+                }
                 .task { await Push.shared.refreshState() }
         }
     }

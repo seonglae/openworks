@@ -242,6 +242,10 @@ struct JobDetailView: View {
             if let link = jobLink(job) {
                 LinkRow(url: link)
             }
+            if let caption = job["shareCaption"] as? String, !caption.isEmpty {
+                Text(UIText.t("공유한 텍스트", "Shared text")).themeText(.meta).foregroundStyle(Theme.secondary)
+                Text(verbatim: caption).themeText(.body).textSelection(.enabled)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassRow()

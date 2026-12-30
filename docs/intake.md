@@ -7,7 +7,8 @@ In the web app choose **Add** or press **C**. Pick Newsletter, Paper, Article or
 Insight, then paste a link, text or a screenshot and choose **Process**. A link to
 a paper is recognised by itself, and several links at once make one item each.
 You can also [use a terminal](#capture-from-a-terminal), the
-[iPhone app](/docs/iphone/) or [a shortcut](/docs/iphone/#screenshots-from-a-shortcut).
+[iPhone share sheet](/docs/iphone/#share-from-another-app) or
+[a shortcut](/docs/iphone/#screenshots-from-a-shortcut).
 
 ## Newsletters from Gmail
 
@@ -156,6 +157,14 @@ For an article or a story in a newsletter, the agent tries to read the
 original page. If it cannot open the page, look in the summary for what
 it could read. If you paste an article, the agent uses the whole paste
 for the summary. It can look up the page for its address and pictures.
+
+If you [share a link from an iPhone](/docs/iphone/#share-from-another-app),
+open the article, paper or newsletter to see its caption under **Shared text**.
+The agent uses the caption for context and tries to read the linked page
+or PDF. If it cannot, the summary tells you what came from the caption.
+To summarize a selection of text on its own, share it without a link and
+choose a reading list. If the app adds a link, copy the text, open
+**Articles** in Openworks and tap **+** to paste it.
 
 A story can include up to two pictures and a **Takeaway** about why it
 matters. The takeaway stays with the story. It does not create a note

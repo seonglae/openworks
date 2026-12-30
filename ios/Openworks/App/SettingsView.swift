@@ -128,6 +128,7 @@ struct ServiceConnectionView: View {
                 }
                 if let error { LoadFailure(message: error) { Task { await check() } } }
             }
+            if !DemoMode.isEnabled { ShareConnectionSection(cloud: url) }
         }
         .liquidSurface().inlineNavigationTitle()
         .navigationTitle(UIText.t("서버 연결", "Server connection"))
@@ -142,5 +143,46 @@ struct ServiceConnectionView: View {
             count = n.intValue
             error = nil
         } catch { count = nil; self.error = UIText.failure(error) }
+    }
+}
+
+private struct ShareConnectionSection: View {
+    let cloud: String
+    @State private var site = Ingest.load(from: Ingest.defaults)?.site.absoluteString ?? ""
+    @State private var secret = Ingest.load(from: Ingest.defaults)?.secret ?? ""
+    @State private var saved = false
+
+    var body: some View {
+        Section(UIText.t("공유 시트", "Share sheet")) {
+            if let store = Ingest.defaults {
+                TextField(UIText.t("사이트 주소", "Site URL"), text: $site)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField(UIText.t("수집용 비밀 키", "Ingest secret"), text: $secret)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                let connection = Ingest(site: site, secret: secret)
+                Button(UIText.t("공유 설정 저장", "Save sharing")) {
+                    Ingest.save(connection, in: store)
+                    saved = true
+                }
+                .disabled(!secret.isEmpty && connection == nil)
+                if saved {
+                    Label(secret.isEmpty ? UIText.t("공유 꺼짐", "Sharing off") : UIText.t("저장됨", "Saved"), systemImage: "checkmark")
+                }
+                Text(UIText.t("HTTPS 사이트 주소와 SCREENSHOT_INGEST_SECRET을 입력하세요. 키를 지우고 저장하면 공유가 꺼져요.",
+                              "Use your HTTPS site URL and SCREENSHOT_INGEST_SECRET. Clear the secret and save to turn off sharing."))
+                    .themeText(.meta).foregroundStyle(Theme.secondary)
+            } else {
+                Text(UIText.t("앱과 공유 확장에 같은 App Group을 설정하세요.",
+                              "Set the same App Group for the app and share extension."))
+            }
+        }
+        .onChange(of: cloud, initial: true) { previous, value in
+            // A saved secret must never follow a change of server automatically.
+            if secret.isEmpty, site.isEmpty || site == Ingest.suggestedSite(for: previous) {
+                site = Ingest.suggestedSite(for: value)
+            }
+        }
+        .onChange(of: site) { saved = false }
+        .onChange(of: secret) { saved = false }
     }
 }

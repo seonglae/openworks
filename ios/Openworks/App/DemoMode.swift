@@ -60,6 +60,7 @@ private final class DemoFixtures {
                              "createdAt": now - Double(i) * 3_600_000, "summaryScores": [scores[i]]])
                 if type == "newsletter" { jobs[jobs.count - 1]["summaryCount"] = 2 }
                 if type == "paper" && i == 0 { jobs[jobs.count - 1]["imageId"] = "sample-image" }
+                if type == "article" && i == 0 { jobs[jobs.count - 1]["shareCaption"] = "Try this in the garden notebook." }
                 suggestions[id] = [["_id": "suggestion-\(id)", "status": i == 1 ? "executed" : "pending", "output": "notion",
                                     "pageName": "Reading notebook", "topic": "A practical observation", "pageUrl": "https://example.com/notebook",
                                     "contextBefore": "Questions to explore", "content": "Record one observation each day.\n- Compare it with the previous week.",

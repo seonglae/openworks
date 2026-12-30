@@ -69,6 +69,7 @@ import type * as researchTex from "../researchTex.js";
 import type * as researchVenues from "../researchVenues.js";
 import type * as settings from "../settings.js";
 import type * as setup from "../setup.js";
+import type * as share from "../share.js";
 import type * as suggestions from "../suggestions.js";
 import type * as summaries from "../summaries.js";
 import type * as summaryAggregates from "../summaryAggregates.js";
@@ -145,6 +146,7 @@ declare const fullApi: ApiFromModules<{
   researchVenues: typeof researchVenues;
   settings: typeof settings;
   setup: typeof setup;
+  share: typeof share;
   suggestions: typeof suggestions;
   summaries: typeof summaries;
   summaryAggregates: typeof summaryAggregates;

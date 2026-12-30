@@ -100,6 +100,7 @@ export const UI_LABELS = {
   writtenBy: { ko: "{value}에서 작성", en: "written by {value}" },
   replyBy: { ko: "{value}의 답변", en: "reply by {value}" },
   pastedImage: { ko: "붙여넣은 이미지", en: "pasted image" },
+  sharedText: { ko: "공유한 텍스트", en: "Shared text" },
   screenshot: { ko: "스크린샷 {value}", en: "screenshot {value}" },
   tldr: { ko: "세 줄 요약", en: "TL;DR" },
   industry: { ko: "산업", en: "Industry" },

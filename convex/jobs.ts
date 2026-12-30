@@ -13,7 +13,7 @@ import {
 } from "./lib/claimLease.ts";
 import { v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { mutation, query, internalQuery, internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { mutation, query, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
@@ -25,6 +25,7 @@ import {
   matchesDate,
   matchesScore,
   providersArg,
+  withoutCaption,
   withoutContent,
 } from "./jobRows";
 import { insertJob, patchJob, readCounts, removeCounted } from "./lib/contentCounts";
@@ -60,7 +61,10 @@ const createArgs = v.object({
   serviceKey: v.optional(v.string()),
 });
 
-async function createJob(ctx: MutationCtx, args: Infer<typeof createArgs>) {
+export async function createJob(
+  ctx: MutationCtx,
+  args: Infer<typeof createArgs> & Pick<Doc<"jobs">, "shareId" | "shareCaption">,
+) {
   await requireOwner(ctx, args.serviceKey);
   if (args.emailId) {
     const existing = await ctx.db
@@ -81,6 +85,8 @@ async function createJob(ctx: MutationCtx, args: Infer<typeof createArgs>) {
     type: args.type ?? "newsletter",
     archived: false,
     status: args.status ?? "pending",
+    shareId: args.shareId,
+    shareCaption: args.shareCaption,
     emailId: args.emailId,
     createdAt: args.createdAt ?? Date.now(),
   });
@@ -92,22 +98,6 @@ async function createJob(ctx: MutationCtx, args: Infer<typeof createArgs>) {
 export const create = mutation({
   args: createArgs,
   handler: async (ctx, args) => (await createJob(ctx, args)).jobId,
-});
-
-export const createScreenshot = internalMutation({
-  args: { imageId: v.id("_storage"), screenshotId: v.optional(v.string()), serviceKey: v.optional(v.string()) },
-  handler: async (ctx, { imageId, screenshotId, serviceKey }) => {
-    const job = await createJob(ctx, {
-      url: "",
-      type: "article",
-      imageId,
-      emailId: screenshotId ? `screenshot:${screenshotId}` : undefined,
-      serviceKey,
-    });
-    // Only the HTTP endpoint supplies a fresh upload that no other job can use.
-    if (job.imageId !== imageId) await ctx.storage.delete(imageId);
-    return job.jobId;
-  },
 });
 
 // Clipboard image upload for paper/article submissions: UI requests an
@@ -180,7 +170,7 @@ export const getAllPending = query({
     // worker calls jobs:claimJob next, which returns the full job
     // document (including content) — that's what the prompt builder
     // must use. See worker.mts:poll for the pattern.
-    return all.filter((job) => !job.archived).map(({ content, ...rest }) => rest);
+    return all.filter((job) => !job.archived).map(({ content, shareCaption, ...rest }) => rest);
   },
 });
 
@@ -412,7 +402,7 @@ export const getProcessable = query({
         .withIndex("by_status", (q) => q.eq("status", "suggesting"))
         .collect(),
     ]);
-    return [...pending, ...summarizing, ...suggesting].map(({ content, ...rest }) => rest);
+    return [...pending, ...summarizing, ...suggesting].map(({ content, shareCaption, ...rest }) => rest);
   },
 });
 
@@ -847,7 +837,7 @@ export const listOffset = query({
     await requireOwner(ctx, args.serviceKey);
     const rows = await listStream(ctx, args);
     const window = await rows.take(args.skip + args.limit);
-    return window.slice(args.skip);
+    return window.slice(args.skip).map(withoutCaption);
   },
 });
 
@@ -1104,7 +1094,7 @@ export const listAllMeta = query({
     const result = await ctx.db.query("jobs").withIndex("by_createdAt").order("desc").paginate(args.paginationOpts);
     return {
       ...result,
-      page: result.page.map(({ content, ...rest }) => ({
+      page: result.page.map(({ content, shareCaption, ...rest }) => ({
         ...rest,
         contentLength: content ? content.length : 0,
       })),

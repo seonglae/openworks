@@ -5,12 +5,37 @@ import { expect, it, vi } from "vitest";
 import {
   newsletterSource,
   readingFile,
+  readingPrompt,
   readStory,
   storyFields,
   writingPrompt,
   brief,
   citationFormat,
 } from "../scripts/reading-prompt.mts";
+
+it.each(["article", "paper", "newsletter"])("keeps shared text separate from the linked %s in the prompt", (type) => {
+  const dir = mkdtempSync(join(tmpdir(), "reading-"));
+  try {
+    const job = { _id: "entry", type, url: "https://example.org/read" };
+    const task = `Read ${job.url} in full.`;
+    const shareCaption = "An excerpt. ".repeat(4000) + "\nLast line.";
+    const prompt = readingPrompt({ ...job, shareCaption }, task, dir);
+    expect(prompt).toContain("1 reference-only");
+    expect(prompt).toContain(task);
+    const path = join(dir, "caption-entry.txt");
+    expect(prompt).toContain(path);
+    expect(readFileSync(path, "utf8")).toBe(shareCaption);
+    expect(prompt).not.toContain(shareCaption);
+    expect(prompt).toMatch(/cannot read.*caption/i);
+    expect(readingPrompt(job, task, dir)).not.toContain(path);
+    const extracted = readingPrompt({ ...job, shareCaption, content: "Full source" }, task, dir);
+    expect(extracted).toContain("0 reference-only");
+    expect(extracted).toContain(path);
+    expect(readFileSync(path, "utf8")).toBe(shareCaption);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 it("locates each story in a link, a screenshot or a saved newsletter before reading its original", () => {
   expect(newsletterSource({ url: "https://issue.test" })).toContain("https://issue.test");

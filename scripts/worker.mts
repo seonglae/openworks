@@ -28,11 +28,11 @@ import {
   citationFormat,
   newsletterSource,
   readingFile,
+  readingPrompt,
   readStory,
   storyFields,
   writingPrompt,
 } from "./reading-prompt.mts";
-import { captureJobContent } from "./content-input.mts";
 import { createWorkflowWorker } from "./workflow-worker.mts";
 import { randomUUID } from "node:crypto";
 
@@ -228,16 +228,7 @@ const runActor: typeof invokeActor = (options) => invokeActor({ ...options, prom
 async function buildPrompt(job) {
   const prompt = writingPrompt(await buildLegacyPrompt(job));
   if (job.type === "pr-fix" || job.tldrOnly === true || job.scoresOnly === true) return prompt;
-  let contents;
-  try {
-    contents = captureJobContent(job);
-  } catch (e) {
-    console.warn(`[worker] ${job._id}: content boundary skipped: ${(e as Error).message}`);
-    return prompt;
-  }
-  if (!contents.length) return prompt;
-  const references = contents.filter((item) => item.completeness === "reference-only").length;
-  return `Content input boundary: ${contents.length} source record(s), ${references} reference-only. References and screenshots are source locators, not verified full text. Read the source before making content claims.\n\n${prompt}`;
+  return readingPrompt(job, prompt);
 }
 
 async function buildLegacyPrompt(job) {

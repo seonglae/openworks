@@ -27,6 +27,10 @@ final class ScreenTourTests: XCTestCase {
                 capture("\(kind)-statistics", "stats.loaded")
                 tap("stats.close")
                 tap("jobs.row.sample-\(kind)-0")
+                if kind == "article" {
+                    reveal(app.staticTexts["Try this in the garden notebook."])
+                    XCTAssertTrue(app.staticTexts[language == "en" ? "Shared text" : "공유한 텍스트"].exists)
+                }
                 capture("\(kind)-detail", app.staticTexts["Observations and next steps"])
                 XCTAssertFalse(app.staticTexts[language == "en" ? "Source" : "원본"].exists)
                 if kind != "paper" {

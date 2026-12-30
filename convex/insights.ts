@@ -4,7 +4,7 @@ import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { EDIT_WRITE_MS } from "@openworks/domain";
-import { mutation, query, internalMutation } from "./_generated/server";
+import { mutation, query, internalMutation, type MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { rejectReason } from "./validators.ts";
@@ -25,19 +25,34 @@ const STATUS = v.union(
 // Manual entry: split the pasted blob on blank lines so each paragraph is one
 // insight (an insight is short, at most one paragraph). A multi-line quote with
 // no internal blank line stays a single row.
+export async function addManualInsights(ctx: MutationCtx, raw: string, imageId?: Id<"_storage">, shareId?: string) {
+  const texts = imageId
+    ? [""]
+    : raw
+        .split(/\n\s*\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+  const ids: Id<"insights">[] = [];
+  for (const text of texts) {
+    ids.push(
+      await insertInsight(ctx, {
+        text,
+        imageId,
+        shareId,
+        origin: "manual",
+        status: "new",
+        createdAt: Date.now(),
+      }),
+    );
+  }
+  return ids;
+}
+
 export const add = mutation({
   args: { raw: v.string(), returnIds: v.optional(v.boolean()), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const chunks = args.raw
-      .split(/\n\s*\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const ids: Id<"insights">[] = [];
-    for (const text of chunks) {
-      const id = await insertInsight(ctx, { text, origin: "manual", status: "new", createdAt: Date.now() });
-      ids.push(id);
-    }
+    const ids = await addManualInsights(ctx, args.raw);
     return { added: ids.length, ...(args.returnIds ? { ids } : {}) };
   },
 });
@@ -88,13 +103,8 @@ export const addImage = mutation({
   args: { imageId: v.id("_storage"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return await insertInsight(ctx, {
-      text: "",
-      imageId: args.imageId,
-      origin: "manual",
-      status: "new",
-      createdAt: Date.now(),
-    });
+    const [id] = await addManualInsights(ctx, "", args.imageId);
+    return id;
   },
 });
 

@@ -262,6 +262,8 @@ export default defineSchema({
 
   jobs: defineTable({
     countBucket: v.optional(v.union(v.id("contentCounts"), v.null())),
+    shareId: v.optional(v.string()),
+    shareCaption: v.optional(v.string()),
     claimedBy: v.optional(v.string()),
     claimBoot: v.optional(v.string()),
     claimedAt: v.optional(v.number()),
@@ -387,6 +389,7 @@ export default defineSchema({
     // it comes before `status` in the field order the other job indexes use.
     .index("by_type_archived_status_harvested", ["type", "archived", "status", "insightsHarvestedAt", "createdAt"])
     .index("by_emailId", ["emailId"])
+    .index("by_shareId", ["shareId"])
     .index("by_url", ["url"])
     .searchIndex("by_title", {
       searchField: "title",
@@ -1299,6 +1302,7 @@ export default defineSchema({
   // auto-harvest from done newsletter/paper jobs.
   insights: defineTable({
     countBucket: v.optional(v.id("contentCounts")),
+    shareId: v.optional(v.string()),
     text: v.string(), // original insight, verbatim; may start empty for image-only rows
     imageId: v.optional(v.id("_storage")), // pasted screenshot; worker extracts text from it
     source: v.optional(v.string()),
@@ -1330,6 +1334,7 @@ export default defineSchema({
     createdAt: v.number(),
   })
     .index("by_bucket", ["countBucket"])
+    .index("by_shareId", ["shareId"])
     .index("by_status", ["status"])
     .index("by_status_createdAt", ["status", "createdAt"])
     .index("by_createdAt", ["createdAt"]),

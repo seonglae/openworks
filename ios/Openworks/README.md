@@ -32,6 +32,12 @@ Set `OPENWORKS_CONVEX_URL`, `OPENWORKS_SERVICE_KEY` and `OPENWORKS_TEAM_ID` in y
 
 `Secrets.xcconfig`, the generated Xcode project and `Info.plist` are ignored by Git. Do not put credentials or a deployment address in tracked source. Connector credentials belong to the configured backend; connecting GitHub, Gmail or Obsidian also depends on its worker being available.
 
+## Share from another app
+
+For device signing, set `OPENWORKS_BUNDLE_ID` and `OPENWORKS_APP_GROUP` in `Secrets.xcconfig`. Register the group with your Apple development team. Assign it to the app and its `.share` extension. Check **App Groups** in **Signing & Capabilities** for both targets.
+
+Under **Settings → Server connection → Share sheet**, save the HTTPS site URL and the deployment's `SCREENSHOT_INGEST_SECRET`. The extension uses this secret for `/share` and `/screenshot`. The service key stays in the app. Choose **Openworks** in the share sheet, check the type of each link, text selection or image and tap **Send**. See the [iPhone guide](../../docs/iphone.md#share-from-another-app) for setup and retries.
+
 ## Build and test
 
 Run from this directory after creating your local configuration:
@@ -56,7 +62,7 @@ For a manual demo, add `-OpenworksDemo` to the app's launch arguments. Optional 
 
 Reading lists and personal insights use `flow:counts`. Score ranges use `jobs:listByScore`. The phone excludes the upper edge of each bucket except at ten. Personal notes and Notion imports use `insights:listPaged` with `personal` enabled. Dashboard combines `jobs:jobDateStats`, research and GitHub queries instead of a dedicated summary endpoint; personal citation metrics are omitted because no endpoint supplies them. Research phases come from `research:getStateInfo`, connector types are defined locally from the supported catalog, and Usage reads `usage:overview` and `usage:flow`.
 
-There is no map, city metadata or weather layer because this backend lacks `plans:resolveCities`, and no retry-publishing control because it lacks `notionPush:retry`. Search is limited to reading items because there is no `feed:search`. Notion supports token setup, a root page and the vocabulary database; its settings endpoint has no per-output language or excluded-page arguments, and its OAuth action does not support a native callback. Workflows are drawn and run on the web only, and there is no share extension yet.
+There is no map, city metadata or weather layer because this backend lacks `plans:resolveCities`, and no retry-publishing control because it lacks `notionPush:retry`. Search is limited to reading items because there is no `feed:search`. Notion supports token setup, a root page and the vocabulary database; its settings endpoint has no per-output language or excluded-page arguments, and its OAuth action does not support a native callback. Workflows are drawn and run on the web only.
 
 ## Notifications
 
@@ -64,4 +70,4 @@ Enable notifications in Settings after configuring the connection. The app regis
 
 ## Source layout
 
-`App/OpenworksApp.swift` and `App/Shell.swift` own navigation and shared selection. Each area has its own view and model under `App`. `Shared/Theme.swift`, `LiquidRefresh.swift`, `SegmentedButtons.swift`, `JobDisplay.swift` and `RichText.swift` provide presentation components; `Shared/ConvexHTTP.swift` owns authenticated transport. `App/DemoMode.swift` provides isolated test data, and `Resources` contains appearance definitions and fonts. `project.yml` is the source of truth for the application and test targets.
+`App/OpenworksApp.swift` and `App/Shell.swift` own navigation and shared selection. Each area has its own view and model under `App`. `Shared/Theme.swift`, `LiquidRefresh.swift`, `SegmentedButtons.swift`, `JobDisplay.swift` and `RichText.swift` provide presentation components; `Shared/ConvexHTTP.swift` owns authenticated transport. `App/DemoMode.swift` provides isolated test data, and `Resources` contains appearance definitions and fonts. `project.yml` is the source of truth for the application, share extension and test targets.

@@ -16,8 +16,13 @@ export function byProvider<T extends DataModel["jobs"] | DataModel["insights"]>(
   return rows.filter((q) => q.or(...names.map((name) => q.eq<Value | undefined>(q.field("provider"), name))));
 }
 
-// The list needs just enough text for a preview. Opening a row fetches the full paste.
-export function withoutContent({ content, ...job }: Doc<"jobs">) {
+// A caption can be as long as a paste. Only fetch it when the link opens.
+export function withoutCaption({ shareCaption, ...job }: Doc<"jobs">) {
+  return { ...job, ...(shareCaption ? { hasShareCaption: true } : {}) };
+}
+
+export function withoutContent(row: Doc<"jobs">) {
+  const { content, ...job } = withoutCaption(row);
   return { ...job, ...(content ? { contentPreview: truncateSafe(content, 120) } : {}) };
 }
 

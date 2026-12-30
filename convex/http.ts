@@ -1,47 +1,81 @@
+import { stripTrackingFromText, stripTrackingParams } from "@openworks/core";
+import { CAPTURE_TYPES, type CaptureKind } from "@openworks/domain";
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { exchangeNotionCode } from "./connectors";
 
-// Single ingest endpoint for mobile clients: a share sheet, a photo-roll sync,
-// anything that can POST bytes with a bearer token. No such client ships here,
-// which is the point of it being an HTTP endpoint rather than a Convex
-// function. The client POSTs the raw screenshot bytes and gets back a jobId.
-// The image lands as an "article" job so the existing worker pipeline
-// (maybeFetchJobImage -> agent identifies source -> fetches full text ->
-// article summary) processes it unchanged.
-//
-// Auth: a shared bearer token in the SCREENSHOT_INGEST_SECRET deployment env.
-//   npx convex env set SCREENSHOT_INGEST_SECRET <token>
-// When the env var is unset the endpoint is disabled (returns 503) so a fresh
-// deployment never exposes an open ingest by accident.
-const ingestScreenshot = httpAction(async (ctx, request) => {
+// Only the deployment needs the workspace key. Check both settings before
+// accepting bytes so a disabled connection cannot leave an orphaned upload.
+function ingestKey(request: Request) {
   const secret = process.env.SCREENSHOT_INGEST_SECRET;
-  if (!secret) {
-    return new Response("ingest disabled", { status: 503 });
-  }
-  const auth = request.headers.get("authorization") ?? "";
-  if (auth !== `Bearer ${secret}`) {
+  const key = process.env.OPENWORKS_SERVICE_KEY;
+  if (!secret || !key) return new Response("ingest disabled", { status: 503 });
+  if (request.headers.get("authorization") !== `Bearer ${secret}`) {
     return new Response("unauthorized", { status: 401 });
   }
-  if (request.method !== "POST") {
-    return new Response("method not allowed", { status: 405 });
+  return key;
+}
+
+function captureType(kind: unknown): CaptureKind | undefined {
+  return kind === "screenshot" ? "article" : CAPTURE_TYPES.find((type) => type === kind);
+}
+
+const ingestShare = httpAction(async (ctx, request) => {
+  const serviceKey = ingestKey(request);
+  if (serviceKey instanceof Response) return serviceKey;
+  const body: unknown = await request.json().catch(() => null);
+  if (!body || typeof body !== "object" || !("type" in body)) return new Response("invalid share", { status: 400 });
+  const type = captureType(body.type);
+  const link = "url" in body ? body.url : "";
+  const text = "content" in body ? body.content : "";
+  if (!type || typeof link !== "string" || typeof text !== "string" || !(link.trim() || text.trim())) {
+    return new Response("expected a type and a link or text", { status: 400 });
   }
 
-  const contentType = request.headers.get("content-type") ?? "application/octet-stream";
-  const blob = await request.blob();
-  if (blob.size === 0) {
-    return new Response("empty body", { status: 400 });
-  }
-
-  const imageId = await ctx.storage.store(new Blob([blob], { type: contentType }));
-  const jobId = await ctx.runMutation(internal.jobs.createScreenshot, {
-    imageId,
-    screenshotId: request.headers.get("x-screenshot-id") || undefined,
-    serviceKey: process.env.OPENWORKS_SERVICE_KEY,
+  const url = stripTrackingParams(link.trim());
+  if (url && !isWebLink(url)) return new Response("invalid link", { status: 400 });
+  const content = stripTrackingFromText(text.trim());
+  const id = request.headers.get("X-Share-Id");
+  const result = await ctx.runMutation(internal.share.capture, {
+    serviceKey,
+    type,
+    url,
+    content,
+    shareId: id ? `share:${id}` : undefined,
   });
+  return Response.json(result);
+});
 
-  return Response.json({ jobId });
+function isWebLink(value: string) {
+  if (!/^https?:\/\/\S+$/i.test(value)) return false;
+  try {
+    const link = new URL(value);
+    return !link.username && !link.password;
+  } catch {
+    return false;
+  }
+}
+
+const ingestScreenshot = httpAction(async (ctx, request) => {
+  const serviceKey = ingestKey(request);
+  if (serviceKey instanceof Response) return serviceKey;
+  const type = captureType(request.headers.get("X-Openworks-Kind") ?? "screenshot");
+  if (!type) return new Response("invalid image type", { status: 400 });
+  const image = await request.blob();
+  if (!image.size) return new Response("empty body", { status: 400 });
+  const id = request.headers.get("X-Screenshot-Id");
+  const contentType = request.headers.get("content-type") ?? "application/octet-stream";
+  const imageId = await ctx.storage.store(new Blob([image], { type: contentType }));
+  const result = await ctx.runMutation(internal.share.capture, {
+    serviceKey,
+    type,
+    url: "",
+    content: "",
+    imageId,
+    shareId: id ? `screenshot:${id}` : undefined,
+  });
+  return Response.json(result);
 });
 
 // Where Notion sends the owner back after they pick pages to share. There is
@@ -73,6 +107,7 @@ const notionCallback = httpAction(async (ctx, request) => {
 });
 
 const http = httpRouter();
+http.route({ path: "/share", method: "POST", handler: ingestShare });
 http.route({ path: "/screenshot", method: "POST", handler: ingestScreenshot });
 http.route({ path: "/oauth/notion/callback", method: "GET", handler: notionCallback });
 export default http;

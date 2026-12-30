@@ -145,6 +145,18 @@ describe("suggestion decisions in an opened item", () => {
 });
 
 describe("item list interaction", () => {
+  it("shows the full shared text when a link is expanded, even before it has a summary", () => {
+    const caption = "A detail from the last paragraph. ".repeat(8) + "\nRead this first.";
+    const url = "https://example.org/post";
+    convex.queries.set("jobs:getById", job({ url, shareCaption: caption }));
+    row({ url, title: "Field report", hasShareCaption: true });
+    expect(screen.queryByText(/Read this first/)).toBeNull();
+    click(/Field report/);
+    expect(screen.getByRole("link", { name: "Field report" })).toHaveAttribute("href", url);
+    expect(screen.getByText("Shared text")).toBeVisible();
+    expect(screen.getByText(/Read this first/).textContent).toBe(caption);
+  });
+
   it("closes an opaque preview on expansion, then always reopens on Summary", () => {
     vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
     row({ title: "Issue", status: "suggested", tldr: ["Short version"] });
@@ -186,6 +198,13 @@ describe("display language inside an item", () => {
         <JobRow job={job(over)} onContentClick={vi.fn()} />
       </UiLanguageContext.Provider>,
     );
+
+  it("shows a caption already on a full job with a localized label", () => {
+    koreanRow({ title: "Paper", type: "paper", url: "https://example.org/paper", shareCaption: "See table 2." });
+    click(/Paper/);
+    expect(screen.getByText("공유한 텍스트")).toBeVisible();
+    expect(screen.getByText("See table 2.")).toBeVisible();
+  });
 
   it("shows each story's pictures before its text and the takeaway after it", () => {
     const figures = [

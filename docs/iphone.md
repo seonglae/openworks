@@ -18,14 +18,29 @@ Apple development team. You can leave `OPENWORKS_SERVICE_KEY` blank and
 enter it on the phone. If you set `OPENWORKS_CONVEX_URL` in this file,
 keep the template's `https:/$()/` prefix. A literal `//` starts a comment.
 
+The app and its share extension need an App Group on your own team.
+If you already have a `Secrets.xcconfig`, add the two settings below.
+
+1. Set `OPENWORKS_BUNDLE_ID` to a unique bundle ID such as `com.example.reader`.
+   Register App IDs for that bundle ID and the same ID with `.share` at
+   the end.
+2. In your Apple Developer account, open **Certificates, Identifiers &
+   Profiles**, then **Identifiers**. Register an **App Group** such as
+   `group.com.example.reader`. Set `OPENWORKS_APP_GROUP` to that exact ID.
+3. Enable **App Groups** for both App IDs and assign the same group to
+   each. Keep **Push Notifications** enabled for the main app.
+
+Generate the project again after changing these settings.
+
 ```bash
 xcodegen generate
 ```
 
 Open `Openworks.xcodeproj` in Xcode and let it resolve the SwiftMath
 package. Select the **Openworks** scheme and your iPhone, then press
-**Run**. If signing fails, check the team, bundle ID and Push Notifications
-capability. The app target includes a push entitlement.
+**Run**. If signing fails, open **Signing & Capabilities** for **Openworks**
+and **OpenworksShare**. Check the team, bundle IDs and selected App Group.
+If you sign manually, update both provisioning profiles.
 
 To try sample data, add `-OpenworksDemo` to the scheme's launch arguments.
 Demo mode answers backend calls locally and skips push registration.
@@ -60,6 +75,53 @@ asks you to check your internet connection, get back online and tap
 Nonempty saved values override the build settings. Git ignores
 `Secrets.xcconfig`, but a key supplied at build time goes into the app
 bundle. Keep that build private.
+
+## Share from another app
+
+1. Use the same `SCREENSHOT_INGEST_SECRET` as your [shortcut](#screenshots-from-a-shortcut).
+   If you have none, run `openssl rand -hex 32` and set the result as
+   `SCREENSHOT_INGEST_SECRET` on Convex. The deployment also needs
+   `OPENWORKS_SERVICE_KEY`. Keep the service key out of the share sheet.
+2. In **Server connection**, find **Share sheet**. Check **Site URL**.
+   For Convex Cloud use `https://<your deployment>.convex.site`. For a
+   custom server enter the HTTPS address of its HTTP actions, including
+   any path prefix. Leave off `/share` and `/screenshot`.
+3. Paste the ingest secret in **Ingest secret** and tap **Save sharing**.
+   This saves the address and secret in the App Group on this phone.
+   To turn off sharing, clear the secret and save again.
+
+In another app, select a link, text or pictures. Tap **Share**, then
+**Openworks**. If you do not see it, look under **More**. The share sheet
+uses the app's display language. You can share up to ten links and ten
+images at a time.
+
+Review the type below each item. Openworks suggests **Paper** for links
+to research sites such as arXiv, **Article** for other links, **Insight**
+for plain text and **Screenshot** for images. Tap a type to change it.
+You can also choose **Newsletter**. Screenshots appear in **Articles**.
+For an image sent as an insight, the worker reads the text into **Insights**.
+Blank lines in a text insight start new entries.
+
+In selected text, a link must start with `http://` or `https://`.
+A name like `example.com` stays part of the text. If you choose
+**Article** for that selection, the agent summarizes the selection.
+
+When you share one link with a caption, check that the text appears
+above the link in the same row. Choose **Article**, **Paper** or
+**Newsletter** to have the agent read the link and use the caption for
+context. Open the item on your phone or the web to see the caption under
+**Shared text**. Choose **Insight** to save the text and link together
+without a summary.
+
+Sharing the same link with the same type and caption reuses the item in
+your reading list. If you archived it or processing failed, Openworks
+queues a new item and leaves the old one alone.
+
+Tap **Send** and wait for the checkmark. **Cancel** before sending leaves
+your workspace unchanged. If a send stops partway, **Retry** resumes at
+the first unconfirmed item. If the sheet asks you to check the connection,
+check the site address and both settings on Convex. Open **Server connection**
+again to correct the saved address or secret.
 
 ## Find your work
 
@@ -142,7 +204,8 @@ overall score of 8 or more. Browsers need [their own keys](/docs/configuration/#
 
 ## Screenshots from a shortcut
 
-Run `openssl rand -hex 32` and keep the result for your shortcut. Set it as
+If you already use the share sheet, use its ingest secret. Otherwise run
+`openssl rand -hex 32` and keep the result for your shortcut. Set it as
 `SCREENSHOT_INGEST_SECRET` on Convex. The deployment also needs its
 `OPENWORKS_SERVICE_KEY` to create jobs. Give the shortcut only the ingest
 secret.
@@ -155,5 +218,7 @@ returns the original job ID and keeps only the first image. The screenshot
 counts once in **Articles**.
 
 The response contains `jobId`. Look for the new item in **Articles**.
-For HTTP 503 check the ingest secret on Convex. For 401 check the bearer
-header. For 400 check that the body contains image data.
+To choose a different list, send `X-Openworks-Kind` with `paper` or
+`newsletter`. Use `insight` to get an `insightId` instead.
+For HTTP 503 check both the ingest secret and service key on Convex.
+For 401 check the bearer header. For 400 check the type and image data.

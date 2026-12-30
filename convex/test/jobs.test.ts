@@ -408,6 +408,23 @@ describe("worker queue reads", () => {
     expect("contentPreview" in row).toBe(false);
   });
 
+  it("keeps shared captions out of queue listings and content previews", async () => {
+    const t = withConvex();
+    await seedJob(t, { shareCaption: "A long caption. ".repeat(200) });
+    const pending = await t.query(api.jobs.getAllPending, auth);
+    const active = await t.query(api.jobs.getProcessable, auth);
+    const list = await t.query(api.jobs.list, { ...auth, paginationOpts: firstPage });
+    const dated = await t.query(api.jobs.listByDate, { ...auth, type: "newsletter" });
+    const phone = await t.query(api.jobs.listOffset, { ...auth, skip: 0, limit: 10 });
+    const meta = await t.query(api.jobs.listAllMeta, { ...auth, paginationOpts: firstPage });
+    for (const [row] of [list.page, dated, phone]) expect(row).toHaveProperty("hasShareCaption", true);
+    for (const [row] of [pending, active, list.page, dated, phone, meta.page]) {
+      expect(row).not.toHaveProperty("shareCaption");
+      expect(row).not.toHaveProperty("contentPreview");
+    }
+    expect(meta.page[0].contentLength).toBe(0);
+  });
+
   it("getProcessable spans the three in-flight statuses and excludes finished jobs", async () => {
     const t = withConvex();
     await seedJob(t, { status: "done", url: "https://done.example" });
@@ -685,6 +702,24 @@ describe("jobs:getById", () => {
 });
 
 describe("reading list filters", () => {
+  it("keeps shared captions on the detail page when filtering or searching by agent", async () => {
+    const t = withConvex();
+    const shareCaption = "Read the last page.";
+    const paper = { type: "paper" as const, title: "Evergreen", summaryScores: [8], shareCaption };
+    const jobId = await seedJob(t, { ...paper, provider: "claude" });
+    await seedJob(t, { ...paper, provider: "codex" });
+    const filter = { ...auth, type: paper.type, providers: ["claude"] };
+    const byScore = await t.query(api.jobs.listByScore, { ...filter, minScore: 8 });
+    const byDate = await t.query(api.jobs.listByDate, { ...filter, dateKey: "1970-01-01" });
+    const search = await t.query(api.jobs.searchWithContent, { ...filter, query: "Evergreen" });
+    const phone = await t.query(api.jobs.listOffset, { ...filter, skip: 0, limit: 1 });
+    for (const rows of [byScore, byDate, search, phone]) {
+      expect(rows).toMatchObject([{ _id: jobId, hasShareCaption: true }]);
+      expect(rows[0]).not.toHaveProperty("shareCaption");
+    }
+    expect((await t.query(api.jobs.getById, { ...auth, jobId }))?.shareCaption).toBe(shareCaption);
+  });
+
   it("pages through the chosen agents in list order and leaves unassigned items in the unfiltered list", async () => {
     const t = withConvex();
     const first = await seedJob(t, { createdAt: 1, provider: "codex" });
