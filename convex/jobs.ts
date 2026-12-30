@@ -14,6 +14,7 @@ import {
 import { v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { mutation, query, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
@@ -29,6 +30,7 @@ import {
   withoutContent,
 } from "./jobRows";
 import { insertJob, patchJob, readCounts, removeCounted } from "./lib/contentCounts";
+import { detachJob, onJobTitle } from "./topics";
 import { JOB_STATUSES, JOB_TYPES, isTerminalJobStatus } from "@openworks/domain";
 import { literals } from "./validators";
 import { removeSummary, syncSummaryAggregates } from "./summaryAggregates";
@@ -454,7 +456,9 @@ export const updateTitle = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const job = await ctx.db.get(args.jobId);
-    await ctx.db.patch(args.jobId, { title: job?.type === "paper" ? args.title : plain(args.title) });
+    const title = job?.type === "paper" ? args.title : plain(args.title);
+    await ctx.db.patch(args.jobId, { title });
+    if (job?.topicId) await onJobTitle(ctx, job, title);
   },
 });
 
@@ -1060,7 +1064,9 @@ export const unarchive = mutation({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await patchJob(ctx, args.jobId, { archived: false, archivedAt: undefined });
+    const job = await ctx.db.get(args.jobId);
+    if (!job) return;
+    await patchJob(ctx, job, { archived: false, archivedAt: undefined });
   },
 });
 
@@ -1072,7 +1078,14 @@ export const updateType = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await patchJob(ctx, args.jobId, { type: args.type });
+    const job = await ctx.db.get(args.jobId);
+    if (!job) throw new Error("Job not found");
+    if (job.type !== args.type) {
+      await detachJob(ctx, job);
+      if (args.type === "paper" || args.type === "article")
+        await ctx.scheduler.runAfter(0, internal.topics.assignJob, { jobId: job._id });
+    }
+    await patchJob(ctx, job, { type: args.type });
     // The rollup reads `scores` for papers and `articleScores` for articles,
     // so retyping a job changes which of them counts.
     await syncSummaryAggregates(ctx, args.jobId);
@@ -1118,7 +1131,8 @@ export const remove = mutation({
       .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
       .collect();
     for (const s of suggestions) await ctx.db.delete(s._id);
-    // Delete job
+    const job = await ctx.db.get(args.jobId);
+    if (job) await detachJob(ctx, job);
     await removeCounted(ctx, args.jobId);
   },
 });

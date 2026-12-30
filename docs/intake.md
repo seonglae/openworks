@@ -281,8 +281,8 @@ or score replaces that selection and keeps the agents. Use **✕** beside
 
 Type in **Filter** to search titles, summaries and chats for the agents
 you chose. Turn on **Detail** to search the full text too. **Results**
-counts the items shown, up to 50 across the selected agents. Clear the
-text to return to the chart selection.
+counts the items shown. A search across the whole list shows up to 50
+matches. Clear the text to return to your chart selection or topic.
 
 ## Scoring
 
@@ -299,7 +299,55 @@ disappears, clear the agent filter or check the other list.
 
 The worker downloads a model on first use and runs it locally on the CPU
 with ONNX. It represents summaries as lists of numbers called embeddings so
-Openworks can find related material. This step needs no API key.
+Openworks can find related material and group it by topic. This step needs
+no API key.
+
+## Read by topic
+
+Open **Paper** or **Article**. Once the list has at least two topics,
+you will see **Topics** above the search box. Each card shows a heading,
+an item count and a recent title. Point to it for up to three titles.
+Choose **more** to see the rest of the topics.
+
+If you select agents, each card counts and previews only their items.
+If the cards disappear, clear the agent filter to see all topics again.
+
+Select a card to read all its items, newest first. You can copy the
+address to return to that topic. Choose **Clear topic** to see the list
+for the same agents. If a link opens an empty topic, clear it and check
+the other cards. Similar topics can merge.
+
+- **Archive** moves one item out of the current list. Choose **Archived**
+  to see the topics for archived items and **Unarchive** to put an item
+  back. Switching lists clears the topic.
+- Type in the search box to search the whole current list. Choose
+  **This topic only** to search within the selected topic. Turn on
+  **Detail** to include the full text. **Clear search** returns to
+  your topic.
+- If you switch tabs, use **Back** to return to the same topic, search
+  and agent filters.
+- Choosing a date or score range replaces the topic. Choosing a topic
+  clears the chart selection and the search. Both keep your agent filter.
+- On [iPhone](/docs/iphone/#find-your-work), open **Topics** from the
+  list menu.
+
+Papers and articles have separate topics. A new item joins a topic once
+the [worker](/docs/workers/) has saved an embedding for its summary.
+The heading starts with a keyword. With three or more items, the worker
+can ask a signed-in agent to name the topic from the titles.
+
+If older items are missing, check that the worker is running. To group
+summaries that already have embeddings, run this from the checkout root
+with your [service key](/docs/auth/#the-service-key).
+
+```bash
+npx convex run topics:backfill '{"kind":"paper","serviceKey":"<your service key>"}'
+```
+
+If `isDone` is false, add `"cursor":"<returned cursor>"` to the same
+object and repeat until `isDone` is true. The work runs in the background.
+Use `"kind":"article"` for articles. Items already grouped with the
+current model keep their topics.
 
 ## Feeds
 

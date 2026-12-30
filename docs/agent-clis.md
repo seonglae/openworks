@@ -57,7 +57,15 @@ also gives it write access to the checkout root. Claude and Antigravity
 run with automatic tool approval. Use a worker account with only the access
 you want to give them.
 
-The workers set no deadline for CLI runs except for the optional
-**What to do** note in the [digest](/docs/digest/). Each provider gets
-30 seconds to write it. Antigravity gets `--print-timeout 0`.
-Embeddings run locally on the CPU through ONNX.
+Each provider gets 30 seconds to write the optional **What to do** note
+in the [digest](/docs/digest/). If none finishes in time, the worker
+sends the email without the note.
+
+When [naming a topic](/docs/intake/#read-by-topic), the worker gives each
+provider 90 seconds. If a CLI takes longer, the worker stops it and tries
+the next available provider. If all providers fail, the keyword stays as
+the heading. The worker waits 15 minutes before trying again. Each attempt
+can count toward your provider's usage limit.
+
+The workers set no deadline for other CLI runs. Antigravity gets
+`--print-timeout 0`. Embeddings run locally on the CPU through ONNX.

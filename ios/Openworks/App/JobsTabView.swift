@@ -10,8 +10,10 @@ final class JobsModel: ObservableObject {
     @Published var countError = false
     @Published var searchText = ""
     @Published var searching = false
+    @Published var searchTopic = false
+    @Published private(set) var topic: ReadingTopic?
     let type: String
-    private var band: ClosedRange<Double>?
+    private(set) var band: ClosedRange<Double>?
     private let pageSize = 30
     private var reachedEnd = false
     private var offset = 0
@@ -19,12 +21,18 @@ final class JobsModel: ObservableObject {
     private var generation = 0
     private var countGeneration = 0
     private(set) var showingResults = false
-    private var filtered: Bool { showingResults || band != nil }
+    private var filtered: Bool { showingResults || topic != nil || band != nil }
 
     init(type: String) { self.type = type }
 
     func runSearch() async { await reload() }
-    func clearSearch() async { searchText = ""; searching = false; await reload() }
+    func clearSearch() async { searchText = ""; searching = false; searchTopic = false; await reload() }
+
+    func pick(_ selection: ReadingTopic?) async {
+        topic = selection
+        jobs = []
+        await clearSearch()
+    }
 
     func loadIfNeeded(band: ClosedRange<Double>? = nil) async {
         if self.band != band {
@@ -53,7 +61,10 @@ final class JobsModel: ObservableObject {
         async let tally: Void = refreshTotal()
         do {
             let page: [[String: Any]]
-            if showingResults {
+            if let topic, !showingResults || searchTopic {
+                let members = try await ConvexHTTP.topicMembers(topicId: topic.id, archived: archived, matching: showingResults ? text : "")
+                page = showingResults ? members : members.filter { jobMatchesScoreBand($0, band: band) }
+            } else if showingResults {
                 page = try await ConvexHTTP.search(type: type, archived: archived, query: text)
             } else if let band {
                 let args: [String: Any] = ["type": type, "archived": archived, "minScore": band.lowerBound, "maxScore": band.upperBound]
@@ -80,7 +91,7 @@ final class JobsModel: ObservableObject {
     }
 
     func loadMoreIfNeeded(currentIndex: Int, forReveal: Bool = false) async {
-        guard (!revealing || forReveal), !searching, !reachedEnd, !loading, currentIndex >= jobs.count - 5 else { return }
+        guard (!revealing || forReveal), !filtered, !searching, !reachedEnd, !loading, currentIndex >= jobs.count - 5 else { return }
         let current = generation
         loading = true
         defer { if current == generation { loading = false } }
@@ -100,13 +111,20 @@ final class JobsModel: ObservableObject {
         return (page, start + page.count, page.count < pageSize)
     }
 
+    func resetFilters() {
+        jobs = []
+        topic = nil
+        band = nil
+        searchText = ""
+        searching = false
+        searchTopic = false
+    }
+
     func reveal(_ target: Shell.ListTarget) async -> Bool {
         revealing = true
         defer { revealing = false }
         archived = target.archived
-        band = nil
-        searchText = ""
-        searching = false
+        resetFilters()
         await reload(forReveal: true)
         while !jobs.contains(where: { $0["_id"] as? String == target.id }), !reachedEnd, error == nil, !Task.isCancelled {
             let before = jobs.count
@@ -155,6 +173,7 @@ struct JobsTabView: View {
     @State private var adding = false
     @State private var showingStats = false
     @State private var showingAuthors = false
+    @State private var showingTopics = false
     @FocusState private var searchFocused: Bool
     @EnvironmentObject private var shell: Shell
     let title: String
@@ -167,16 +186,22 @@ struct JobsTabView: View {
     @ViewBuilder
     private var filterBanner: some View {
         let band = shell.band(model.type)
-        if band != nil {
+        if band != nil || model.topic != nil {
             HStack(spacing: theme.space(2)) {
+                if let topic = model.topic {
+                    Text(topic.label).themeText(.meta).lineLimit(1)
+                }
                 if let band {
                     Text(UIText.t("점수 \(bandLabel(band))", "Score \(bandLabel(band))")).themeText(.meta)
                 }
                 Spacer()
                 Button(UIText.t("해제", "Clear")) {
+                    model.resetFilters()
                     shell.clear(model.type)
+                    Task { await model.reload() }
                 }
                 .themeText(.meta)
+                .accessibilityIdentifier("jobs.clearFilters")
             }
             .padding(.horizontal, theme.space(4))
             .padding(.vertical, theme.space(1.75))
@@ -264,10 +289,20 @@ struct JobsTabView: View {
                                 if !model.searchText.isEmpty {
                                     Button {
                                         model.searchText = ""
+                                        model.searchTopic = false
                                         Task { await model.reload() }
                                     } label: { ListIcon(systemName: "xmark.circle.fill") }
                                         .buttonStyle(.plain)
                                         .foregroundStyle(Theme.secondary)
+                                }
+                                if model.topic != nil {
+                                    Toggle(UIText.t("이 주제만", "This topic only"), isOn: $model.searchTopic)
+                                        .toggleStyle(.button)
+                                        .themeText(.meta)
+                                        .fixedSize()
+                                        .onChange(of: model.searchTopic) { _, _ in
+                                            if !model.searchText.isEmpty { Task { await model.runSearch() } }
+                                        }
                                 }
                             }
                             .themeText(.body)
@@ -276,7 +311,9 @@ struct JobsTabView: View {
                             .background(.ultraThinMaterial)
                         }
                         totalHeader
-                        filterBanner
+                        if !model.searching || model.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            filterBanner
+                        }
                     }
                 }
                 .onChange(of: model.searching) { _, on in searchFocused = on }
@@ -307,6 +344,11 @@ struct JobsTabView: View {
                                       systemImage: model.archived ? "tray" : "archivebox")
                             }
                             .accessibilityIdentifier("jobs.archive")
+                            if model.type == "paper" || model.type == "article" {
+                                Button { showingTopics = true } label: {
+                                    Label(UIText.t("주제", "Topics"), systemImage: "circle.grid.2x2")
+                                }.accessibilityIdentifier("jobs.topics")
+                            }
                             if model.type == "paper" {
                                 Button { showingAuthors = true } label: {
                                     Label(UIText.t("저자", "Authors"), systemImage: "person.text.rectangle")
@@ -336,7 +378,13 @@ struct JobsTabView: View {
                 .sheet(isPresented: $showingAuthors) {
                     AuthorsView(showsClose: true).environment(\.tabNavigationHosted, false)
                 }
+                .sheet(isPresented: $showingTopics) {
+                    TopicsView(kind: model.type, archived: model.archived, selected: model.topic?.id) { topic in
+                        Task { await model.pick(topic) }
+                    }.environmentObject(shell)
+                }
                 .onChange(of: shell.band(model.type)) { _, band in
+                    guard model.band != band else { return }
                     Task { await model.loadIfNeeded(band: band) }
                 }
                 .liquidRefreshable { await model.reload() }

@@ -86,6 +86,10 @@ export const setEmbedding = mutation({
     if (model === activeModel()) {
       const subjectId = ctx.db.normalizeId(args.targetTable, args.targetId);
       if (subjectId) await ctx.db.patch(subjectId, { embeddedAt: Date.now() });
+      if (args.targetTable === "summaries" && subjectId) {
+        const summary = await ctx.db.get(subjectId as Id<"summaries">);
+        if (summary) await ctx.scheduler.runAfter(0, internal.topics.assignJob, { jobId: summary.jobId });
+      }
     }
     return id;
   },

@@ -140,14 +140,25 @@ what to do in your display language.
 - If you leave a reading list before its total loads, the app checks
   the count again when you return. If the count fails to load, pull
   down to try again.
+- In **Papers** or **Articles**, tap the three dots and choose **Topics**.
+  Tap a heading to preview up to 20 items. Tap a title to open it or
+  **Read** to show the whole topic in the list. **Clear** removes the
+  topic and any score filter. If no topics appear, check
+  [how items are grouped](/docs/intake/#read-by-topic).
+- Swipe left on an item to archive it. Choose **Archive** in the list
+  menu to see archived items in the same topic. **Search** in that menu
+  searches the whole list. Turn on **This topic only** to limit the
+  results. **Close search** returns to the topic.
 - To [queue unread newsletters automatically](/docs/intake/#newsletters-from-gmail),
   open **Settings**, then **Where content comes in and goes**. Under
   **Input**, tap **Gmail** to add or remove senders. The web app and
   iPhone share this list. To choose messages yourself, open **Mailbox**
   under **More**. You can do this without adding a sender.
 - In **Statistics**, tap a score range to filter papers or articles.
-  Tap **Clear** to see the full list again. A search shows up to 60
-  results. Clear the search to return to your score range.
+  If you chose a topic, the total counts items in that topic and score
+  range. Tap **Clear** to see the full list again. A search ignores the
+  score range and shows up to 60 results when you search the whole list.
+  Clear the search to return to your score range.
 - In **Insights**, choose one or more agents and a status. **Active**
   counts your own notes and Notion imports except those you dismissed.
   Choose **Dismissed** to see the ones you set aside.

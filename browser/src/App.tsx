@@ -12,6 +12,7 @@ import { VocabView } from "./views/VocabView";
 import { InsightsView } from "./views/InsightsView";
 import { DashboardView } from "./views/DashboardView";
 import { FeedView } from "./views/FeedView";
+import { TopicCards } from "./views/TopicCards";
 import { UsageView } from "./views/UsageView";
 import type { WorkflowsHandle } from "./views/WorkflowsView";
 import { useUsageTracker } from "./shared/usage";
@@ -183,9 +184,12 @@ function useDebounced<T>(value: T, ms = 250) {
 const PAGE_SIZE = 20;
 
 type ChartKey = "date" | "source" | "score";
-type ChartSelection = { key: ChartKey; value: string } | null;
+type ListFilter = { key: ChartKey; value: string } | { key: "topic"; value: string; scoped: boolean } | null;
 
-function readChart(params: URLSearchParams, mode: Mode): ChartSelection {
+function readFilter(params: URLSearchParams, mode: Mode): ListFilter {
+  const topic = params.get("topic");
+  if ((mode === "paper" || mode === "article") && topic)
+    return { key: "topic", value: topic, scoped: !!params.get("q")?.trim() && params.get("scope") === "topic" };
   const score = params.get("score");
   if ((mode === "paper" || mode === "article") && score && parseScoreBand(score)) return { key: "score", value: score };
   const source = params.get("source");
@@ -203,7 +207,7 @@ type ViewState = {
   q: string;
   searchContent: boolean;
   archived: boolean;
-  chart: ChartSelection;
+  filter: ListFilter;
   agents: string[];
   basis: "created" | "published";
   item: string | null;
@@ -234,7 +238,7 @@ function readURL(): ViewState {
     q: p.get("q") ?? "",
     searchContent: p.get("sc") === "1",
     archived: p.get("arch") === "1",
-    chart: readChart(p, mode),
+    filter: readFilter(p, mode),
     agents: [
       ...new Set(
         (p.get("agent") ?? "")
@@ -276,7 +280,8 @@ function buildURL(state: ViewState) {
   setOrDel("q", state.q, state.q.trim().length > 0);
   setOrDel("sc", "1", state.searchContent);
   setOrDel("arch", "1", state.archived);
-  for (const key of ["date", "source", "score"]) setOrDel(key, state.chart?.value, state.chart?.key === key);
+  for (const key of ["date", "source", "score", "topic"]) setOrDel(key, state.filter?.value, state.filter?.key === key);
+  setOrDel("scope", "topic", state.filter?.key === "topic" && state.filter.scoped && !!state.q.trim());
   setOrDel("agent", state.agents.join(","), state.agents.length > 0);
   setOrDel("basis", state.basis, state.basis === "published" && state.mode === "paper");
   setOrDel("item", state.item, Boolean(state.item));
@@ -298,7 +303,9 @@ export default function App() {
   const [search, setSearch] = useState(initial.q);
   const [searchContent, setSearchContent] = useState(initial.searchContent);
   const [showArchived, setShowArchived] = useState(initial.archived);
-  const [chart, setChart] = useState(initial.chart);
+  const [filter, setFilter] = useState(initial.filter);
+  const chart = filter?.key === "topic" ? null : filter;
+  const topicFilter = filter?.key === "topic" ? filter : null;
   const [agents, setAgents] = useState(initial.agents);
   const [paperDateBasis, setPaperDateBasis] = useState<"created" | "published">(initial.basis);
   // A link gets a fresh row above the charts, even when search opens the
@@ -329,7 +336,7 @@ export default function App() {
     q: search,
     searchContent,
     archived: showArchived,
-    chart,
+    filter,
     agents,
     basis: paperDateBasis,
     item: openItem,
@@ -360,7 +367,7 @@ export default function App() {
         ? {
             q: "",
             searchContent: false,
-            chart: null,
+            filter: null,
             agents: [],
             item: patch.item ?? null,
             research: patch.research ?? null,
@@ -377,7 +384,7 @@ export default function App() {
     if (resetList) {
       setSearch("");
       setSearchContent(false);
-      setChart(null);
+      setFilter(null);
       setAgents([]);
       followLink(next.item);
       setShowArchived(next.archived);
@@ -412,7 +419,7 @@ export default function App() {
         drawingId: null,
         q: "",
         searchContent: false,
-        chart: null,
+        filter: null,
         agents: [],
         item: null,
         research,
@@ -429,7 +436,18 @@ export default function App() {
     if (url !== buildURL(initial)) replaceURL(url);
     else if (window.history.state?.openworksIndex == null) replaceURL();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search, searchContent, showArchived, chart, agents, paperDateBasis, openItem, focusResearch, focusExpr, focusPR]);
+  }, [
+    search,
+    searchContent,
+    showArchived,
+    filter,
+    agents,
+    paperDateBasis,
+    openItem,
+    focusResearch,
+    focusExpr,
+    focusPR,
+  ]);
 
   const onPop = useEffectEvent(() => {
     const s = readURL();
@@ -449,7 +467,7 @@ export default function App() {
     setSearch(s.q);
     setSearchContent(s.searchContent);
     setShowArchived(s.archived);
-    setChart(s.chart);
+    setFilter(s.filter);
     setAgents(s.agents);
     setPaperDateBasis(s.basis);
     followLink(s.item);
@@ -475,7 +493,7 @@ export default function App() {
     if (t !== mode) {
       setModeState(t as Mode);
       // The linked item may have changed type since this URL was saved.
-      setChart(null);
+      setFilter(null);
       setAgents([]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -572,7 +590,10 @@ export default function App() {
   const listArgs = jobType && { type: jobType, ...scope };
   const isSearching = search.trim().length > 0;
   const debouncedSearch = useDebounced(search.trim());
-  const paged = !isSearching && !chart;
+  const searchArgs =
+    isSearching && debouncedSearch === search.trim() ? { query: debouncedSearch, includeContent: searchContent } : null;
+  const isTopicFiltered = !!topicFilter && (!isSearching || topicFilter.scoped);
+  const paged = !isSearching && !filter;
   const {
     results: allJobs,
     status: jobsStatus,
@@ -581,12 +602,26 @@ export default function App() {
   const jobsSentinelRef = useInfiniteScroll(jobsStatus, loadMoreJobs, PAGE_SIZE);
   const tally = useQuery(api.flow.counts, jobType ? { kind: jobType, ...scope } : "skip");
 
-  // Search takes precedence over a chart pick. Both keep the agent selection.
+  // Subscribe to expensive charts after the first list page so Convex's
+  // consistent snapshot doesn't hold the rows behind a chart calculation.
+  const chartsReady = !paged || jobsStatus !== "LoadingFirstPage";
+  const topics = useQuery(
+    api.topics.list,
+    chartsReady && (mode === "paper" || mode === "article") ? { kind: mode, ...scope } : "skip",
+  );
+  // A saved id can be malformed, belong to another list or have merged.
+  const topic = topics?.find((row) => row._id === topicFilter?.value);
+  const members = useQuery(
+    api.topics.members,
+    isTopicFiltered && topic && (!isSearching || searchArgs) ? { topicId: topic._id, ...scope, ...searchArgs } : "skip",
+  );
+  const topicJobs = topics && !topic ? [] : members;
+
+  // A search covers the selected agents across the tab unless the reader
+  // explicitly limits it to a topic. Clearing it restores the selection.
   const searchResults = useQuery(
     api.jobs.searchWithContent,
-    listArgs && isSearching && debouncedSearch === search.trim()
-      ? { ...listArgs, query: debouncedSearch, includeContent: searchContent }
-      : "skip",
+    listArgs && searchArgs && !isTopicFiltered ? { ...listArgs, ...searchArgs } : "skip",
   );
   const dateJobs = useQuery(
     api.jobs.listByDate,
@@ -605,13 +640,10 @@ export default function App() {
       ? { type: mode, ...scope, minScore: band.min, ...(band.max !== undefined ? { maxScore: band.max } : {}) }
       : "skip",
   );
-  const matches = isSearching ? searchResults : band ? scoreJobs : dateJobs;
+  const matches = isTopicFiltered ? topicJobs : isSearching ? searchResults : band ? scoreJobs : dateJobs;
   const jobs = paged ? allJobs : (matches ?? []);
   const effectiveCount = paged ? tally?.total : matches?.length;
   const loading = paged ? jobsStatus === "LoadingFirstPage" : matches === undefined;
-  // Subscribe to expensive charts after the first list page so Convex's
-  // consistent snapshot doesn't hold the rows behind a chart calculation.
-  const chartsReady = !paged || jobsStatus !== "LoadingFirstPage";
   const [statsOpen, setStatsOpen] = useState(() => {
     try {
       return localStorage.getItem("openworks:stats-open") === "1";
@@ -629,15 +661,23 @@ export default function App() {
     });
   const changeBasis = (b: "created" | "published") => {
     setPaperDateBasis(b);
-    if (chart?.key === "date") setChart(null);
+    if (chart?.key === "date") setFilter(null);
   };
   const toggleArchived = (v: boolean) => {
     setShowArchived(v);
     followLink(null);
-    setChart(null);
+    setFilter(null);
   };
   const selectChart = (key: ChartKey) => (value: string | null) => {
-    setChart(value ? { key, value } : null);
+    setFilter(value ? { key, value } : null);
+  };
+  const selectTopic = (id: string | null) => {
+    setFilter(id ? { key: "topic", value: id, scoped: false } : null);
+    if (id) setSearch("");
+  };
+  const changeSearch = (value: string) => {
+    setSearch(value);
+    if (!value.trim() && topicFilter?.scoped) setFilter({ ...topicFilter, scoped: false });
   };
 
   const itemInList = openItem ? jobs.find((j) => j._id === openItem) : undefined;
@@ -949,7 +989,7 @@ export default function App() {
                   <button
                     className="mono text-[11px] text-rust hover:underline"
                     aria-label={uiLabel("clearChart", uiLang)}
-                    onClick={() => setChart(null)}
+                    onClick={() => setFilter(null)}
                   >
                     {chart.value} ✕
                   </button>
@@ -983,6 +1023,16 @@ export default function App() {
                 />
               )}
 
+              {topics && (
+                <TopicCards
+                  key={mode}
+                  topics={topics}
+                  archived={showArchived}
+                  selected={topicFilter?.value ?? null}
+                  searching={isSearching && !isTopicFiltered}
+                  onSelect={selectTopic}
+                />
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div className="flex items-center gap-1 flex-1 min-w-[140px] mr-3">
                   <Search size={10} className="text-ink-4 shrink-0" />
@@ -990,16 +1040,28 @@ export default function App() {
                     ref={searchRef}
                     type="text"
                     value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                    }}
+                    onChange={(e) => changeSearch(e.target.value)}
                     placeholder="Filter... (/)"
                     className="bg-transparent outline-none mono text-[11px] text-ink-2 placeholder:text-ink-4 w-full border-b border-transparent focus:border-rule-light transition-colors"
                   />
+                  {isSearching && (
+                    <button className="text-xs text-rust whitespace-nowrap" onClick={() => changeSearch("")}>
+                      {uiLang === "ko" ? "검색 지우기" : "Clear search"}
+                    </button>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1">
                   <JobTotal total={effectiveCount} archived={showArchived} searching={isSearching} />
                   <AgentFilter counts={tally?.providers} selected={agents} onChange={setAgents} />
+                  {topicFilter && topic && isSearching && (
+                    <button
+                      aria-pressed={topicFilter.scoped}
+                      className="mono text-[11px] px-2 py-0.5 text-ink-3 hover:text-rust aria-pressed:text-rust aria-pressed:underline"
+                      onClick={() => setFilter({ ...topicFilter, scoped: !topicFilter.scoped })}
+                    >
+                      {uiLang === "ko" ? "이 주제만" : "This topic only"}
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setSearchContent((v) => !v);
@@ -1058,6 +1120,10 @@ export default function App() {
                     searched title, summaries, chat{searchContent ? ", and full content" : ""}
                   </p>
                 </div>
+              ) : isTopicFiltered ? (
+                <p className="py-10 text-center text-sm text-ink-3">
+                  {uiLang === "ko" ? "이 주제에 항목이 없어요." : "No items in this topic."}
+                </p>
               ) : openItem ? null : chart || agents.length ? (
                 <p className="text-center py-16 serif text-xl text-ink-3">{uiLabel("noFilterMatches", uiLang)}</p>
               ) : (

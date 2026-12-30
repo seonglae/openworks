@@ -10,6 +10,7 @@ import { mutation, type MutationCtx } from "./_generated/server";
 import { requireOwner } from "./auth";
 import { JOB_TYPES } from "@openworks/domain";
 import { literals } from "./validators";
+import { detachJob } from "./topics";
 
 export async function removeSummary(ctx: MutationCtx, row: Doc<"summaries">) {
   for (const id of row.figureCopies ?? []) await ctx.storage.delete(id);
@@ -44,6 +45,13 @@ export async function syncSummaryAggregates(ctx: MutationCtx, jobId: Id<"jobs">)
     .query("summaries")
     .withIndex("by_jobId", (q) => q.eq("jobId", jobId))
     .collect();
+  if (job.topicId) {
+    if (!rows.length) await detachJob(ctx, job);
+    // The removed summary may have been the only one with an embedding.
+    // Older jobs can lack a saved count to compare against.
+    else if (job.summaryCount === undefined || rows.length < job.summaryCount)
+      await ctx.scheduler.runAfter(0, internal.topics.assignJob, { jobId });
+  }
   const scores: number[] = [];
   for (const r of rows) {
     const overall =

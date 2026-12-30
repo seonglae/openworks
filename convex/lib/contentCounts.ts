@@ -1,6 +1,7 @@
 import type { WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { onJobListChange } from "../topics";
 
 type Job = WithoutSystemFields<Doc<"jobs">>;
 type Insight = WithoutSystemFields<Doc<"insights">>;
@@ -58,6 +59,11 @@ export async function patchJob(ctx: MutationCtx, target: Doc<"jobs"> | Id<"jobs"
   if (!row) throw new Error("Job not found");
   const countBucket = await move(ctx, row.countBucket, jobBucket({ ...row, ...patch }));
   await ctx.db.patch(row._id, { ...patch, archived: patch.archived ?? row.archived ?? false, countBucket });
+  if (row.topicId && ("archived" in patch || "provider" in patch)) {
+    // A retry may have removed the summaries and detached the job already.
+    const next = await ctx.db.get(row._id);
+    if (next) await onJobListChange(ctx, row, next);
+  }
 }
 
 export async function insertInsight(ctx: MutationCtx, row: Insight) {

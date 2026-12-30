@@ -107,6 +107,24 @@ struct ConvexHTTP {
         return value
     }
 
+    static func topics(kind: String, archived: Bool) async throws -> [ReadingTopic] {
+        let value = try await query("topics:list", args: ["kind": kind, "archived": archived])
+        guard let rows = value as? [[String: Any]] else { throw ConvexError.shape }
+        return try rows.compactMap { row in
+            guard let id = row["_id"] as? String, let label = row["label"] as? String,
+                  let count = row[archived ? "archivedCount" : "count"] as? Int else { throw ConvexError.shape }
+            return count > 0 ? ReadingTopic(id: id, label: label, count: count) : nil
+        }
+    }
+
+    static func topicMembers(topicId: String, archived: Bool, matching text: String = "") async throws -> [[String: Any]] {
+        var args: [String: Any] = ["topicId": topicId, "archived": archived]
+        if !text.isEmpty { args["query"] = text }
+        let value = try await query("topics:members", args: args)
+        guard let rows = value as? [[String: Any]] else { throw ConvexError.shape }
+        return rows
+    }
+
     static func job(id: String) async throws -> [String: Any]? {
         let value = try await query("jobs:getById", args: ["jobId": id])
         if value is NSNull { return nil }

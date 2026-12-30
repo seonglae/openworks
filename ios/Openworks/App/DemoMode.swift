@@ -59,6 +59,7 @@ private final class DemoFixtures {
                              "type": type, "url": "", "status": "done", "archived": i == 7,
                              "createdAt": now - Double(i) * 3_600_000, "summaryScores": [scores[i]]])
                 if type == "newsletter" { jobs[jobs.count - 1]["summaryCount"] = 2 }
+                else { jobs[jobs.count - 1]["topicId"] = "\(type)-\(i % 2)" }
                 if type == "paper" && i == 0 { jobs[jobs.count - 1]["imageId"] = "sample-image" }
                 if type == "article" && i == 0 { jobs[jobs.count - 1]["shareCaption"] = "Try this in the garden notebook." }
                 suggestions[id] = [["_id": "suggestion-\(id)", "status": i == 1 ? "executed" : "pending", "output": "notion",
@@ -224,6 +225,22 @@ private final class DemoFixtures {
             return filteredJobs(args).filter { row in
                 (row["summaryScores"] as? [Double] ?? []).contains { $0 >= low && $0 <= high }
             }
+        case "topics:list":
+            guard !DemoMode.empty, let kind = args["kind"] as? String else { return [] as [[String: Any]] }
+            let labels = kind == "paper" ? ["Garden measurements", "Field methods"] : ["Study notes", "Reading habits"]
+            return labels.indices.map { i -> [String: Any] in
+                let topicId = "\(kind)-\(i)"
+                let rows = jobs.filter { $0["topicId"] as? String == topicId }
+                let archived = rows.filter { $0["archived"] as? Bool == true }.count
+                return ["_id": topicId, "label": labels[i], "count": rows.count - archived, "archivedCount": archived]
+            }
+        case "topics:members":
+            guard !DemoMode.empty, let topicId = args["topicId"] as? String else { return [] as [[String: Any]] }
+            let text = args["query"] as? String ?? ""
+            return jobs.filter {
+                $0["topicId"] as? String == topicId && ($0["archived"] as? Bool ?? false) == (args["archived"] as? Bool ?? false)
+                    && (text.isEmpty || jobHeadline($0).localizedCaseInsensitiveContains(text))
+            }
         case "jobs:jobDateStats": return ["created": DemoMode.empty ? [] : [["date": today, "count": filteredJobs(args).count]], "published": []]
         case "jobs:listOffset":
             let rows = filteredJobs(args)
@@ -277,7 +294,10 @@ private final class DemoFixtures {
             return NSNull()
         case "jobs:archive", "jobs:unarchive", "jobs:updateType":
             if let index = jobs.firstIndex(where: { $0["_id"] as? String == id }) {
-                if path == "jobs:updateType" { jobs[index]["type"] = args["type"] }
+                if path == "jobs:updateType" {
+                    jobs[index]["type"] = args["type"]
+                    jobs[index]["topicId"] = nil
+                }
                 else { jobs[index]["archived"] = path == "jobs:archive" }
             }
             return NSNull()

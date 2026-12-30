@@ -74,6 +74,7 @@ import type * as share from "../share.js";
 import type * as suggestions from "../suggestions.js";
 import type * as summaries from "../summaries.js";
 import type * as summaryAggregates from "../summaryAggregates.js";
+import type * as topics from "../topics.js";
 import type * as usage from "../usage.js";
 import type * as validators from "../validators.js";
 import type * as workerDevices from "../workerDevices.js";
@@ -152,6 +153,7 @@ declare const fullApi: ApiFromModules<{
   suggestions: typeof suggestions;
   summaries: typeof summaries;
   summaryAggregates: typeof summaryAggregates;
+  topics: typeof topics;
   usage: typeof usage;
   validators: typeof validators;
   workerDevices: typeof workerDevices;

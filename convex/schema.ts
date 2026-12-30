@@ -21,7 +21,15 @@ import {
   WORKFLOW_RUN_STATUSES,
   WORKFLOW_STEP_STATUSES,
 } from "@openworks/domain";
-import { agentTargetType, figure, literals, paperRoles, rejectReason, workflowAttachment } from "./validators.ts";
+import {
+  agentTargetType,
+  figure,
+  literals,
+  paperRoles,
+  rejectReason,
+  topicKind,
+  workflowAttachment,
+} from "./validators.ts";
 
 // The table definitions are what Convex enforces on every write, so they read
 // from the same vocabularies the mutation validators do. Spelled out here
@@ -290,6 +298,7 @@ export default defineSchema({
     // Timestamp set on archive, cleared on unarchive. Used to sort archived
     // list by most-recently-archived, not by original createdAt.
     archivedAt: v.optional(v.number()),
+    topicId: v.optional(v.id("topics")),
     emailId: v.optional(v.string()),
     provider: v.optional(v.string()),
     createdAt: v.number(),
@@ -377,6 +386,7 @@ export default defineSchema({
     .index("by_status", ["status"])
     .index("by_createdAt", ["createdAt"])
     .index("by_type_createdAt", ["type", "createdAt"])
+    .index("by_topic", ["topicId", "archived", "provider", "createdAt"])
     .index("by_type_archived_createdAt", ["type", "archived", "createdAt"])
     .index("by_cardQueue", ["type", "archived", "status", "cardPending", "createdAt"])
     .index("by_archived_archivedAt", ["archived", "archivedAt"])
@@ -1461,6 +1471,42 @@ export default defineSchema({
     // Tab-to-tab movement needs every pageview in a window regardless of which
     // view it landed on, which no tab-scoped index can answer.
     .index("by_type_ts", ["type", "ts"]),
+
+  // A paper and an article can share keywords but never share a reading list.
+  // Changing models also changes the coordinates used for comparison.
+  topicSpaces: defineTable({
+    kind: topicKind,
+    model: v.string(),
+    seen: v.number(),
+    mean: v.array(v.float64()),
+    updatedAt: v.number(),
+  }).index("by_kind_model", ["kind", "model"]),
+
+  topics: defineTable({
+    kind: topicKind,
+    model: v.string(),
+    centroid: v.array(v.float64()),
+    count: v.number(),
+    archivedCount: v.number(),
+    providerCounts: v.array(v.object({ provider: v.optional(v.string()), archived: v.boolean(), count: v.number() })),
+    label: v.string(),
+    labelSource: v.union(v.literal("keyword"), v.literal("agent")),
+    // A bounded sample lets cards and the naming worker avoid reading pasted documents.
+    sample: v.array(
+      v.object({
+        jobId: v.id("jobs"),
+        title: v.string(),
+        keywords: v.array(v.string()),
+        createdAt: v.number(),
+        archived: v.boolean(),
+        provider: v.optional(v.string()),
+      }),
+    ),
+    naming: v.optional(v.object({ claimedBy: v.string(), claimBoot: v.string(), attempt: v.string() })),
+    retryAt: v.optional(v.number()),
+    createdAt: v.number(),
+    updatedAt: v.number(),
+  }).index("by_kind_model", ["kind", "model"]),
 
   embeddings: defineTable({
     // The model id exactly as the embedder loads it, e.g.

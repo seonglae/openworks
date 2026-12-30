@@ -29,6 +29,8 @@ export const paperRoles = v.object({
   insight: v.optional(v.string()),
 });
 
+export const topicKind = v.union(v.literal("paper"), v.literal("article"));
+
 export const agentTargetType = literals([...ENTITY_TYPES, ...JOB_TYPES]);
 export const rejectReason = literals(REJECT_REASONS);
 export const agentRunAttachment = v.object({ kind: v.literal("agentRun"), id: v.id("agentRuns") });

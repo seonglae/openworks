@@ -103,6 +103,7 @@ function queues(slots = 1) {
   const startJob = vi.fn().mockResolvedValue(undefined);
   const startChat = vi.fn().mockResolvedValue(undefined);
   const startPaperCard = vi.fn();
+  const startTopicName = vi.fn();
   const wake = vi.fn();
   const q = createWorkerQueues({
     owner,
@@ -110,13 +111,56 @@ function queues(slots = 1) {
     startJob,
     startChat,
     startPaperCard,
+    startTopicName,
     wake,
     freeSlots: () => slots - q.size,
     stopping: () => false,
     readyForText: () => true,
   });
-  return { q, convex, startJob, startChat, startPaperCard, wake };
+  return { q, convex, startJob, startChat, startPaperCard, startTopicName, wake };
 }
+it("reserves one slot for a topic and saves the answer against the same claim", async () => {
+  const { q, convex, startTopicName, wake } = queues();
+  const task = { kind: "article", label: "Transit", titles: ["a", "b", "c"], taken: [] };
+  convex
+    .mockResolvedValueOnce([{ _id: "t" }, { _id: "other" }])
+    .mockResolvedValueOnce(task)
+    .mockResolvedValueOnce(true);
+  let finish!: () => void;
+  startTopicName.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ label: "Rail travel" });
+      }),
+  );
+  await q.runWatch(q.pollTopicNames);
+  await q.runWatch(q.pollJobs);
+  expect(q.size).toBe(1);
+  const args = convex.mock.calls[1][1];
+  expect(convex.mock.calls).toEqual([
+    ["topics:unlabeled", { limit: 3 }],
+    ["topics:claim", { ...owner, topicId: "t", attempt: expect.any(String) }],
+  ]);
+  expect(startTopicName).toHaveBeenCalledWith(task, expect.anything());
+  expect(await startTopicName.mock.calls[0][1].stillWanted()).toBe(true);
+  expect(convex).toHaveBeenLastCalledWith("topics:wanted", args);
+  finish();
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+  expect(convex).toHaveBeenLastCalledWith("topics:setLabel", { ...args, label: "Rail travel" });
+  expect(q.size).toBe(0);
+});
+
+it("releases a topic if naming fails and defers it until the next sweep", async () => {
+  const { q, convex, startTopicName } = queues();
+  convex.mockImplementation(async (fn) => (fn === "topics:unlabeled" ? [{ _id: "t" }] : {}));
+  startTopicName.mockRejectedValue(new Error("Invalid answer"));
+  await q.runWatch(q.pollTopicNames);
+  await vi.waitFor(() => expect(q.size).toBe(0));
+  expect(convex).toHaveBeenLastCalledWith("topics:release", convex.mock.calls[1][1]);
+  await q.runWatch(q.pollTopicNames);
+  expect(startTopicName).toHaveBeenCalledOnce();
+});
+
 it("shares slots and cancellation with paper cards and saves only the claimed work", async () => {
   const { q, convex, startPaperCard, wake } = queues();
   const task = { title: "Test", summary: "Source" };

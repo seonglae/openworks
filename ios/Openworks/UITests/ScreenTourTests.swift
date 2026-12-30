@@ -26,6 +26,20 @@ final class ScreenTourTests: XCTestCase {
                 menu("jobs.stats", in: "jobs.more")
                 capture("\(kind)-statistics", "stats.loaded")
                 tap("stats.close")
+                if kind != "newsletter" {
+                    menu("jobs.topics", in: "jobs.more")
+                    tap("topic.expand.\(kind)-0")
+                    capture("\(kind)-topics", "topic.item.sample-\(kind)-0")
+                    tap("topic.item.sample-\(kind)-0")
+                    XCTAssertTrue(app.staticTexts["Observations and next steps"].waitForExistence(timeout: 10))
+                    back()
+                    tap("topic.read.\(kind)-0")
+                    wait("jobs.clearFilters")
+                    wait("jobs.row.sample-\(kind)-0")
+                    XCTAssertFalse(element("jobs.row.sample-\(kind)-1").exists)
+                    tap("jobs.clearFilters")
+                    wait("jobs.row.sample-\(kind)-1")
+                }
                 tap("jobs.row.sample-\(kind)-0")
                 if kind == "article" {
                     reveal(app.staticTexts["Try this in the garden notebook."])

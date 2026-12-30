@@ -6,3 +6,4 @@ export * from "./text.ts";
 export * from "./order.ts";
 export * from "./date.ts";
 export * from "./imageSize.ts";
+export * from "./topics.ts";

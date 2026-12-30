@@ -102,6 +102,57 @@ final class DesignAndDemoTests: XCTestCase {
         XCTAssertTrue(jobMatchesScoreBand(["summaryScores": [10.0]], band: 9...10))
     }
 
+    func testReadingTopicKeepsItsPlaceAcrossSearchAndArchiveButRevealsOutsideItems() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = JobsModel(type: "paper")
+        let topics = try await ConvexHTTP.topics(kind: "paper", archived: false)
+        XCTAssertEqual(topics.map(\.count), [4, 3])
+        let topic = try XCTUnwrap(topics.first)
+        await model.pick(topic)
+        XCTAssertEqual(model.jobs.count, 4)
+        XCTAssertEqual(model.total, 4)
+        await model.loadMoreIfNeeded(currentIndex: 3)
+        XCTAssertEqual(model.jobs.count, 4)
+        model.searching = true
+        model.searchText = "garden"
+        await model.runSearch()
+        XCTAssertEqual(model.jobs.count, 7)
+        XCTAssertEqual(model.total, 7)
+        model.searchTopic = true
+        await model.runSearch()
+        XCTAssertEqual(model.jobs.count, 4)
+        XCTAssertEqual(model.total, 4)
+        model.searchText = "garden · 3"
+        await model.runSearch()
+        XCTAssertEqual(model.jobs.compactMap { $0["_id"] as? String }, ["sample-paper-2"])
+        XCTAssertEqual(model.total, 1)
+        await model.clearSearch()
+        XCTAssertFalse(model.searchTopic)
+        XCTAssertEqual(model.jobs.count, 4)
+        await model.loadIfNeeded(band: 7.5...8)
+        XCTAssertEqual(model.jobs.compactMap { $0["_id"] as? String }, ["sample-paper-0"])
+        XCTAssertEqual(model.total, 1)
+        await model.loadIfNeeded(band: 9...10)
+        XCTAssertTrue(model.jobs.isEmpty)
+        XCTAssertEqual(model.total, 0)
+        await model.loadIfNeeded()
+        XCTAssertEqual(model.total, 4)
+        await model.archive(id: "sample-paper-0")
+        XCTAssertEqual(model.jobs.count, 3)
+        XCTAssertEqual(model.total, 3)
+        await model.toggleArchived()
+        XCTAssertEqual(model.total, 1)
+        XCTAssertEqual(model.jobs.compactMap { $0["_id"] as? String }, ["sample-paper-0"])
+        let archived = try await ConvexHTTP.topics(kind: "paper", archived: true)
+        XCTAssertEqual(archived.map(\.count), [1, 1])
+        await model.unarchive(id: "sample-paper-0")
+        XCTAssertTrue(model.jobs.isEmpty)
+        XCTAssertEqual(model.total, 0)
+        let revealed = await model.reveal(.init(id: "sample-paper-1", type: "paper", archived: false))
+        XCTAssertTrue(revealed)
+        XCTAssertNil(model.topic)
+    }
+
     func testPushReadsTheBackendWebPath() {
         XCTAssertEqual(pushDestination(["url": "/?item=sample-paper-0"]).item, "sample-paper-0")
         XCTAssertEqual(pushDestination(["url": "/?tab=research"]).tab, "research")
@@ -225,6 +276,51 @@ final class DesignAndDemoTests: XCTestCase {
             XCTAssertFalse(model.countError)
             XCTAssertNil(model.error)
         }
+    }
+
+    func testTopicRetriesItsMembersForAMissingTotalAndIgnoresCancellation() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = JobsModel(type: "article")
+        let topics = try await ConvexHTTP.topics(kind: "article", archived: false)
+        let topic = try XCTUnwrap(topics.first)
+        await model.pick(topic)
+        let id = try XCTUnwrap(model.jobs.first?["_id"] as? String)
+
+        for failure in [URLError(.timedOut), URLError(.cancelled)] {
+            await DemoMode.$failures.withValue(["topics:members": failure]) { await model.reload() }
+            XCTAssertNil(model.total)
+            XCTAssertEqual(model.error, UIText.failure(failure))
+            XCTAssertEqual(model.countError, failure.code == .timedOut)
+
+            await model.loadIfNeeded()
+            XCTAssertEqual(model.total, topic.count)
+            XCTAssertFalse(model.countError)
+            XCTAssertNil(model.error)
+
+            await DemoMode.$failures.withValue(["jobs:archive": failure]) { await model.archive(id: id) }
+            XCTAssertEqual(model.error, UIText.failure(failure))
+            XCTAssertEqual(model.jobs.count, topic.count)
+            XCTAssertEqual(model.total, topic.count)
+        }
+    }
+
+    func testClearingTopicAndScoreRetriesTheWholeListAfterCancellation() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = JobsModel(type: "paper")
+        let topics = try await ConvexHTTP.topics(kind: "paper", archived: false)
+        let topic = try XCTUnwrap(topics.first)
+        await model.loadIfNeeded(band: 7.5...8)
+        await model.pick(topic)
+        XCTAssertEqual(model.total, 1)
+
+        model.resetFilters()
+        await DemoMode.$failures.withValue(["jobs:listOffset": URLError(.cancelled)]) { await model.reload() }
+        XCTAssertNil(model.error)
+        await model.loadIfNeeded()
+        XCTAssertNil(model.topic)
+        XCTAssertNil(model.band)
+        XCTAssertEqual(model.jobs.count, 7)
+        XCTAssertEqual(model.total, model.jobs.count)
     }
 
     func testCancelledOnboardingLoadReturnsNoSettingsToApply() async {

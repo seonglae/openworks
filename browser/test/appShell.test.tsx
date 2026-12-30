@@ -17,7 +17,8 @@ vi.mock("convex/react", async () => {
       const name = getFunctionName(ref);
       convex.args.set(name, args);
       if (name === "feed:list" && args?.cursor) return convex.queries.get(`feed:list:${args.cursor}`);
-      if (name === "jobs:searchWithContent" && args.type !== "newsletter") return [];
+      if (name === "jobs:searchWithContent" && args.type !== "newsletter")
+        return convex.queries.get("search:" + args.type) ?? [];
       return convex.queries.get(name);
     },
     useMutation: () => convex.mutate,
@@ -47,6 +48,14 @@ beforeEach(() => {
   convex.queries.set("jobs:newsletterStats", { count: 0, done: 0, elements: 0, byDate: [], bySource: {} });
 });
 
+function clickScoreCurve(clientX: number) {
+  const svg = screen.getByLabelText("score distribution");
+  svg.setPointerCapture = vi.fn();
+  vi.spyOn(svg, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 90));
+  fireEvent.pointerDown(svg, { clientX, pointerId: 1 });
+  fireEvent.pointerUp(svg, { clientX, pointerId: 1 });
+}
+
 function watchFeedEnd() {
   let reachEnd: () => void;
   vi.stubGlobal(
@@ -75,6 +84,179 @@ async function editWorkflow() {
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Draft summary" } });
   return confirm;
 }
+
+describe("reading by topic", () => {
+  const cards = Array.from({ length: 7 }, (_, i) => ({
+    _id: "t" + i,
+    label: "Subject " + i,
+    count: 3,
+    archivedCount: i,
+    recent: [{ title: "Preview " + i }],
+  }));
+  const job = { _id: "old", type: "paper", title: "Distant study", status: "done", url: "", createdAt: 1 };
+  beforeEach(() => {
+    convex.queries.set("topics:list", cards);
+    convex.queries.set("topics:members", [job]);
+    convex.queries.set("jobs:list", [{ ...job, title: "Recent study", _id: "new" }]);
+  });
+
+  it("opens a topic beyond the first six, replaces the page and returns to it after search", async () => {
+    window.history.replaceState(null, "", "/?tab=paper&date=2026-01-01&item=new");
+    convex.queries.set("jobs:getById", { ...job, title: "Recent study", _id: "new" });
+    convex.queries.set("jobs:listByDate", convex.queries.get("jobs:list"));
+    convex.queries.set("search:paper", [{ ...job, title: "Search result", _id: "match" }]);
+    render(<App />);
+    expect(screen.queryByText("Subject 6")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "1 more" }));
+    const card = screen.getByRole("button", { name: /Subject 6/ });
+    expect(card).toHaveAttribute("title", "Preview 6");
+    fireEvent.click(card);
+    expect(convex.args.get("topics:members")).toEqual({ topicId: "t6", archived: false });
+    expect(screen.queryByText("Recent study")).toBeNull();
+    expect(screen.getByText("Distant study")).toBeVisible();
+    expect(window.location.search).toBe("?tab=paper&topic=t6");
+    expect(screen.queryByText(/1 of/)).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("Filter... (/)"), { target: { value: "Result" } });
+    expect(await screen.findByText("Search result")).toBeVisible();
+    expect(screen.queryByText("Distant study")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    fireEvent.click(screen.getByRole("button", { name: /Distant study/ }));
+    expect(window.location.search).toContain("item=old");
+    fireEvent.click(screen.getByTitle("Archive"));
+    expect(convex.mutate).toHaveBeenLastCalledWith({ jobId: "old" });
+    expect(window.location.search).not.toContain("item=");
+    fireEvent.click(screen.getByRole("button", { name: "Clear topic" }));
+    expect(screen.getByText("Recent study")).toBeVisible();
+    expect(window.location.search).toBe("?tab=paper");
+  });
+
+  it("restores an archived article topic, shows its own counts and clears it on archive or tab change", () => {
+    window.history.replaceState(null, "", "/?tab=article&arch=1&topic=t2");
+    convex.queries.set("topics:members", [{ ...job, type: "article", archived: true }]);
+    render(<App />);
+    expect(convex.args.get("topics:list")).toEqual({ kind: "article", archived: true });
+    expect(convex.args.get("topics:members")).toEqual({ topicId: "t2", archived: true });
+    expect(screen.queryByText("Subject 0")).toBeNull();
+    const selected = screen.getByRole("button", { name: /Subject 2/ });
+    expect(selected).toHaveAttribute("aria-pressed", "true");
+    expect(within(selected).getByText("2")).toBeVisible();
+    fireEvent.click(screen.getByTitle("Unarchive"));
+    expect(convex.mutate).toHaveBeenLastCalledWith({ jobId: "old" });
+    fireEvent.click(screen.getByRole("button", { name: "Viewing archived" }));
+    expect(window.location.search).toBe("?tab=article");
+    fireEvent.click(screen.getByText("Subject 0"));
+    const sections = within(screen.getByRole("navigation", { name: "Sections" }));
+    const link = sections.getByRole("link", { name: "Newsletter" });
+    expect(link.getAttribute("href")).not.toContain("topic=");
+    fireEvent.click(link);
+    expect(window.location.search).not.toContain("topic=");
+    expect(screen.queryByText("Topics")).toBeNull();
+  });
+
+  it("scopes a search to the selected topic on request and restores that scope from a link", () => {
+    window.history.replaceState(null, "", "/?tab=paper&topic=t1&q=study&sc=1");
+    const view = render(<App />);
+    const scope = screen.getByRole("button", { name: "This topic only" });
+    expect(scope).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(scope);
+    expect(screen.getByText("Distant study")).toBeVisible();
+    const args = { topicId: "t1", archived: false, query: "study", includeContent: true };
+    expect(convex.args.get("topics:members")).toEqual(args);
+    expect(window.location.search).toContain("scope=topic");
+    view.unmount();
+    convex.args.clear();
+    render(<App />);
+    expect(convex.args.get("topics:members")).toEqual(args);
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    expect(window.location.search).not.toContain("scope=");
+    expect(convex.args.get("topics:members")).toEqual({ topicId: "t1", archived: false });
+  });
+
+  it("restores a topic search on Back only after discarding an unsaved workflow", async () => {
+    const link = "?tab=paper&topic=t6&q=study&scope=topic&agent=claude";
+    window.history.replaceState(null, "", link);
+    render(<App />);
+    fireEvent.click(screen.getByRole("link", { name: "Workflows" }));
+    const confirm = await editWorkflow();
+    convex.args.clear();
+
+    act(() => window.history.back());
+    expect(window.location.search).toBe("?tab=workflows");
+    expect(screen.getByLabelText("Name")).toHaveValue("Draft summary");
+    expect(convex.args.has("topics:members")).toBe(false);
+
+    confirm.mockReturnValueOnce(true);
+    act(() => window.history.back());
+    expect(window.location.search).toBe(link);
+    expect(screen.getByRole("button", { name: "This topic only" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText("Distant study")).toBeVisible();
+    expect(convex.args.get("topics:members")).toMatchObject({ topicId: "t6", query: "study", providers: ["claude"] });
+    expect(convex.args.has("jobs:searchWithContent")).toBe(false);
+  });
+
+  it("keeps agents when switching between a score, a topic and either search scope", () => {
+    window.history.replaceState(null, "", "/?tab=paper&agent=claude&score=7");
+    convex.queries.set("flow:counts", { total: 12, counts: {}, providers: { claude: 12, codex: 4 } });
+    convex.queries.set("jobs:listByScore", []);
+    convex.queries.set("summaries:scoreStats", {
+      paper: { count: 4, min: 4, max: 8, sum: 26, buckets: { "4.0": 1, "7.0": 2, "8.0": 1 } },
+    });
+    const view = render(<App />);
+    fireEvent.click(screen.getByText("Subject 1"));
+    expect(window.location.search).not.toContain("score=");
+    expect(convex.args.get("jobs:list")).toBe("skip");
+    expect(screen.getByTestId("jobs.total")).toHaveTextContent("Total · 1");
+    expect(convex.args.get("topics:list")).toEqual({ kind: "paper", archived: false, providers: ["claude"] });
+    const agents = within(screen.getByRole("group", { name: /filter by agent/i }));
+    fireEvent.click(agents.getByRole("button", { name: /codex/ }));
+    const scope = { archived: false, providers: ["claude", "codex"] };
+    expect(convex.args.get("topics:members")).toEqual({ topicId: "t1", ...scope });
+    const params = new URLSearchParams(window.location.search);
+    params.set("q", "study");
+    params.set("scope", "topic");
+    window.history.replaceState(null, "", "?" + params);
+    view.unmount();
+    render(<App />);
+    expect(convex.args.get("topics:members")).toEqual({
+      topicId: "t1",
+      ...scope,
+      query: "study",
+      includeContent: false,
+    });
+    expect(convex.args.has("jobs:searchWithContent")).toBe(false);
+    expect(screen.getByTestId("jobs.total")).toHaveTextContent("Results · 1");
+    fireEvent.click(screen.getByRole("button", { name: "This topic only" }));
+    expect(convex.args.get("jobs:searchWithContent")).toMatchObject({ ...scope, query: "study" });
+    fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stats" }));
+    clickScoreCurve(400);
+    expect(window.location.search).not.toContain("topic=");
+    expect(convex.args.get("jobs:listByScore")).toEqual({ type: "paper", ...scope, minScore: 7.5 });
+  });
+
+  it("can clear a stale link without querying an invalid id and replaces a restored topic with a date", () => {
+    window.history.replaceState(null, "", "/?tab=paper&topic=gone");
+    convex.queries.set("topics:list", []);
+    const view = render(<App />);
+    expect(convex.args.has("topics:members")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Clear topic" }));
+    expect(screen.getByText("Recent study")).toBeVisible();
+    convex.queries.set("topics:list", cards);
+    convex.queries.set("jobs:jobDateStats", {
+      created: [
+        { date: "May", count: 1 },
+        { date: "June", count: 1 },
+      ],
+    });
+    view.rerender(<App />);
+    window.history.replaceState(null, "", "/?tab=paper&topic=t1");
+    fireEvent.popState(window);
+    expect(screen.getByText("Distant study")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Stats" }));
+    fireEvent.click(screen.getByText("May: 1"));
+    expect(window.location.search).toBe("?tab=paper&date=May");
+  });
+});
 
 describe("app shell", () => {
   const issue = { _id: "j1", type: "newsletter", title: "Chosen issue", status: "suggested", createdAt: 1 };
@@ -152,11 +334,7 @@ describe("app shell", () => {
     expect(params().has("score")).toBe(false);
     expect(convex.args.get("jobs:listByDate")).toMatchObject({ providers: ["claude", "codex"], dateKey: "2026-04-11" });
     expect(screen.getByTestId("jobs.total")).toHaveTextContent("Total · 0");
-    const svg = screen.getByLabelText("score distribution");
-    svg.setPointerCapture = vi.fn();
-    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 90));
-    fireEvent.pointerDown(svg, { clientX: 400, pointerId: 1 });
-    fireEvent.pointerUp(svg, { clientX: 400, pointerId: 1 });
+    clickScoreCurve(400);
     expect(params().has("date")).toBe(false);
     expect(params().get("score")).toBe("7.5");
     expect(convex.args.get("jobs:listByScore")).toEqual({

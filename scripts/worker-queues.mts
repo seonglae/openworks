@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ActorStopped, type ProviderName } from "./actor.mts";
 import { jobCandidates, jobOrder } from "./job-worker.mts";
 import type { writePaperCard } from "./paper-card.mts";
+import type { writeTopicName } from "./topic-name.mts";
 
 type Poll = (value?: unknown) => void | Promise<void>;
 type QueueOptions = {
@@ -13,6 +14,10 @@ type QueueOptions = {
     paper: Parameters<typeof writePaperCard>[0],
     controls: Parameters<typeof writePaperCard>[2],
   ) => ReturnType<typeof writePaperCard>;
+  startTopicName: (
+    topic: Parameters<typeof writeTopicName>[0],
+    controls: Parameters<typeof writeTopicName>[2],
+  ) => ReturnType<typeof writeTopicName>;
   freeSlots: () => number;
   readyForText: () => boolean;
   stopping: () => boolean;
@@ -38,6 +43,7 @@ export function createWorkerQueues({
   startJob,
   startChat,
   startPaperCard,
+  startTopicName,
   freeSlots,
   readyForText,
   stopping,
@@ -125,6 +131,50 @@ export function createWorkerQueues({
     }
   }
 
+  // Reserve the slot through the claim, CLI call and save. Both writing
+  // queues can be picked up by another computer after a restart.
+  function write(
+    key: string,
+    queue: "paperCards" | "topics",
+    id: { jobId: string } | { topicId: string },
+    start: QueueOptions["startPaperCard"] | QueueOptions["startTopicName"],
+  ) {
+    if (active.has(key) || deferred.has(key)) return;
+    const controller = new AbortController();
+    active.set(key, controller);
+    launch(key, async () => {
+      const args = { ...id, ...owner, attempt: randomUUID() };
+      try {
+        const task = await convex(queue + ":claim", args);
+        if (!task) {
+          deferred.add(key);
+          return;
+        }
+        const answer = await start(task, {
+          signal: controller.signal,
+          stillWanted: () => convex(queue + ":wanted", args),
+        });
+        await convex(queue === "topics" ? "topics:setLabel" : "paperCards:save", { ...args, ...answer });
+      } catch (error) {
+        // Even a failed request may have committed the claim.
+        await convex(queue + ":release", args).catch(() => {});
+        throw error;
+      }
+    });
+  }
+
+  async function pollTopicNames() {
+    if (freeSlots() <= 0 || !readyForText() || [...active.keys()].some((key) => key.startsWith("topic:"))) return;
+    const rows = await convex("topics:unlabeled", { limit: 3 });
+    for (const { _id: topicId } of rows) {
+      if (stopping() || freeSlots() <= 0) return;
+      const key = "topic:" + topicId;
+      if (deferred.has(key)) continue;
+      write(key, "topics", { topicId }, startTopicName);
+      return;
+    }
+  }
+
   async function pollPaperCards() {
     if (freeSlots() <= 0 || !readyForText()) return;
     // A backfill can trigger another push as soon as the first two claims land.
@@ -133,29 +183,7 @@ export function createWorkerQueues({
     const ids: string[] = await convex("paperCards:queue", { limit: 2 });
     for (const jobId of ids.slice(0, slots)) {
       if (stopping() || freeSlots() <= 0) break;
-      const key = "card:" + jobId;
-      if (active.has(key) || deferred.has(key)) continue;
-      const controller = new AbortController();
-      active.set(key, controller);
-      launch(key, async () => {
-        const args = { jobId, ...owner, attempt: randomUUID() };
-        try {
-          const task = await convex("paperCards:claim", args);
-          if (!task) {
-            deferred.add(key);
-            return;
-          }
-          const card = await startPaperCard(task, {
-            signal: controller.signal,
-            stillWanted: () => convex("paperCards:wanted", args),
-          });
-          await convex("paperCards:save", { ...args, ...card });
-        } catch (error) {
-          // Even a failed request may have committed the claim.
-          await convex("paperCards:release", args).catch(() => {});
-          throw error;
-        }
-      });
+      write("card:" + jobId, "paperCards", { jobId }, startPaperCard);
     }
   }
 
@@ -165,6 +193,7 @@ export function createWorkerQueues({
     pollStuck,
     pollChats,
     pollPaperCards,
+    pollTopicNames,
     get size() {
       return active.size;
     },
