@@ -116,7 +116,7 @@ struct ConnectionsView: View {
                 LiquidRefreshHeader()
             if let error = model.error { LoadFailure(message: error) { Task { await model.load() } }.glassRow().glassRowLayout() }
             ForEach([("input", "Input · 들어오는 것", "Input"), ("output", "Output · 나가는 것", "Output")], id: \.0) { direction, ko, en in
-                Section {
+                ScrollingSection {
                     ForEach(model.types.filter { $0.directions.contains(direction) }.map { Row(direction: direction, type: $0) }) { row in
                         ConnectorCard(type: row.type, model: model, accessibilityScope: row.direction).loadingPlaceholder(!model.loaded).glassRowLayout()
                     }

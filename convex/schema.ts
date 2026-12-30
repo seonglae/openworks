@@ -20,7 +20,7 @@ import {
   WORKFLOW_RUN_STATUSES,
   WORKFLOW_STEP_STATUSES,
 } from "@openworks/domain";
-import { agentTargetType, literals, rejectReason, workflowAttachment } from "./validators.ts";
+import { agentTargetType, figure, literals, rejectReason, workflowAttachment } from "./validators.ts";
 
 // The table definitions are what Convex enforces on every write, so they read
 // from the same vocabularies the mutation validators do. Spelled out here
@@ -277,6 +277,9 @@ export default defineSchema({
     // (drop ads / consumer launches / business deals). Paper: 3 lines as
     // motivation / method+result / takeaway.
     tldr: v.optional(v.array(v.string())),
+    // Feed pages read just one picture and takeaway even for a long newsletter.
+    figure: v.optional(figure),
+    insight: v.optional(v.string()),
     // True while the backfill script is actively generating tldr for this
     // job. Cleared as soon as tldr is written (or on explicit fail). UI shows
     // a spinner while this is true.
@@ -369,6 +372,12 @@ export default defineSchema({
     summary: v.string(),
     keywords: v.array(v.string()),
     url: v.string(),
+    insight: v.optional(v.string()),
+    // Only verified pictures are published as figures.
+    figureCandidates: v.optional(v.array(figure)),
+    figures: v.optional(v.array(figure)),
+    figuresCheckedAt: v.optional(v.number()),
+    figureCopies: v.optional(v.array(v.id("_storage"))),
     embedding: v.optional(v.array(v.float64())),
     // Structured peer-review fields populated by paper-job agent. Each
     // optional so non-paper jobs and legacy rows stay valid.
@@ -429,6 +438,7 @@ export default defineSchema({
     embeddedAt: v.optional(v.number()),
   })
     .index("by_jobId", ["jobId"])
+    .index("by_jobId_figuresCheckedAt", ["jobId", "figuresCheckedAt"])
     .index("by_embedded", ["embeddedAt"])
     .vectorIndex("by_embedding", { vectorField: "embedding", dimensions: 384 })
     .searchIndex("by_summary_text", { searchField: "summary" }),

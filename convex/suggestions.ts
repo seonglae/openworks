@@ -1,3 +1,4 @@
+import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { mutation, query, internalQuery, internalMutation } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -46,6 +47,7 @@ export const addBatch = mutation({
         jobId: args.jobId,
         status: "pending",
         ...s,
+        content: plain(s.content),
       });
     }
     const job = await ctx.db.get(args.jobId);

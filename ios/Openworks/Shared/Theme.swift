@@ -359,6 +359,29 @@ private struct GlassRowLayout: ViewModifier {
     }
 }
 
+// Plain lists pin section headers. Use an ordinary row so a heading and
+// its controls leave the screen with the content they describe.
+struct ScrollingSection<Rows: View, Header: View>: View {
+    @Environment(\.appearanceTokens) private var theme
+    @ViewBuilder let rows: () -> Rows
+    @ViewBuilder let header: () -> Header
+
+    var body: some View {
+        header()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, theme.value("cardGap"))
+            .accessibilityAddTraits(.isHeader)
+            .glassRowLayout()
+        rows()
+    }
+}
+
+extension ScrollingSection where Header == Text {
+    init(_ title: String, @ViewBuilder rows: @escaping () -> Rows) {
+        self.init(rows: rows, header: { Text(title).font(.subheadline).foregroundColor(Theme.secondary) })
+    }
+}
+
 private struct LiquidList: ViewModifier {
     @Environment(\.appearanceTokens) private var theme
     func body(content: Content) -> some View {

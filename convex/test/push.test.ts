@@ -36,6 +36,9 @@ it("reaches browsers without a key from Apple", async () => {
   const deliver = vi.spyOn(webpush, "sendNotification").mockResolvedValue({ statusCode: 201, body: "", headers: {} });
   expect(await t.action(api.push.sendTest, auth)).toEqual({ sent: 1, failed: 0, apns: [] });
   expect(deliver.mock.calls[0][0].endpoint).toBe(endpoint);
+  expect(JSON.parse(String(deliver.mock.calls[0][1])).body).toEqual(
+    "Notifications are on. Recommended reads will appear here.",
+  );
 });
 
 it("names both sets of keys when it has neither", async () => {

@@ -104,3 +104,100 @@ describe("a feed card's composition", () => {
     expect(feedCard({ kind: "video", title: "A short" }, "ko")).toBeUndefined();
   });
 });
+
+describe("story cards", () => {
+  const issue = {
+    kind: "job",
+    jobId: "issue",
+    subtitle: "Newsletter",
+    title: "Morning",
+    notion: 3,
+    lines: ["Research: Study", "Industry: Deal", "과학: Flight"],
+    insight: "Fewer failures.",
+  };
+  const figure = { url: "https://journal.test/chart" };
+
+  it.each([
+    ["ko", ["연구", "산업", "과학", "통찰"]],
+    ["en", ["Research", "Industry", "Science", "Takeaway"]],
+  ] as const)("uses the %s labels once and keeps an edit next to the picture", (lang, labels) => {
+    const blocks = feedCard({ ...issue, figure }, lang)!;
+    expect(types(blocks)).toEqual(["header", "figure", "roles", "diffs", "actions"]);
+    const roles = blocks.find((b) => b.type === "roles")!.items;
+    expect(roles.map((r) => r.label)).toEqual(labels);
+    expect(roles.map((r) => r.text)).toEqual(["Study", "Deal", "Flight", "Fewer failures."]);
+    expect(new Set(roles.map((r) => r.color)).size).toBe(4);
+    expect(blocks[3]).toMatchObject({ show: 1, total: 3 });
+    expect(feedCard(issue, lang)!.find((b) => b.type === "diffs")).toMatchObject({ show: 2 });
+  });
+
+  it.each([
+    "없음",
+    "이번 호에는 해당 항목이 없습니다.",
+    "이번 호에는 새 연구 소식이 포함되지 않았습니다.",
+    "Nothing of note this issue.",
+    "There were no notable research items in this issue.",
+  ])("omits an empty section (%s) without shifting the rest", (empty) => {
+    const card = feedCard(
+      { ...issue, lines: [empty, "Nothing beats a 5 GB model.", "새 실험에서 부작용은 없었다."], insight: " " },
+      "en",
+    )!;
+    expect(card[1]).toMatchObject({
+      items: [
+        { label: "Industry", text: "Nothing beats a 5 GB model." },
+        { label: "Science", text: "새 실험에서 부작용은 없었다." },
+      ],
+    });
+    expect(types(feedCard({ ...issue, lines: [empty, "", ""], insight: "", notion: 0 }, "en"))).toEqual([
+      "header",
+      "actions",
+    ]);
+  });
+
+  it("skips placeholder punctuation and bilingual empty sections", () => {
+    const lines = ["...", "이번 호에는 industry 소식이 없습니다.", "Science는 없음"];
+    expect(types(feedCard({ ...issue, notion: 0, insight: "", lines }, "en"))).toEqual(["header", "actions"]);
+  });
+
+  it("keeps a finding alongside an absence", () => {
+    const line = "새 성과가 2건 있으며, 그 외 연구 소식이 없습니다.";
+    expect(feedCard({ ...issue, lines: [line] }, "ko")![1]).toMatchObject({
+      items: [{ text: line }, { label: "통찰" }],
+    });
+  });
+
+  it.each([0, 2])(
+    "labels three illustrated claims and keeps text first for a plain article with %i edits",
+    (notion) => {
+      const article = { ...issue, subtitle: "Article", notion, lines: ["Main", "Proof", "Impact"] };
+      const plain = feedCard(article, "en")!;
+      expect(types(plain)?.slice(0, 5)).toEqual(["header", "text", "text", "text", "roles"]);
+      expect(plain[4]).toMatchObject({ items: [{ label: "Takeaway", text: article.insight }] });
+      const shown = feedCard({ ...article, figure }, "en")!;
+      expect(shown[2]).toMatchObject({
+        items: [{ label: "Claim" }, { label: "Evidence" }, { label: "So what" }, { label: "Takeaway" }],
+      });
+      expect(types(shown)).not.toContain("text");
+      expect(feedCard({ ...article, figure, lines: ["Legacy"] }, "ko")![2]).toMatchObject({
+        type: "text",
+        text: "Legacy",
+      });
+    },
+  );
+
+  it("shares the remaining rows fairly and leaves short cards unrestricted", () => {
+    const long = "실험 결과를 기록했다. ".repeat(28);
+    const limits = (lines: string[], caption = "") =>
+      feedCard({ ...issue, insight: "", figure: { ...figure, caption }, lines }, "ko")!
+        .find((b) => b.type === "roles")!
+        .items.map((r) => r.lines);
+    expect(limits(issue.lines)).toEqual([12, 12, 12]);
+    const crowded = [long, long, long];
+    const [n, ...others] = limits(crowded);
+    expect(n).toBeGreaterThan(2);
+    expect(n).toBeLessThan(6);
+    expect(others).toEqual([n, n]);
+    expect(limits(crowded, "설명 ".repeat(40))[0]).toBeLessThan(n);
+    expect(limits([long, "Small", "Short"])[0]).toBeGreaterThan(n);
+  });
+});

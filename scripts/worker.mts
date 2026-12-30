@@ -9,7 +9,7 @@ import { readOutlookEvents } from "./outlook.mts";
 import { execFile, execFileSync } from "child_process";
 import { readFileSync, statSync, writeFileSync, mkdirSync } from "fs";
 import { join, resolve } from "path";
-import { ActorStopped, checkProviders, orderFor, textProviders, runActor } from "./actor.mts";
+import { ActorStopped, checkProviders, orderFor, textProviders, runActor as invokeActor } from "./actor.mts";
 import { embed, EMBED_MODEL } from "./embed.mts";
 import { buildMime, digestsDue, gwsSendArgs, renderDigest, type DigestPR } from "./digest.mts";
 import {
@@ -20,6 +20,15 @@ import {
   sourceReload,
 } from "@openworks/node";
 
+import {
+  brief,
+  citationFormat,
+  newsletterSource,
+  readingFile,
+  readStory,
+  storyFields,
+  writingPrompt,
+} from "./reading-prompt.mts";
 import { captureJobContent } from "./content-input.mts";
 import { createWorkflowWorker } from "./workflow-worker.mts";
 import { randomUUID } from "node:crypto";
@@ -213,8 +222,10 @@ async function getLanguageName(): Promise<string> {
   return resolved;
 }
 
+const runActor: typeof invokeActor = (options) => invokeActor({ ...options, prompt: writingPrompt(options.prompt) });
+
 async function buildPrompt(job) {
-  const prompt = await buildLegacyPrompt(job);
+  const prompt = writingPrompt(await buildLegacyPrompt(job));
   if (job.type === "pr-fix" || job.tldrOnly === true || job.scoresOnly === true) return prompt;
   let contents;
   try {
@@ -238,7 +249,7 @@ async function buildLegacyPrompt(job) {
     return [
       `Backfill job-level tldr for newsletter job ${job._id}. Existing summaries are correct. DO NOT rewrite them, DO NOT create new summaries:addBatch rows, DO NOT touch suggestions.`,
       `1. Read the existing summary rows: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run summaries:listByJob '{"jobId":"${job._id}"${SK}}'`,
-      `2. From those summary titles + bodies + categories, compose a 3-element ${lang} tldr array (one short sentence per bucket):`,
+      `2. From those summary titles + bodies + categories, compose a 3-element ${lang} tldr array (one sentence per bucket, ${brief}):`,
       `   Line 0 = research (AI/ML papers, technical findings, new methods, datasets, benchmarks, model releases with concrete capability claims).`,
       `   Line 1 = industry (company moves: IPO, acquisition, layoffs, funding, partnerships, leadership changes, product launches without deep research substance).`,
       `   Line 2 = science (biotech, hardware, physics, materials, biology, medicine, regulation, legal, social — anything notable that doesn't fit research or industry).`,
@@ -251,33 +262,16 @@ async function buildLegacyPrompt(job) {
   }
 
   if (type === "newsletter") {
-    // If the worker pre-fetched the email body, write it to a temp file so
-    // the prompt can stay small while the agent still reads the full content.
-    // Otherwise (no emailId / gws unavailable), fall back to the agent
-    // fetching gmail itself.
-    let newsletterPath = "";
-    if (typeof job.content === "string" && job.content.length > 200) {
-      newsletterPath = `./tmp/newsletter-${job._id}.md`;
-      try {
-        mkdirSync("./tmp", { recursive: true });
-        writeFileSync(newsletterPath, job.content, "utf8");
-      } catch (e) {
-        console.error(`[worker] failed to write ${newsletterPath}: ${(e as Error).message}`);
-        newsletterPath = "";
-      }
-    }
-    const newsletterSource = newsletterPath
-      ? `The newsletter body (already sanitized by the worker: tracking tokens stripped, HTML flattened) is on disk at ${newsletterPath} (${job.content.length} chars). Read THAT file in its entirety. Do NOT re-fetch the email via gmail.`
-      : !job.content && !job.url && job.imagePath
-        ? `${pastedImageLine(job)} Treat the screenshot(s) as the newsletter itself — extract every item you can read (each item's title, its link if visible, and a short description). For any item whose link is visible, you may WebFetch it to enrich the summary. Do NOT consult gmail.`
-        : "Fetch the newsletter content yourself (gws gmail users messages get with format=full).";
+    const newsletterPath = readingFile("newsletter", job);
     return [
       `Process newsletter job with ID ${job._id}.`,
-      newsletterSource,
-      "Follow the Convex Workflow in CLAUDE.md.",
+      newsletterSource(job, newsletterPath, !job.url && job.imagePath ? pastedImageLine(job) : undefined),
+      readStory("newsletter"),
       "After reading the newsletter, set the title with jobs:updateTitle using the newsletter's own date (e.g. 'TLDR 2026-02-03', 'AlphaSignal 2026-02-03'). The email date is in the content header [Email Date: YYYY-MM-DD] — use that exact date.",
-      `Write per-item summaries in ${lang} (keep English technical terms).`,
-      `After writing summaries, also call jobs:setTldr with a 3-element array of ${lang} strings, one short sentence per bucket — keep English technical terms. Line 0 = research (AI/ML papers, technical findings, new methods, datasets, benchmarks, model releases with concrete capability claims). Line 1 = industry (company moves: IPO, acquisition, layoffs, funding, partnerships, leadership changes, product launches without deep research substance). Line 2 = science (biotech, hardware, physics, materials, biology, medicine, regulation, legal, social — anything notable that does not fit research or industry). Inside each bucket pick the most interesting items by novelty / surprise / significance and bundle them in one sentence with specific names and numbers. Skip pure sponsor / ad slots. If a bucket has nothing in this issue, the sentence should plainly say so in ${lang}.`,
+      `Call summaries:addBatch with one row per story in reading order. Include index, title, category, summary and keywords. Write in ${lang} and keep English technical terms.`,
+      ...storyFields(lang),
+      `After writing summaries, also call jobs:setTldr with a 3-element array of ${lang} strings, one sentence per bucket, ${brief}. Keep English technical terms. Line 0 = research (AI/ML papers, technical findings, new methods, datasets, benchmarks, model releases with concrete capability claims). Line 1 = industry (company moves: IPO, acquisition, layoffs, funding, partnerships, leadership changes, product launches without deep research substance). Line 2 = science (biotech, hardware, physics, materials, biology, medicine, regulation, legal, social — anything notable that does not fit research or industry). Inside each bucket pick the one or two most interesting items by novelty / surprise / significance and bundle them in one sentence with specific names and numbers. Skip pure sponsor / ad slots. If a bucket has nothing in this issue, the sentence should plainly say so in ${lang}.`,
+      "Call suggestions:addBatch after saving the summaries and TLDR, even if the suggestions array is empty.",
       "When writing suggestions, notion-fetch each target page and extract real markdown content for contextBefore/contextAfter — copy actual page markdown lines around the insertion point, NOT descriptions like 'Separator' or '(end of page)'.",
       "Insertion placement rules — STRICT: (1) Find the existing block group that already lists related links/papers on the target page (typically a bulleted list of arxiv / github / project URLs). The new entry MUST land inside that group, NOT at the bottom of the page. (2) NEVER append below the page's breadcrumb / final horizontal divider / trailing horizontal rule — anything below the last `---` divider is reserved appendix and must not receive auto-content. (3) If no link-block exists, insert right after the closing paragraph of the most relevant section, still ABOVE any trailing divider.",
       "Topic-fit rules: pick the Notion page whose core subject matches the paper / item's primary concept. Do NOT slot a paper under a page just because the page name shares one keyword with the company / lab attached to the paper — e.g. a paper about 'World Action Model' should not be parked under a page about 'Spark World Labs' unless that page itself is the canonical home for World Action Model research. Prefer 'no suggestion' over a forced topical fit.",
@@ -328,7 +322,7 @@ async function buildLegacyPrompt(job) {
       `2. Fetch the existing summary row(s) for this job via summaries:listByJob and pick the first.`,
       `3. WebSearch the core technique + central claim + 2-3 nearest prior works.`,
       `4. Compute scores per the rubric above. Pick the tier from the table.`,
-      `5. Patch the summary row(s) via summaries:patchScores '{"summaryId":"<id>","researchLevel":"<tier>","scores":{...},"priorWork":[{"citation":"...","relation":"..."}],"reasoning":"<2-3 sentences in ${lang}>"${SK}}'. If the row already has any of these fields filled, OVERWRITE — your fresh scoring is canonical.`,
+      `5. Patch the summary row(s) via summaries:patchScores '{"summaryId":"<id>","researchLevel":"<tier>","scores":{...},"priorWork":[{"citation":"${citationFormat}","relation":"..."}],"reasoning":"<2-3 sentences in ${lang}>"${SK}}'. If the row already has any of these fields filled, OVERWRITE — your fresh scoring is canonical.`,
       `6. ALSO write a 3-element tldr to the summary row(s) via summaries:patchScores tldr: [motivation, method+result, takeaway] (one short ${lang} sentence each, English technical terms preserved). And mirror it to the job-level tldr via jobs:setTldr (same array).`,
       `7. After patching, mark the job done: jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'. Also clear the rescore flag by running: jobs:clearScoresOnly '{"jobId":"${job._id}"${SK}}'.`,
     ];
@@ -408,7 +402,7 @@ async function buildLegacyPrompt(job) {
       "     summaries:addBatch payload (each summary object) MUST include these structured fields in addition to title/category/summary/keywords/url:",
       "       researchLevel: <tier string from the list below, verbatim with parens>",
       "       scores: { soundness: <1-10>, originality: <1-10>, experiments: <1-10>, clarity: <1-10>, impact: <1-10>, significance: <1-10>, overall: <1-10>, confidence: <1-5> }",
-      "       priorWork: [{ citation: '<short citation>', relation: '<how it relates>' }, ...]  (2-3 entries, the ones you found via WebSearch)",
+      `       priorWork: [{ citation: '<${citationFormat}>', relation: '<how it relates>' }, ...]  (2-3 entries, the ones you found via WebSearch)`,
       "       reasoning: '<2-3 sentences in Korean citing the specific evidence + prior-work finding that drives the tier>'",
       "     Tiers (parens are calibration anchors):",
       "       'Blog post level' / 'Workshop level' / 'Top workshop level (ICLR/NeurIPS/ICML workshop)' / 'Mid conference main (COLING, TMLR, EACL)' / 'Top conference finding (ACL Findings, EMNLP Findings)' / 'Top conference main (EMNLP, ACL, NAACL)' / 'Top 3 conference main (ICLR, ICML, NeurIPS)' / 'Top conference highlight (NeurIPS spotlight, ICLR oral)' / 'Top conference best paper'.",
@@ -569,31 +563,16 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
     parts.push(
       pastedImageLine(job),
       `From the image(s), identify the article: title, author/publication, any distinctive sentence. Then WebSearch those to find the canonical article URL.`,
-      `WebFetch that URL to read the FULL article — do NOT analyze from the screenshot alone (it's usually a partial capture). If WebFetch fails (403/paywall), use Playwright (browser_navigate + browser_snapshot) as fallback; if that also fails, work from the screenshot text and note the limitation in the summary.`,
-      `Store the discovered URL on the job: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:setUrl '{"jobId":"${job._id}","url":"<canonical url>"${SK}}' and pass it as the url field in summaries:addBatch.`,
+      `If verified, store the discovered URL on the job: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:setUrl '{"jobId":"${job._id}","url":"<canonical url>"${SK}}' and pass it as the url field in summaries:addBatch.`,
     );
   }
-  if (job.content) {
-    parts.push(
-      `The user pasted the article content. Use it directly — do NOT WebFetch the article itself (you already have the text), do NOT open a browser app, do NOT consult other jobs, summarize EXACTLY this content and nothing else.`,
-    );
-    parts.push(`=== BEGIN ARTICLE CONTENT (jobId=${job._id}) ===`);
-    parts.push(job.content.slice(0, 30000));
-    parts.push(`=== END ARTICLE CONTENT ===`);
-    parts.push(
-      `If the original article URL is missing (pasted plain text), use WebSearch on the article title + a distinctive sentence to find the canonical source URL. Pass that URL as the \`url\` field in summaries:addBatch so the saved article links back to the original. If WebSearch fails or returns nothing credible, leave url as empty string.`,
-    );
-  } else if (job.url) {
-    parts.push(
-      "WebFetch the URL to read the article.",
-      "If WebFetch fails (403, paywall, etc.), use Playwright (browser_navigate + browser_snapshot) as fallback.",
-    );
-  }
+  const articlePath = readingFile("article", job);
   parts.push(
     "Steps:",
-    "1. Read the article content.",
+    `1. ${readStory("article", articlePath, job.url)}`,
     "2. Set the title with jobs:updateTitle to a short descriptive title.",
     "3. Write a single summary to Convex using summaries:addBatch with this structure:",
+    "   - index: 0",
     `   - title: article title in ${lang} (keep English technical terms)`,
     "   - category: 'News' or 'Article'",
     `   - summary: detailed ${lang} analysis (10-15 sentences, keep English technical terms). Separate each section with a blank line — do NOT write as one big paragraph. Structure:`,
@@ -614,8 +593,8 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
     "       overall: mean of the six criteria, then subtract 0.3. Do not round up; the mean is the score.",
     "       verdict: copy the EXACT persuasiveness rating string from section 4 ('Very convincing' / 'Mostly convincing' / 'Mixed' / 'Weak' / 'Misleading'). Keep it consistent with overall: ≥8 Very convincing · 6.5-7.9 Mostly convincing · 5-6.4 Mixed · 3-4.9 Weak · below 3 Misleading.",
     "   - keywords: relevant tags",
-    "   - url: the article URL (or empty string if pasted)",
-    `4. Call jobs:setTldr with a 3-element array. Line 1 core claim (what the article argues or reports). Line 2 evidence + persuasiveness (key data plus how convincing). Line 3 so-what (why it matters, who should care). One short ${lang} sentence each, keep English technical terms.`,
+    ...storyFields(lang),
+    `4. Call jobs:setTldr with a 3-element array. Line 1 core claim (what the article argues or reports). Line 2 evidence + persuasiveness (key data plus how convincing). Line 3 so-what (why it matters, who should care). One ${lang} sentence each, ${brief}. Keep English technical terms.`,
     "5. Update job status to 'suggested' (skip Notion suggestions).",
   );
   return parts.join("\n");

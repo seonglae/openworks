@@ -31,6 +31,13 @@ To try sample data, add `-OpenworksDemo` to the scheme's launch arguments.
 Demo mode answers backend calls locally and skips push registration.
 Remove the argument and relaunch to use your deployment.
 
+You can also see the demo screens on GitHub. In your repository, open
+**Actions**, choose **iphone** and select **Run workflow**. Under
+**Optional demo screens**, choose a tour such as `testReadingListsAndDetails`.
+Download **screens** from the run's artifacts within seven days. If a
+tour fails, check the run log. Screens captured before the failure may
+still be available.
+
 ## Connect your phone
 
 Open **More**, **Settings**, then **Server connection**. Enter the
@@ -54,6 +61,11 @@ visible tabs plus **Dashboard**, **Mailbox**, **Drawings**, **Search** and
 
 - Add a link or text from a reading list. Open the **Papers** menu for
   **Authors**.
+- Open a summary to read formulas in the text. Equations on a line of
+  their own have more room. Headings scroll away as you read. Under
+  **Prior work**, each citation has its explanation below it.
+- Tap a site name or paper number to open the original. Tap a picture
+  to see it full screen and pinch to zoom.
 - In **PRs**, read the conversation, ask for work, close a pull request
   or squash merge a mergeable, non-draft pull request.
 - Use **Drawings** to view thumbnails, rename or delete drawings. Create

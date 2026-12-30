@@ -187,6 +187,44 @@ describe("display language inside an item", () => {
       </UiLanguageContext.Provider>,
     );
 
+  it("shows each story's pictures before its text and the takeaway after it", () => {
+    const figures = [
+      { url: "https://example.test/plot.png", caption: "At $x=2$.", width: 640, height: 480 },
+      { url: "https://example.test/photo.png", caption: "The field", width: 360, height: 720 },
+    ];
+    convex.queries.set("summaries:listByJob", [
+      {
+        _id: "s1",
+        index: 0,
+        title: "First",
+        category: "Science",
+        keywords: [],
+        summary: "Observations",
+        figures,
+        insight: "New evidence",
+        priorWork: [{ citation: "A study", relation: "A larger sample." }],
+      },
+      { _id: "s2", index: 1, title: "Second", keywords: [], summary: "Another story", insight: " " },
+    ]);
+    const { container } = koreanRow({ title: "Reading list", status: "done" });
+    click(/Reading list/);
+    expect(container.querySelector("figcaption .katex")).not.toBeNull();
+    const photo = screen.getByAltText("The field");
+    expect(photo).toHaveClass("h-auto", "object-contain");
+    expect(photo).toHaveAttribute("height", "720");
+    const body = screen.getByText("Observations");
+    expect(photo.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(
+      body.compareDocumentPosition(screen.getByText("New evidence")) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(screen.getByRole("complementary")).toHaveTextContent("통찰");
+    expect(screen.getByText("A study").tagName).toBe("DIV");
+    expect(screen.getByText("A larger sample.")).toBeVisible();
+    fireEvent.error(photo);
+    expect(screen.queryByText("The field")).toBeNull();
+    expect(screen.getAllByRole("figure")).toHaveLength(1);
+  });
+
   it("localizes the summary, review and update controls without translating the stored writing", () => {
     convex.queries.set("suggestions:listByJob", [
       edit,

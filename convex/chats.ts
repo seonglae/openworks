@@ -1,3 +1,4 @@
+import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { requireOwner } from "./auth";
@@ -93,7 +94,7 @@ export const reply = mutation({
     await ctx.db.insert("chats", {
       jobId: args.jobId,
       role: "assistant",
-      content: args.content,
+      content: plain(args.content),
       createdAt: Date.now(),
       ...(args.provider ? { provider: args.provider } : {}),
     });

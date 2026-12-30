@@ -515,7 +515,7 @@ function ResearchRow({
               related ({relatedJobs?.filter((rj) => rj.type === "paper" || rj.type === "article").length ?? "..."})
             </div>
             {relatedJobs && relatedJobs.length === 0 ? (
-              <div className="mono text-[11px] text-ink-4 italic">no matches — add keywords to find papers</div>
+              <div className="mono text-[11px] text-ink-4 italic">No matches. Add keywords to find papers.</div>
             ) : (
               <div className="space-y-0.5">
                 {relatedJobs
@@ -534,7 +534,7 @@ function ResearchRow({
                           rj.type === "paper" ? "text-rust" : "text-ink-3"
                         }`}
                       >
-                        {rj.type ?? "—"}
+                        {rj.type ?? "-"}
                       </span>
                       <span className="text-ink flex-1 truncate">{rj.title}</span>
                     </button>
@@ -577,10 +577,10 @@ function ResearchRow({
                 }
                 className="mono text-xs text-ink-2 bg-paper-warm/60 hover:bg-paper-warm px-2.5 py-1.5 rounded-lg border border-rule-light outline-none focus:border-rust transition-colors cursor-pointer"
               >
-                <option value="private">private — deployment owner only</option>
-                <option value="workspace">workspace — metadata only</option>
-                <option value="unlisted">unlisted — metadata only</option>
-                <option value="public">public — metadata only</option>
+                <option value="private">private (deployment owner only)</option>
+                <option value="workspace">workspace (metadata only)</option>
+                <option value="unlisted">unlisted (metadata only)</option>
+                <option value="public">public (metadata only)</option>
               </select>
               {(project.visibility === "public" || project.visibility === "unlisted") && (
                 <span className="mono text-[11px] text-ink-4 truncate">

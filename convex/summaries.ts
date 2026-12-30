@@ -1,3 +1,4 @@
+import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { lowestBy } from "@openworks/core";
 
@@ -8,7 +9,8 @@ import { mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
-import { syncSummaryAggregates } from "./summaryAggregates";
+import { figure } from "./validators";
+import { removeSummary, syncSummaryAggregates } from "./summaryAggregates";
 import { resetJobFields } from "./lib/claimLease.ts";
 
 // A paper/article scoring at or above this overall is "recommended" and worth a
@@ -42,6 +44,8 @@ export const addBatch = mutation({
         summary: v.string(),
         keywords: v.array(v.string()),
         url: v.string(),
+        figures: v.optional(v.array(figure)),
+        insight: v.optional(v.string()),
         researchLevel: v.optional(v.string()),
         scores: v.optional(
           v.object({
@@ -84,13 +88,22 @@ export const addBatch = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    for (const s of args.summaries) {
+    const job = await ctx.db.get(args.jobId);
+    const stories = job?.type === "newsletter" || job?.type === "article";
+    for (const { url, title, provider, figures, insight, ...writing } of args.summaries) {
       await ctx.db.insert("summaries", {
         jobId: args.jobId,
-        ...s,
+        url,
+        provider,
+        title: job?.type === "paper" ? title : plain(title),
+        ...plain(writing),
+        insight: stories && insight?.trim() ? plain(insight.trim()) : undefined,
+        figureCandidates: stories ? figures?.slice(0, 3) : undefined,
       });
     }
     await syncSummaryAggregates(ctx, args.jobId);
+    if (stories && args.summaries.length)
+      await ctx.scheduler.runAfter(0, internal.figures.fetchStories, { jobId: args.jobId });
   },
 });
 
@@ -144,7 +157,7 @@ export const patchScores = mutation({
     const { summaryId, serviceKey: _serviceKey, ...patch } = args;
     const filtered: Record<string, unknown> = {};
     for (const [k, v_] of Object.entries(patch)) {
-      if (v_ !== undefined) filtered[k] = v_;
+      if (v_ !== undefined) filtered[k] = plain(v_);
     }
     if (Object.keys(filtered).length === 0) return;
     await ctx.db.patch(summaryId, filtered);
@@ -265,7 +278,7 @@ export const deleteDuplicates = mutation({
     const seen = new Set<number>();
     for (const s of all) {
       if (seen.has(s.index)) {
-        await ctx.db.delete(s._id);
+        await removeSummary(ctx, s);
       } else {
         seen.add(s.index);
       }
@@ -282,7 +295,7 @@ export const remove = mutation({
     // The UI and the worker can both fire this for the same row, so a second
     // delete has to be a no-op rather than an error the caller has to swallow.
     if (!row) return;
-    await ctx.db.delete(args.summaryId);
+    await removeSummary(ctx, row);
     await syncSummaryAggregates(ctx, row.jobId);
   },
 });
@@ -295,7 +308,9 @@ export const listByJob = query({
       .query("summaries")
       .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
       .collect();
-    return results.sort((a, b) => a.index - b.index);
+    return results
+      .sort((a, b) => a.index - b.index)
+      .map(({ figureCandidates: _pending, figureCopies: _copies, ...story }) => story);
   },
 });
 
@@ -520,7 +535,7 @@ export const restoreBulk = mutation({
         .query("summaries")
         .withIndex("by_jobId", (q) => q.eq("jobId", e.jobId))
         .collect();
-      for (const s of existing) await ctx.db.delete(s._id);
+      for (const s of existing) await removeSummary(ctx, s);
       for (const s of e.summaries) {
         await ctx.db.insert("summaries", { jobId: e.jobId, ...s });
         summariesInserted++;
@@ -560,7 +575,7 @@ export const resetUnarchivedPastePapers = mutation({
         .query("suggestions")
         .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
         .collect();
-      for (const s of sums) await ctx.db.delete(s._id);
+      for (const s of sums) await removeSummary(ctx, s);
       for (const s of sugs) await ctx.db.delete(s._id);
       await ctx.db.patch(job._id, { ...resetJobFields, status: "pending" });
       await syncSummaryAggregates(ctx, job._id);
@@ -593,7 +608,7 @@ export const resetArchivedPastePapers = mutation({
         .query("suggestions")
         .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
         .collect();
-      for (const s of sums) await ctx.db.delete(s._id);
+      for (const s of sums) await removeSummary(ctx, s);
       for (const s of sugs) await ctx.db.delete(s._id);
       await ctx.db.patch(job._id, { ...resetJobFields, status: "pending", archived: false });
       await syncSummaryAggregates(ctx, job._id);
@@ -661,7 +676,7 @@ export const resetByIds = mutation({
         .query("suggestions")
         .withIndex("by_jobId", (q) => q.eq("jobId", id))
         .collect();
-      for (const s of sums) await ctx.db.delete(s._id);
+      for (const s of sums) await removeSummary(ctx, s);
       for (const s of sugs) await ctx.db.delete(s._id);
       await ctx.db.patch(id, { ...resetJobFields, status: "pending", archived: false });
       await syncSummaryAggregates(ctx, id);
@@ -701,7 +716,7 @@ export const resetAllPastePapers = mutation({
         .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
         .collect();
       if (!dry) {
-        for (const s of sums) await ctx.db.delete(s._id);
+        for (const s of sums) await removeSummary(ctx, s);
         for (const s of sugs) await ctx.db.delete(s._id);
         await ctx.db.patch(job._id, { ...resetJobFields, status: "pending", archived: false });
         await syncSummaryAggregates(ctx, job._id);
@@ -750,7 +765,7 @@ export const reconcileMismatched = mutation({
       const isMismatch = ratio < 0.3;
       if (isMismatch) {
         const oldTitle = head.title;
-        for (const s of sums) await ctx.db.delete(s._id);
+        for (const s of sums) await removeSummary(ctx, s);
         // also wipe any suggestions tied to this job — they were
         // generated against the wrong summary and would mislead
         const oldSuggestions = await ctx.db

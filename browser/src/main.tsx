@@ -45,7 +45,7 @@ new MutationObserver(applyThemeColor).observe(document.documentElement, {
 });
 
 const url = import.meta.env.VITE_CONVEX_URL;
-if (!url) throw new Error("VITE_CONVEX_URL not set — check .env.local");
+if (!url) throw new Error("VITE_CONVEX_URL is missing. Check .env.local.");
 
 // Local-dev bypass: a production Clerk key is domain-locked to its own site
 // and cannot run on localhost, so for local development we authenticate to the

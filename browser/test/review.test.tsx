@@ -48,6 +48,7 @@ function insight(hasPage = true) {
       _id: "i1",
       status: "suggested",
       text: "A quote",
+      source: "Field notes",
       ...(hasPage ? { notionPageId: "p1", notionPageName: "Notes", notionContent: "Suggested quote" } : {}),
     },
   ]);
@@ -130,6 +131,11 @@ describe("Feed decisions", () => {
 });
 
 describe("Insights decisions", () => {
+  it("shows the source on its own line without adding punctuation", () => {
+    insight();
+    expect(screen.getByText("Field notes")).toBeInTheDocument();
+  });
+
   it("dismisses a suggested placement with a reason", () => {
     insight();
     click("Dismiss");
@@ -158,5 +164,73 @@ describe("Insights decisions", () => {
     expect(await screen.findByText("Placed in Notion")).toBeInTheDocument();
     expect(tab.opener).toBeNull();
     expect(tab.location.href).toBe("https://www.notion.so/page#block");
+  });
+});
+
+describe("reading a story in Feed", () => {
+  const figure = { url: "https://example.test/plot.png", caption: "Weekly totals", width: 900, height: 360 };
+  it("shows only the server's labelled lines, opens the picture and removes its caption on failure", () => {
+    feed({
+      kind: "job",
+      jobId: "j1",
+      subtitle: "Newsletter",
+      lines: ["Topic", "Nothing", "Old"],
+      figure,
+      card: [
+        {
+          type: "roles",
+          items: [
+            { label: "연구", color: "#4F7CC4", text: "Topic" },
+            { label: "통찰", color: "#E0457B", text: "Key finding" },
+          ],
+        },
+      ],
+    });
+    expect(screen.getByText("Topic")).toBeVisible();
+    expect(screen.getByText("통찰")).toBeVisible();
+    expect(screen.getByText("Key finding")).toBeVisible();
+    expect(screen.queryByText("Nothing")).toBeNull();
+    expect(screen.getByRole("link", { name: "View full picture" })).toHaveAttribute("href", figure.url);
+    fireEvent.error(screen.getByAltText(figure.caption));
+    expect(screen.queryByText(figure.caption)).toBeNull();
+    expect(screen.queryByRole("figure")).toBeNull();
+    expect(screen.getByText("Topic")).toBeVisible();
+  });
+
+  it("leaves the rest of the edits behind Open on an illustrated article", () => {
+    convex.data.set("feed:list", {
+      items: [
+        {
+          key: "story",
+          kind: "job",
+          title: "Reading",
+          subtitle: "Article",
+          at: 1,
+          jobId: "j",
+          notion: 2,
+          figure,
+          lines: ["Study", "Evidence here", "Result"],
+          insight: "Why it matters",
+          open: { tab: "article", item: "j" },
+        },
+      ],
+    });
+    convex.data.set("suggestions:listByJob", [edit, { ...edit, _id: "s2", content: "Next edit" }]);
+    const open = vi.fn();
+    render(<FeedView onOpen={open} />);
+    expect(screen.getByText("Claim")).toBeVisible();
+    expect(screen.getByText("Takeaway")).toBeVisible();
+    expect(screen.getByText("Study")).toBeVisible();
+    expect(screen.queryByText("Next edit")).toBeNull();
+    click("Open to see the other 1");
+    expect(open).toHaveBeenCalledWith("article", "j");
+  });
+
+  it("puts the takeaway below plain text without an edit", () => {
+    feed({ kind: "job", jobId: "j1", subtitle: "Article", lines: ["An argument"], insight: "A conclusion" });
+    expect(
+      screen.getByText("An argument").compareDocumentPosition(screen.getByText("A conclusion")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 });

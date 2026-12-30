@@ -100,7 +100,7 @@ export function InsightsView() {
       const res = await fetch(postUrl, { method: "POST", headers: { "Content-Type": file.type }, body: file });
       const { storageId } = await res.json();
       await addImage({ imageId: storageId });
-      setMsg("image added — worker will read the quote");
+      setMsg("Image added. The worker will read the quote.");
     } catch (e) {
       setMsg(`upload failed: ${String((e as Error).message).slice(0, 60)}`);
     }
@@ -157,7 +157,7 @@ export function InsightsView() {
         <textarea
           className={`${field} w-full resize-none`}
           rows={3}
-          placeholder="Paste a quote / insight — a blank line separates multiple. Or paste a screenshot."
+          placeholder="Paste a quote or insight. Leave a blank line between entries. You can also paste a screenshot."
           value={raw}
           onChange={(e) => setRaw(e.target.value)}
           onPaste={onPaste}
@@ -193,7 +193,7 @@ export function InsightsView() {
           <div className="flex gap-2 mt-2">
             <input
               className={`${field} flex-1 min-w-0`}
-              placeholder="Notion page URL or id — every block becomes an insight"
+              placeholder="Notion page URL or ID. Each block becomes an insight."
               value={notionPage}
               onChange={(e) => setNotionPage(e.target.value)}
             />
@@ -251,7 +251,7 @@ export function InsightsView() {
               {open && (
                 <div className="pl-5 pb-3 space-y-1.5">
                   {it.imageId && <InsightImage id={it._id} />}
-                  {it.source && <div className="mono text-[11px] text-ink-4">— {it.source}</div>}
+                  {it.source && <div className="mono text-[11px] text-ink-4">{it.source}</div>}
                   {it.interpretation && <div className="text-[12px] text-ink-2">{it.interpretation}</div>}
                   {it.evaluation && <div className="text-[12px] text-ink-3 italic">{it.evaluation}</div>}
                   {it.tags && it.tags.length > 0 && (

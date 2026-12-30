@@ -175,7 +175,7 @@ struct VocabView: View {
                 if reviewing {
                     reviewCard.glassRow().glassRowLayout()
                 }
-                Section {
+                ScrollingSection {
                     if !model.loaded {
                         ForEach(0..<4, id: \.self) { _ in
                             HStack(alignment: .firstTextBaseline, spacing: theme.value("rowGap")) {
@@ -206,7 +206,7 @@ struct VocabView: View {
                         header(UIText.t("전체", "All") + " · \(model.entries.count)")
                     }
                 }
-                Section {
+                ScrollingSection {
                     notionRow.glassRow().glassRowLayout()
                 } header: {
                     header("Notion")

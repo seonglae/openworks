@@ -10,6 +10,25 @@ on:
   pull_request:
     paths: ["ios/**", ".github/workflows/ios.yml"]
   workflow_dispatch:
+    inputs:
+      tour:
+        description: Optional demo screens
+        type: choice
+        default: none
+        options:
+          - none
+          - testReadingListsAndDetails
+          - testPlansAndResearch
+          - testPRsAndInsights
+          - testVocabularyDietAndUsage
+          - testAuthorsMailboxDrawingsAndSearch
+          - testSettingsConnectionsAndOnboarding
+          - testMoreAndTabSwipe
+          - testSkeletonsThenRealCounts
+          - testEmptyAndFailedLoadsAreDifferent
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -27,6 +46,7 @@ jobs:
       # Which phones a runner has changes with its Xcode, so take one it has.
       - run: |
           phone=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
           xcodebuild test -project Openworks.xcodeproj -scheme Openworks -only-testing:OpenworksTests \
             -destination "id=$phone" CODE_SIGNING_ALLOWED=NO > build.log 2>&1 || {
             grep -E "error:|failed" build.log | sort -u | head -n 60
@@ -34,3 +54,24 @@ jobs:
             exit 1
           }
           grep -E "Executed [0-9]+ tests" build.log | tail -n 1
+      - name: Capture demo screens
+        if: github.event_name == 'workflow_dispatch' && inputs.tour != 'none'
+        env:
+          TOUR: ${{ inputs.tour }}
+        run: |
+          xcodebuild test -project Openworks.xcodeproj -scheme Openworks \
+            -destination "id=$PHONE" CODE_SIGNING_ALLOWED=NO \
+            -only-testing:"OpenworksUITests/ScreenTourTests/$TOUR" \
+            -resultBundlePath "$RUNNER_TEMP/screens.xcresult"
+      - name: Export demo screenshots
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.tour != 'none'
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/screens.xcresult" \
+            --output-path "$RUNNER_TEMP/screens"
+      - uses: actions/upload-artifact@v7
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.tour != 'none'
+        with:
+          name: screens
+          path: ${{ runner.temp }}/screens
+          retention-days: 7
+          if-no-files-found: error

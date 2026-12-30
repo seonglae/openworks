@@ -46,6 +46,54 @@ final class DesignAndDemoTests: XCTestCase {
         XCTAssertEqual(parseRich(#"Price \$5 and an unfinished $formula"#), [.text("Price $5 and an unfinished $formula")])
     }
 
+    func testParagraphsKeepInlineFormulasAndDisplayMathTogether() {
+        XCTAssertEqual(richBlocks("## Change\n1. Use $x$ here.\n- Next\n$$\ny =\nx+1\n$$  "), [
+            .heading([.text("Change")]), .item("1.", [.text("Use "), .math("x", display: false), .text(" here.")]),
+            .item("•", [.text("Next")]), .equation("y =\nx+1")
+        ])
+        XCTAssertEqual(richBlocks(#"Compare \(x\) with $$y$$."#), [
+            .paragraph([.text("Compare "), .math("x", display: false), .text(" with "), .math("y", display: true), .text(".")])
+        ])
+        XCTAssertEqual(richBlocks(#"\[x+y\]."#), [.equation("x+y")])
+        let prices = "Pay $5 to $10 for `$x$`."
+        XCTAssertEqual(parseRich(prices), [.text(prices)])
+        XCTAssertEqual(parseRich("$5-$10 and $x$"), [.text("$5-$10 and "), .math("x", display: false)])
+    }
+
+    func testWordBoundariesPreserveLinksAndKoreanParticles() {
+        let words = richWords("은 [GPT](https://example.com)가 쓴 글", afterFormula: true)
+        XCTAssertEqual(String(words.characters), "\u{2060}은 GPT\u{2060}가 쓴 글")
+        XCTAssertTrue(words.runs.contains { $0.link?.host == "example.com" })
+        XCTAssertEqual(String(richWords("two words ", afterFormula: false).characters), "two words ")
+    }
+
+    func testSourceNamesDoNotHideOtherStoriesOnTheSameSite() {
+        let pdf = URL(string: "https://arxiv.org/pdf/2401.12345v3.pdf")!
+        XCTAssertEqual(sourceName(pdf), "arXiv 2401.12345")
+        XCTAssertTrue(sameSource(pdf, URL(string: "https://arxiv.org/abs/2401.12345")))
+        let story = URL(string: "https://www.example.com/news/one")!
+        XCTAssertEqual(sourceName(story), "example.com")
+        XCTAssertTrue(sameSource(story, story))
+        XCTAssertFalse(sameSource(story, URL(string: "https://www.example.com/news/two")))
+        XCTAssertEqual(sourceName(URL(string: "https://github.com/example/garden/issues/7")!), "GitHub example/garden")
+    }
+
+    func testStoryPicturesKeepCaptionsAndOnlyRetryCancelledLoads() {
+        let pictures = StoryPicture.pictures(in: ["figures": [
+            ["url": "https://example.com/plot%201.png", "caption": " Garden ", "width": 600, "height": 300],
+            ["url": "https://example.com/tree.png", "caption": ""], ["url": "relative"]
+        ]])
+        XCTAssertEqual(pictures.count, 2)
+        XCTAssertEqual(pictures.first?.url.absoluteString, "https://example.com/plot%201.png")
+        XCTAssertEqual(pictures.first?.caption, "Garden")
+        XCTAssertEqual(pictures.first?.ratio, 2)
+        XCTAssertNil(pictures.last?.caption)
+        XCTAssertNil(pictures.last?.ratio)
+        XCTAssertTrue(StoryPictureView.shouldRetry(URLError(.cancelled), attempt: 0))
+        XCTAssertFalse(StoryPictureView.shouldRetry(URLError(.cancelled), attempt: 2))
+        XCTAssertFalse(StoryPictureView.shouldRetry(URLError(.fileDoesNotExist), attempt: 0))
+    }
+
     func testScoreBandUsesReturnedSummaryScoresAndKeepsTheTopBoundary() {
         XCTAssertTrue(jobMatchesScoreBand([:], band: nil))
         XCTAssertFalse(jobMatchesScoreBand([:], band: 7...8))

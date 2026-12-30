@@ -989,7 +989,9 @@ function SetupActions({
           <code className="block bg-paper-warm/40 px-2 py-1 mono text-base tracking-widest text-rust select-all rounded-lg">
             {oauthDevice.userCode}
           </code>
-          <div className="mono text-[11px] text-ink-4">worker polls until login completes — no terminal needed.</div>
+          <div className="mono text-[11px] text-ink-4">
+            The worker checks for sign-in automatically. No terminal input is needed.
+          </div>
         </div>
       )}
       <div>

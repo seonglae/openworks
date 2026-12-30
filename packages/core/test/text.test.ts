@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stripTrackingFromText, stripTrackingParams, truncateSafe } from "../src/text.ts";
+import { plainDashes, shorten, stripTrackingFromText, stripTrackingParams, truncateSafe } from "../src/text.ts";
 
 const EMOJI = "\u{1F916}"; // U+1F916, one code point, two UTF-16 code units
 
@@ -106,4 +106,38 @@ describe("truncateSafe", () => {
     expect(truncateSafe("abc", 0)).toBe("");
     expect(truncateSafe("abc", -1)).toBe("");
   });
+});
+
+describe("agent prose", () => {
+  it.each([
+    ["It rose 1.5–3%, from $4–$7.", "It rose 1.5-3%, from $4-$7."],
+    ["성능이 10 – 15%p 올랐다 — 비용은 같다.", "성능이 10~15%p 올랐다, 비용은 같다."],
+    ["A read–write cycle—twice per sample.", "A read-write cycle, twice per sample."],
+    ["- **Peak** — at noon", "- **Peak**: at noon"],
+    ["Lee, ACL 2024 — Results", "Lee, ACL 2024: Results"],
+    ["The first peak was late. Then it fell — very slowly.", "The first peak was late. Then it fell, very slowly."],
+  ])("cleans %s", (value, expected) => expect(plainDashes(value)).toBe(expected));
+
+  it("leaves code, formulas, links and attribution alone in mixed prose", () => {
+    const literals = [
+      "$a — b$",
+      "$$a\n– b$$",
+      "\\(x–y\\)",
+      "\\[x—y\\]",
+      "`a — b`",
+      "```js\nx — y\n```",
+      "[link](https://example.test/a–b)",
+      "> — Someone",
+      "  — A writer",
+    ].join("\n");
+    expect(plainDashes(literals + "\nCost — lower")).toBe(literals + "\nCost: lower");
+  });
+});
+
+it("shortens captions at sentences and words, keeping whole formulas and characters", () => {
+  expect(shorten("Two peaks. The third is barely visible.", 20)).toBe("Two peaks.");
+  expect(shorten("With $x + y = z$ and more", 13)).toBe("With…");
+  expect(shorten("A $x + y$, a diagram", 10)).toBe("A $x + y$…");
+  expect(shorten("A result for $x. y$ and more", 22)).toBe("A result for $x. y$…");
+  expect(shorten("abcdefgh🤖xyz", 10)).toBe("abcdefgh…");
 });

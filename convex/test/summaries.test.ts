@@ -1,10 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobStatus, JobType } from "@openworks/domain";
 import { api } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { auth, withConvex } from "./harness.setup";
 
 type T = ReturnType<typeof withConvex>;
+
+// Picture checks run separately and fetch the original article.
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 type JobSeed = {
   url?: string;
@@ -103,7 +111,8 @@ async function summaryIdsByIndex(t: T, jobId: Id<"jobs">) {
 }
 
 async function scheduledPushes(t: T) {
-  return await t.run(async (ctx) => ctx.db.system.query("_scheduled_functions").collect());
+  const tasks = await t.run(async (ctx) => ctx.db.system.query("_scheduled_functions").collect());
+  return tasks.filter((task) => task.name !== "figures:fetchStories");
 }
 
 async function seedSuggestion(t: T, jobId: Id<"jobs">) {

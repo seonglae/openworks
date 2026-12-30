@@ -1,3 +1,4 @@
+import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { addDays } from "@openworks/core";
 import { mutation, query } from "./_generated/server";
@@ -98,7 +99,7 @@ export const setEnrichment = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const { id, serviceKey: _sk, ...fields } = args;
-    await ctx.db.patch(id, { ...fields, pendingEnrich: false });
+    await ctx.db.patch(id, { ...plain(fields), pendingEnrich: false });
   },
 });
 

@@ -21,6 +21,8 @@ export type FeedItem = {
   inputSource?: { emailId?: string; url: string };
   // Notion edits still pending on the item.
   notion?: number;
+  figure?: Doc<"jobs">["figure"];
+  insight?: string;
   place?: { pageName: string; content: string; contextBefore?: string; contextAfter?: string };
   card?: CardBlock[];
 };
@@ -205,6 +207,8 @@ async function jobRow(ctx: QueryCtx, j: Doc<"jobs">, kind: { label: string; isla
     title: j.title || j.url,
     subtitle: kind.label,
     lines: j.tldr?.slice(0, 3),
+    figure: j.figure,
+    insight: j.insight,
     open: { tab: j.type!, item: j._id },
     jobId: j._id,
     inputSource: { emailId: j.emailId, url: j.url },

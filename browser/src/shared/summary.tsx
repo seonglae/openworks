@@ -6,6 +6,7 @@ import type { Id, Doc } from "../../../convex/_generated/dataModel";
 import { X, BookOpen, ScrollText, ExternalLink, Loader2, Send } from "lucide-react";
 import { Md } from "../components/markdown";
 import { AgentIcon } from "../AgentIcons";
+import { StoryPicture } from "./StoryPicture";
 import { BlockSkeleton } from "./ui";
 import { useUiText } from "./useUiText.ts";
 
@@ -144,6 +145,9 @@ export function SummaryView({ jobId, jobType }: { jobId: Id<"jobs">; jobType?: s
               <X size={12} />
             </button>
           </div>
+          {s.figures?.map((picture) => (
+            <StoryPicture key={picture.url} picture={picture} />
+          ))}
           <div className="flex items-center gap-2 mb-2 flex-wrap">
             <span className="chip text-slate">{s.category}</span>
             {s.keywords.map((kw) => (
@@ -155,6 +159,12 @@ export function SummaryView({ jobId, jobType }: { jobId: Id<"jobs">; jobType?: s
           <div className="text-ink-2 leading-relaxed mb-2 prose prose-sm max-w-none [&_a]:text-rust [&_h1]:serif [&_h2]:serif [&_h3]:serif">
             <Md>{s.summary}</Md>
           </div>
+          {s.insight?.trim() && (
+            <aside className="my-3 border-l-2 border-rust pl-3 text-ink">
+              <div className="mono mb-1 text-xs text-rust">{t("takeaway")}</div>
+              <Md>{s.insight}</Md>
+            </aside>
+          )}
           <PeerReviewBlock s={s} />
           {s.url && (
             <a
@@ -328,11 +338,13 @@ function PeerReviewBlock({ s }: { s: Doc<"summaries"> }) {
       {s.priorWork && s.priorWork.length > 0 && (
         <div>
           <div className="mono text-[11px] tracking-wider text-ink-4 mb-1">{t("priorWork")}</div>
-          <ul className="space-y-0.5">
+          <ul className="space-y-2">
             {s.priorWork.map((p, i) => (
               <li key={i} className="text-xs text-ink-2">
-                <span className="text-ink-2">{p.citation}</span>
-                <span className="text-ink-4"> — {p.relation}</span>
+                <div className="font-medium">{p.citation}</div>
+                <div className="text-ink-3">
+                  <Md>{p.relation}</Md>
+                </div>
               </li>
             ))}
           </ul>

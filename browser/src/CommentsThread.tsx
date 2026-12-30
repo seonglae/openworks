@@ -206,7 +206,9 @@ export function CommentsThread({ researchSlug, targetType, targetKey, targetVenu
           </div>
         </form>
       )}
-      {!AUTH_ENABLED && <div className="mono text-[11px] text-ink-4 mt-2 italic">sign-in disabled — read-only.</div>}
+      {!AUTH_ENABLED && (
+        <div className="mono text-[11px] text-ink-4 mt-2 italic">Sign-in is disabled. Comments are read-only.</div>
+      )}
     </div>
   );
 }

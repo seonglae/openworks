@@ -181,7 +181,7 @@ struct DietView: View {
                 }
                 controls.glassRow().glassRowLayout()
                 totalsCard.loadingPlaceholder(!model.loaded).glassRow().glassRowLayout()
-                Section {
+                ScrollingSection {
                     if !model.loaded {
                         ForEach(0..<3, id: \.self) { _ in
                             ContentRowSkeleton(titleLines: 1, imageIcon: true, spacerUnits: 0).glassRow().glassRowLayout()
@@ -213,7 +213,7 @@ struct DietView: View {
                 } header: {
                     header(UIText.t("기록", "Log") + " · \(model.day)")
                 }
-                Section {
+                ScrollingSection {
                     trendCard.glassRow().glassRowLayout()
                 } header: {
                     header(UIText.t("최근 14일 · kcal", "Last 14 days · kcal"))

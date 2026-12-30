@@ -9,7 +9,7 @@ const fields = {
   newsletter: { label: "Newsletter", placeholder: "Paste newsletter URL or content..." },
   insight: {
     label: "Insight",
-    placeholder: "Paste a quote / insight — a blank line separates multiple. Or paste a screenshot.",
+    placeholder: "Paste a quote or insight. Leave a blank line between entries. You can also paste a screenshot.",
   },
 };
 

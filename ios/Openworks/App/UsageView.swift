@@ -133,10 +133,10 @@ struct UsageView: View {
                 if !model.loaded {
                     stats.loadingPlaceholder().glassRow().glassRowLayout()
                         .loadingAccessibility("usage.loading", label: UIText.t("사용량 불러오는 중", "Loading usage"))
-                    Section {
+                    ScrollingSection {
                         tabSkeleton.glassRow().glassRowLayout()
                     } header: { header(UIText.t("탭별 시간", "Time by tab")) }
-                    Section {
+                    ScrollingSection {
                         VStack(spacing: theme.space(1.5)) {
                             SkeletonChart(height: theme.space(18), bars: model.days)
                             HStack {
@@ -145,7 +145,7 @@ struct UsageView: View {
                             }
                         }.glassRow().glassRowLayout()
                     } header: { header(UIText.t("일별", "Per day")) }
-                    Section {
+                    ScrollingSection {
                         flowSkeleton.glassRow().glassRowLayout()
                     } header: { header(UIText.t("탭 사이 이동", "Moves between tabs")) }
                 } else if model.visits == 0 {
@@ -158,17 +158,17 @@ struct UsageView: View {
                     }
                 } else {
                     stats.glassRow().glassRowLayout()
-                    Section {
+                    ScrollingSection {
                         tabsCard.glassRow().glassRowLayout()
                     } header: {
                         header(UIText.t("탭별 시간", "Time by tab"))
                     }
-                    Section {
+                    ScrollingSection {
                         daysCard.glassRow().glassRowLayout()
                     } header: {
                         header(UIText.t("일별", "Per day"))
                     }
-                    Section {
+                    ScrollingSection {
                         flowCard.glassRow().glassRowLayout()
                     } header: {
                         header(UIText.t("탭 사이 이동", "Moves between tabs"))

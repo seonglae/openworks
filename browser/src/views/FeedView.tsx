@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { isOpenEdit, type RejectReason } from "@openworks/domain";
+import { feedCard, isOpenEdit, type RejectReason } from "@openworks/domain";
 import { Archive, ArrowUpRight, Check, Link2, X } from "lucide-react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
@@ -8,6 +8,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { Md } from "../components/markdown";
 import { useNotionTab, type OpenNotion } from "../shared/useNotionTab.tsx";
 import { RejectReasonPicker } from "../shared/RejectReasonPicker.tsx";
+import { StoryPicture } from "../shared/StoryPicture";
 import { useUiText } from "../shared/useUiText.ts";
 
 // The Feed: one item per screen, read from the top, moved through by
@@ -138,7 +139,7 @@ function FeedItem({
   openNotion: OpenNotion;
   onGone: () => void;
 }) {
-  const { t } = useUiText();
+  const { t, lang } = useUiText();
   const archiveJob = useMutation(api.jobs.archive);
   const setInsightStatus = useMutation(api.insights.setStatus);
   const place = useAction(api.notion.placeInsight);
@@ -147,6 +148,12 @@ function FeedItem({
   const { jobId, insightId } = row;
   const edits = useQuery(api.suggestions.listByJob, jobId && row.notion ? { jobId } : "skip");
   const pending = (edits ?? []).filter((s) => isOpenEdit(s));
+  const story = row.kind === "job" && (row.subtitle === "Newsletter" || row.subtitle === "Article");
+  const card = story ? (row.card ?? feedCard(row, lang)) : undefined;
+  const picture = row.figure ?? card?.find((b) => b.type === "figure");
+  const roles = card?.find((b) => b.type === "roles");
+  const prose = card?.flatMap((b) => (b.type === "text" ? [b.text] : [])) ?? row.lines ?? [];
+  const slots = card?.find((b) => b.type === "diffs")?.show ?? (picture && roles ? 1 : 2);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -180,27 +187,47 @@ function FeedItem({
           <p className="mono text-[13px] text-ink-3">{[row.subtitle, ago(row.at)].filter(Boolean).join(" · ")}</p>
           <h2 className="serif mt-2 text-[30px] leading-tight text-ink">{row.title}</h2>
         </header>
-        <div className="space-y-3 text-[18px] leading-relaxed text-ink">
-          {(row.lines ?? []).map((line, i) => (
-            <div key={i}>
-              <Md>{line}</Md>
-            </div>
-          ))}
-        </div>
+        {picture && <StoryPicture key={picture.url} picture={picture} compact />}
+        {prose.length > 0 && (
+          <div className="space-y-3 text-[18px] leading-relaxed text-ink">
+            {prose.map((line, i) => (
+              <div key={i}>
+                <Md>{line}</Md>
+              </div>
+            ))}
+          </div>
+        )}
+        {roles && (
+          <ul className="space-y-2">
+            {roles.items.map(({ label, color, text }) => (
+              <li key={label} className="flex items-baseline gap-3 text-base leading-relaxed text-ink">
+                <span
+                  className="mono shrink-0 rounded-md px-1.5 py-0.5 text-xs"
+                  style={{ backgroundColor: color + "24", color }}
+                >
+                  {label}
+                </span>
+                <div className="min-w-0">
+                  <Md>{text}</Md>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
         {pending.length > 0 && (
           <div className="flex flex-col gap-3">
             <p className="mono text-[13px] text-ink-3">
               {t("edits")} · {pending.length}
             </p>
-            {pending.slice(0, 2).map((s) => (
+            {pending.slice(0, slots).map((s) => (
               <Edit key={s._id} edit={s} busy={busy} onDecide={(decision) => decide(decision, s._id)} />
             ))}
-            {pending.length > 2 && row.open && (
+            {pending.length > slots && row.open && (
               <button
                 onClick={() => onOpen(row.open!.tab, row.open!.item)}
                 className="self-start text-[14px] text-ink-3 underline underline-offset-2 hover:text-ink"
               >
-                {t("moreEdits", pending.length - 2)}
+                {t("moreEdits", pending.length - slots)}
               </button>
             )}
           </div>

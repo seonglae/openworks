@@ -576,7 +576,7 @@ struct PlansView: View {
     @ViewBuilder
     private var loading: some View {
         if mode == "list" {
-            Section {
+            ScrollingSection {
                 SkeletonText(role: .meta, lines: 2, width: 0.7).glassRowLayout()
                 ForEach(0..<3, id: \.self) { _ in
                     ContentRowSkeleton(titleLines: 1)
@@ -721,7 +721,7 @@ struct PlansView: View {
         let todos = entries.filter { $0.kind == "todo" }.sorted { $0.order < $1.order }
         let picks = planConflicts(events, themes: themes)
         let open = !collapsed.contains(day.id)
-        return Section {
+        return ScrollingSection {
             if let summary = day.summary {
                 Text(summary).themeText(.meta).italic().foregroundStyle(Theme.secondary)
                     .accessibilityIdentifier("plans.agenda.summary.\(day.id)")
@@ -908,7 +908,7 @@ private struct PlanDaySheet: View {
             List {
                 LiquidRefreshHeader()
                 ForEach(range.dates, id: \.self) { date in
-                    Section {
+                    ScrollingSection {
                         let entries = model.entries(on: date)
                         if entries.isEmpty {
                             Text(UIText.t("일정 없음", "No events."))

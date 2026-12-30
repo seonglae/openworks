@@ -217,7 +217,7 @@ export function AuthorsView({ subNav }: { subNav?: React.ReactNode }) {
         })}
         {rows.length === 0 && status !== "LoadingFirstPage" && (
           <div className="mono text-[12px] text-ink-4 py-10 text-center">
-            No authors yet — process a paper and they resolve automatically.
+            No authors yet. Process a paper to look them up automatically.
           </div>
         )}
       </div>

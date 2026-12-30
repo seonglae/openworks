@@ -188,7 +188,31 @@ private final class DemoFixtures {
         case "jobs:getById": return jobs.first { $0["_id"] as? String == id } as Any? ?? NSNull()
         case "jobs:imageUrls": return id == "sample-paper-0" ? [imageURL] : []
         case "summaries:listByJob":
-            return DemoMode.empty ? [] : [["_id": "summary-\(id)", "title": "Observations and next steps", "summary": "## What changed\nA small, repeatable observation helps answer a larger question.\n\nCompare two measurements with $x_2 - x_1$.", "tldr": ["Keep the method consistent.", "Write down what surprised you."], "scores": ["overall": 7.5, "clarity": 8, "soundness": 7], "keywords": ["observation", "learning"]]]
+            if DemoMode.empty { return [] }
+            var summary: [String: Any] = [
+                "_id": "summary-\(id)", "title": "Observations and next steps",
+                "summary": """
+                ## Measuring growth
+                Compare two measurements with $x_2 - x_1$. A **small change** in the time of day can affect the result.
+
+                1. Measure the same stem at noon.
+                2. Record its height in the [field notes](https://example.com/notes).
+
+                The average growth per day is
+                $$
+                r = \\frac{x_2 - x_1}{t_2 - t_1}
+                $$
+                """,
+                "tldr": ["Keep the method consistent.", "Write down what surprised you."],
+                "scores": ["overall": 7.5, "clarity": 8, "soundness": 7], "keywords": ["observation", "learning"],
+            ]
+            if id.hasPrefix("sample-paper-") {
+                summary["priorWork"] = [["citation": "Garden survey (2024)", "relation": "The survey measured height once a week. This study measures it **daily**."]]
+            } else {
+                summary["figures"] = [["url": imageURL, "width": 480, "height": 300, "caption": "Three plots in the community garden."]]
+                summary["insight"] = "Set a reminder for noon so that each measurement is comparable."
+            }
+            return [summary]
         case "suggestions:listByJob": return DemoMode.empty ? [] : suggestions[id] ?? []
         case "notion:approveAndExecute", "suggestions:updateStatus":
             let target = args["suggestionId"] as? String ?? ""

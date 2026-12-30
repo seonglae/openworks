@@ -421,7 +421,7 @@ export function NewsletterDistribution({
               <button
                 key={src}
                 onClick={() => onSelectSource(active ? null : src)}
-                title={`${NL_SRC_LABEL[src] ?? src}: ${stats.bySource[src]} letters — click to show only these`}
+                title={`${NL_SRC_LABEL[src] ?? src}: ${stats.bySource[src]} letters. Click to show only these.`}
                 className={`flex items-center gap-1 mono text-[8px] transition-opacity hover:opacity-100 ${
                   active ? "text-ink-2" : "text-ink-3"
                 } ${muted ? "opacity-40" : "opacity-100"}`}

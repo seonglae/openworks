@@ -77,7 +77,7 @@ struct ResearchView: View {
                     Text(inferNote).themeText(.meta).foregroundStyle(Theme.secondary).glassRowLayout()
                 }
                 if !model.loaded {
-                    Section {
+                    ScrollingSection {
                         ForEach((0..<4).map { "skeleton-\($0)" }, id: \.self) { _ in
                             VStack(alignment: .leading, spacing: theme.space(0.75)) {
                                 SkeletonText(width: 0.8)
@@ -94,7 +94,7 @@ struct ResearchView: View {
                     Text(UIText.t("아직 연구가 없어요", "No research projects yet")).themeText(.title).foregroundStyle(Theme.secondary).glassRow().glassRowLayout()
                 }
                 ForEach(model.states.filter { !model.inPhase($0).isEmpty }, id: \.self) { state in
-                    Section {
+                    ScrollingSection {
                         ForEach(Array(model.inPhase(state).enumerated()), id: \.offset) { _, p in
                             Button { opened = ResearchTarget(id: (p["slug"] as? String) ?? "") } label: { row(p) }
                                 .buttonStyle(.plain)
@@ -204,7 +204,7 @@ private struct ResearchDetail: View {
                 }
                 let next = info["next"] as? [String] ?? []
                 if !next.isEmpty {
-                    Section(UIText.t("다음 단계", "Move to")) {
+                    ScrollingSection(UIText.t("다음 단계", "Move to")) {
                         ForEach(next, id: \.self) { state in
                             Button { move(state) } label: {
                                 Label(label(state), systemImage: "arrow.right.circle")
@@ -218,7 +218,7 @@ private struct ResearchDetail: View {
                         }
                     }
                 }
-                Section(UIText.t("공개 범위", "Visibility")) {
+                ScrollingSection(UIText.t("공개 범위", "Visibility")) {
                     Picker(UIText.t("공개 범위", "Visibility"), selection: Binding(
                         get: { (project?["visibility"] as? String) ?? "private" },
                         set: { value in setVisibility(value) }
@@ -232,7 +232,7 @@ private struct ResearchDetail: View {
                     .glassRow().glassRowLayout()
                 }
                 if let total = (files["total"] as? NSNumber)?.intValue, total > 0 {
-                    Section(UIText.t("파일", "Files")) {
+                    ScrollingSection(UIText.t("파일", "Files")) {
                         let byType = (files["byType"] as? [String: Any] ?? [:]).compactMapValues { ($0 as? NSNumber)?.intValue }
                         ForEach(byType.keys.sorted(), id: \.self) { type in
                             LabeledContent(type, value: "\(byType[type] ?? 0)")
@@ -241,7 +241,7 @@ private struct ResearchDetail: View {
                     }
                 }
                 if !papers.isEmpty {
-                    Section(UIText.t("논문", "Papers")) {
+                    ScrollingSection(UIText.t("논문", "Papers")) {
                         ForEach(Array(papers.enumerated()), id: \.offset) { _, paper in
                             let title = (paper["title"] as? String) ?? (paper["arxivId"] as? String) ?? ""
                             Group {
@@ -258,7 +258,7 @@ private struct ResearchDetail: View {
                     }
                 }
                 if !timeline.isEmpty {
-                    Section(UIText.t("지나온 단계", "History")) {
+                    ScrollingSection(UIText.t("지나온 단계", "History")) {
                         ForEach(Array(timeline.enumerated()), id: \.offset) { _, entry in
                             HStack(alignment: .firstTextBaseline) {
                                 Text(label((entry["state"] as? String) ?? "")).themeText(.meta)

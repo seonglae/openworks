@@ -47,3 +47,41 @@ export function stripTrackingFromText(text: string): string {
     return stripTrackingParams(url) + match.slice(url.length);
   });
 }
+
+// Treat literal spans as indivisible, both when editing prose and when fitting
+// a caption. A second currency amount is not the end of an inline equation.
+const literal =
+  /```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([^\n]*?\\\)|\$(?!\s)[^$\n]*?(?<!\s)\$(?!\d)|https?:\/\/[^\s<>"']+/g;
+
+export function shorten(text: string, max: number): string {
+  if (max <= 0) return "";
+  if (text.length <= max) return text;
+  let cut = truncateSafe(text, max - 1);
+  for (const span of text.matchAll(literal)) {
+    if (span.index! >= cut.length) break;
+    if (span.index! + span[0].length > cut.length) cut = cut.slice(0, span.index);
+  }
+  // A period or a space inside a formula is not a sentence or word boundary.
+  const prose = cut.replace(literal, (part) => "x".repeat(part.length));
+  const sentence = prose.match(/^.*[.!?。！？](?=\s|$)/s)?.[0];
+  if (sentence && sentence.length > max / 3) return cut.slice(0, sentence.length);
+  const end = /[\s,.:;!?。！？]/.test(text[cut.length]) ? cut.length : prose.search(/\s+\S*$/);
+  return (end < 0 ? cut : cut.slice(0, end)).trimEnd() + "…";
+}
+
+export function plainDashes(text: string): string {
+  if (!/[\u2012-\u2015]/.test(text)) return text;
+  const separator = /[가-힣]/.test(text) ? "~" : "-";
+  // Match protected spans first so their punctuation never reaches a rewrite.
+  const tokens = new RegExp(literal.source + /|[ \t]*([\u2012-\u2015]+)[ \t]*/.source, "g");
+  return text.replace(tokens, (match, dash: string | undefined, offset: number) => {
+    if (!dash) return match;
+    const prefix = text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset);
+    if (/^[>\s]*$/.test(prefix)) return match;
+    if (/\d%?p?$/.test(prefix) && /^[$€£₩]?\d/.test(text.slice(offset + match.length))) return separator;
+    if (match === dash && !/[\u2014\u2015]/.test(dash)) return "-";
+    const label = prefix.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "");
+    if (/^\s/.test(match) && label.length <= 60 && !/[.!?:]|[다요고며만서]$/.test(label)) return ": ";
+    return ", ";
+  });
+}

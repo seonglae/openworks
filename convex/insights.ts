@@ -1,3 +1,4 @@
+import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { mutation, query, internalQuery, internalMutation } from "./_generated/server";
@@ -307,6 +308,9 @@ export const completeEnrich = mutation({
     await requireOwner(ctx, args.serviceKey);
     const { id, serviceKey: _sk, text, ...fields } = args;
     const patch: Record<string, unknown> = { ...fields, status: "suggested", rejectReason: undefined };
+    for (const field of ["interpretation", "evaluation", "tags", "notionContent", "notionReason", "source"] as const) {
+      if (fields[field] !== undefined) patch[field] = plain(fields[field]);
+    }
     const incoming = typeof text === "string" ? text.trim() : "";
     if (incoming) {
       const row = await ctx.db.get(id);

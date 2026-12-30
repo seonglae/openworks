@@ -108,6 +108,42 @@ item on **Summary** at the top of its tab. Collapse it to return to the list.
 In Settings, **Display language** changes the controls between English and
 Korean. **Output language** controls what agents write on future runs.
 
+The main worker asks agents to avoid em and en dashes. Before saving
+their prose, Openworks replaces these dashes with commas, colons, hyphens
+or tildes. This includes summaries, captions, chat replies and the
+details agents add in Vocab and Insights. Paper titles, code, formulas
+and URLs keep their punctuation.
+
+For an article or a story in a newsletter, the agent tries to read the
+original page. If it cannot open the page, look in the summary for what
+it could read. If you paste an article, the agent uses the whole paste
+for the summary. It can look up the page for its address and pictures.
+
+A story can include up to two pictures and a **Takeaway** about why it
+matters. The takeaway stays with the story. It does not create a note
+in Insights. Openworks checks pictures after saving the text. Most load
+from the publisher. Openworks saves a copy when it detects a link that
+will expire. If a picture fails to load, you can still read the text.
+
+To look for pictures on older items, run this from the checkout root.
+It queues up to ten unchecked articles or newsletters, newest first.
+It skips archived items.
+
+```bash
+npx convex run figures:backfillStories '{"limit":10}'
+```
+
+To try again for stories with no pictures, replace `<job ID>` with the
+item ID from the link and run this command.
+
+```bash
+npx convex run figures:recheck '{"jobId":"<job ID>"}'
+```
+
+To check every story in the item, add `"all":true` to the same object.
+This clears existing pictures first. A picture may disappear if its
+source is no longer available.
+
 ## Suggested Notion edits
 
 [Connect Notion first](/docs/configuration/#connectors) and give the
@@ -117,10 +153,15 @@ When an agent summarizes a newsletter, it can suggest text to add to a
 matching Notion page. An agent can also suggest where to file a quote or
 note from Insights. If no page fits, there may be no edit to review.
 
-The Feed shows up to two pending edits per item. Open the item and choose
+The Feed shows up to two pending edits per item. An illustrated story
+with a labelled summary shows one. Open the item and choose
 **Suggestion** to see all its edits, the destination pages and any surrounding
 text. You can also review a proposed placement by expanding the note in
 **Insights**.
+
+Openworks also replaces long dashes before saving a suggested Notion
+edit. Check the preview, especially for quotes. Notion receives the
+punctuation you see there.
 
 Choose **Apply** in the Feed, **Approve** on the item or **Place** in Insights.
 Openworks inserts the proposed text after the matching passage. If it cannot

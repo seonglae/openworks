@@ -27,7 +27,11 @@ final class ScreenTourTests: XCTestCase {
                 capture("\(kind)-statistics", "stats.loaded")
                 tap("stats.close")
                 tap("jobs.row.sample-\(kind)-0")
-                capture("\(kind)-detail", "suggestion.apply")
+                capture("\(kind)-detail", app.staticTexts["Observations and next steps"])
+                XCTAssertFalse(app.staticTexts[language == "en" ? "Source" : "원본"].exists)
+                if kind != "paper" {
+                    reveal(app.staticTexts[language == "en" ? "Takeaway" : "통찰"])
+                }
                 tap("suggestion.apply")
                 capture("\(kind)-applied", "suggestion.applied")
                 XCTAssertTrue(element("suggestion.link").exists)

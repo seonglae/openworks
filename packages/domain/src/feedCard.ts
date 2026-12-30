@@ -1,4 +1,4 @@
-import type { UiLanguage } from "./uiText.ts";
+import { UI_LABELS, type UiLanguage } from "./uiText.ts";
 
 // A feed card's composition, decided by the server so the phone can take a new
 // order, label, colour or line limit without a release. The phone draws each
@@ -34,6 +34,7 @@ export type CardSource = {
   lines?: string[];
   notion?: number;
   figure?: { url: string; caption?: string; width?: number; height?: number };
+  insight?: string;
   formula?: string;
   formulaNote?: string;
   roles?: Partial<Record<RoleKey, string>>;
@@ -54,7 +55,7 @@ const ROLES: { key: Exclude<RoleKey, "observation">; color: string; label: Recor
   { key: "motivation", color: "#DE9818", label: { ko: "동기", en: "Motivation" } },
   { key: "solution", color: "#1A9684", label: { ko: "방법", en: "Method" } },
   { key: "result", color: "#68AA34", label: { ko: "결과", en: "Result" } },
-  { key: "insight", color: "#E0457B", label: { ko: "통찰", en: "Takeaway" } },
+  { key: "insight", color: "#E0457B", label: UI_LABELS.takeaway },
 ];
 
 // A role is read whole, wrapping as it needs. A number rather than "no limit"
@@ -62,6 +63,71 @@ const ROLES: { key: Exclude<RoleKey, "observation">; color: string; label: Recor
 // one sentence runs this long on a phone.
 const ROLE_LINES = 12;
 const TEXT_LINES = 12;
+
+const sections = [UI_LABELS.research, UI_LABELS.industry, UI_LABELS.science];
+const argument = [UI_LABELS.claim, UI_LABELS.evidence, UI_LABELS.meaning];
+const colors = ["#4F7CC4", "#DE9818", "#68AA34"];
+
+function emptySection(text: string) {
+  const bare = text.replace(/[.!。]+$/, "").trim();
+  if (!bare) return true;
+  const english = bare.replace(/ (?:today|(?:in )?this (?:week|edition|issue))$/i, "");
+  if (
+    /^(?:there (?:is|was) )?nothing(?: new| notable| of note| to report| to highlight)?(?: (?:in|for) (?:research|science|industry))?$/i.test(
+      english,
+    ) ||
+    /^(?:there (?:are|were) )?no (?:notable |new )?(?:(?:research|industry|science) )?(?:updates|items|news|stories)$/i.test(
+      english,
+    )
+  )
+    return true;
+  // A negative result, or an update followed by "nothing else", is still news.
+  if (
+    !/\d|(?:[며고]|으나|지만),?\s/.test(bare) &&
+    (/(?:^|(?:연구|산업|과학|해당|소식|뉴스|기사|분야|항목|내용|사항|동향|이슈|카테고리|research|industry|science)(?:이|가|은|는|도|에|에는|에서)?\s*(?:따로 |뚜렷하게 )?)없(?:음|습니다|다|었다|었습니다|었음)$/i.test(
+      bare,
+    ) ||
+      /^이번 (?:호|이슈).*(?:포함|소개|발표|공개)되지 않았(?:다|습니다)$/.test(bare))
+  )
+    return true;
+  return false;
+}
+
+type Labelled = Extract<CardBlock, { type: "roles" }>["items"];
+function storyLines(item: CardSource, lang: UiLanguage, labels?: { en: string; ko: string }[]) {
+  const items: Labelled = [];
+  labels?.forEach((label, i) => {
+    const raw = item.lines?.[i] ?? "";
+    const text =
+      item.subtitle === "Newsletter"
+        ? raw.replace(/^\s*(?:research|industry|science|연구|산업|과학)\s*[:：]\s*/i, "").trim()
+        : raw.trim();
+    if (!emptySection(text)) items.push({ text, label: label[lang], color: colors[i], lines: ROLE_LINES });
+  });
+  const takeaway = item.insight?.trim();
+  if (takeaway) items.push({ text: takeaway, label: UI_LABELS.takeaway[lang], color: "#E0457B", lines: ROLE_LINES });
+  return items;
+}
+
+// Older phones only understand line limits. Estimate the room left beside
+// the controls and a 220 point image, letting short lines lend space to long ones.
+function fitIllustration(item: CardSource, items: Labelled, edits: number) {
+  function rows(text: string, columns: number) {
+    let width = 0;
+    for (const char of text) width += /[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(char) ? 1 : 0.55;
+    return Math.max(1, Math.ceil(width / columns));
+  }
+  const caption = item.visualCaption || item.figure?.caption;
+  const titleHeight = 30 * rows(item.title, 17);
+  const captionHeight = caption ? 16 + 17 * rows(caption, 36) : 0;
+  const free = 774 - 146 - 244 - titleHeight - captionHeight - (edits ? 56 : 0);
+  const heights = items.map((line) => rows(line.text, 30));
+  let limit = ROLE_LINES;
+  while (limit > 2 && heights.reduce((sum, h) => sum + 5 + 17 * Math.min(h, limit), 0) > free) limit--;
+  items.forEach((line) => {
+    line.lines = limit;
+  });
+}
 
 // A picture keeps its own shape and size: a frame forced wide whenever a card
 // had edits shrank tall figures and screenshots to a strip no one could read.
@@ -95,8 +161,12 @@ export function feedCard(item: CardSource, lang: UiLanguage, imageHeight = IMAGE
   const lines = item.lines ?? [];
   const isPaper = item.subtitle === "Paper";
   const roles = ROLES.filter((r) => item.roles?.[r.key]);
-  // A paper's role lines take the room of one edit on a phone screen.
-  const show = item.place ? 1 : Math.min(item.notion ?? 0, roles.length ? 1 : 2);
+  const newsletter = item.kind === "job" && item.subtitle === "Newsletter";
+  const article = item.kind === "job" && item.subtitle === "Article";
+  const labels = newsletter ? sections : article && item.figure && lines.length === 3 ? argument : undefined;
+  const story = newsletter || article ? storyLines(item, lang, labels) : [];
+  const compact = roles.length > 0 || (item.figure && story.length > 0);
+  const show = item.place ? 1 : Math.min(item.notion ?? 0, compact ? 1 : 2);
   const blocks: CardBlock[] = [{ type: "header", title: item.title, lines: TEXT_LINES }];
 
   if (item.figure) {
@@ -131,9 +201,13 @@ export function feedCard(item: CardSource, lang: UiLanguage, imageHeight = IMAGE
     });
   } else if (isPaper && show > 0 && lines.length > 1) {
     blocks.push({ type: "text", text: lines[1], lines: TEXT_LINES, style: "subheadline" });
-  } else if (!isPaper && !item.insightId && show > 0) {
-    for (const line of lines.slice(0, 3))
+  } else if (!isPaper && !labels && !item.insightId) {
+    for (const line of lines.slice(0, show ? 3 : 4))
       blocks.push({ type: "text", text: line, lines: TEXT_LINES, style: "subheadline" });
+  }
+  if (story.length) blocks.push({ type: "roles", items: story });
+  if (item.figure) {
+    for (const block of blocks) if (block.type === "roles") fitIllustration(item, block.items, show);
   }
   if (item.insightId && lines.length > 1) blocks.push({ type: "quote", text: lines[1], lines: TEXT_LINES });
 
@@ -147,7 +221,7 @@ export function feedCard(item: CardSource, lang: UiLanguage, imageHeight = IMAGE
       maxLines: 4,
       ...(total > show ? { more: t.more(total - show) } : {}),
     });
-  } else {
+  } else if (isPaper || item.insightId) {
     for (const line of lines.slice(0, isPaper ? 2 : 4))
       blocks.push({ type: "text", text: line, lines: TEXT_LINES, style: "subheadline" });
   }

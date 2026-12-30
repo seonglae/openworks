@@ -151,7 +151,7 @@ function Value({ label, value }: { label: string; value?: JsonValue }) {
     <div>
       <h4 className="label mb-1">{label}</h4>
       <pre className="mono whitespace-pre-wrap break-words text-[12px] text-ink-2">
-        {value === undefined ? "—" : typeof value === "string" ? value : JSON.stringify(value, null, 2)}
+        {value === undefined ? "-" : typeof value === "string" ? value : JSON.stringify(value, null, 2)}
       </pre>
     </div>
   );

@@ -12,12 +12,19 @@ as new summaries arrive. You cannot hide this tab in the web app yet.
   short summary (`tldr`). You see up to three lines. Choose **Open** to
   read the full item in its tab. **Original** opens the source when there
   is a URL.
+- Newsletters group the news under **Research**, **Industry** and
+  **Science**. Empty sections stay hidden. An illustrated article can
+  show **Claim**, **Evidence** and **So what**.
+- Look for a picture and a **Takeaway** from a story. The caption may
+  be shorter here. Select the picture to open it in a new browser tab.
+  Choose **Open** for the full caption and any other pictures.
 - An [insight](/docs/everyday/#insights) appears when its status is
   `suggested`, even if the agent found no Notion page for it. **Open**
   takes you to Insights.
-- For a job, you can review up to two suggested edits at a time. Open
-  the item for the rest. Use the check to **Apply** or the cross to
-  **Reject** and choose a reason. See [Suggested Notion edits](/docs/intake/#suggested-notion-edits)
+- You can review up to two suggested edits at a time. A picture and
+  labelled summary leave room for one. Open the item for the rest.
+  Use the check to **Apply** or the cross to **Reject** and choose a
+  reason. See [Suggested Notion edits](/docs/intake/#suggested-notion-edits)
   for setup and retries.
 
 ## Clear the Feed
@@ -33,7 +40,11 @@ The [iPhone app](/docs/iphone/) requests eight items first, then batches
 of 12. It shuffles each batch. Pull down to reshuffle.
 Returning after more than ten minutes in the background also reshuffles
 the Feed. A paper shows up to two summary lines. When edits need space,
-you may see only the second line. Tap the job to read more.
+you may see only the second line. Long cards show less text to keep
+the controls in reach. Tap the job to read more.
+
+Tap a picture to see it full screen. Pinch to zoom. Tap again to close.
+Pictures can arrive after the text. Pull down to check again.
 
 When the phone finds no more edits after you apply or reject one in Feed,
 it archives that job automatically. If the phone cannot load the remaining

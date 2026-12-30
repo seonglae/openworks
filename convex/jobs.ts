@@ -1,3 +1,4 @@
+import { plain } from "./lib/plain";
 import {
   canClaim,
   claimFields,
@@ -19,7 +20,7 @@ import { fanOutJobSummarized } from "./agentTriggers";
 import { truncateSafe } from "@openworks/core";
 import { JOB_STATUSES, JOB_TYPES, isTerminalJobStatus } from "@openworks/domain";
 import { literals } from "./validators";
-import { syncSummaryAggregates } from "./summaryAggregates";
+import { removeSummary, syncSummaryAggregates } from "./summaryAggregates";
 
 const JOB_TYPE = literals(JOB_TYPES);
 const JOB_STATUS = literals(JOB_STATUSES);
@@ -256,7 +257,10 @@ async function clearJobOutput(ctx: MutationCtx, jobId: Id<"jobs">) {
       .query(table)
       .withIndex("by_jobId", (q) => q.eq("jobId", jobId))
       .collect();
-    for (const row of rows) await ctx.db.delete(row._id);
+    for (const row of rows) {
+      if ("summary" in row) await removeSummary(ctx, row);
+      else await ctx.db.delete(row._id);
+    }
   }
   await syncSummaryAggregates(ctx, jobId);
 }
@@ -337,7 +341,7 @@ export const finishClosedPR = mutation({
     const job = await ctx.db.get(args.jobId);
     if (!job || job.type !== "pr-fix" || !activeJob(job) || !(await ownsClaim(ctx, job, args))) return;
     const now = Date.now();
-    await ctx.db.insert("chats", { jobId: job._id, role: "assistant", content: args.content, createdAt: now });
+    await ctx.db.insert("chats", { jobId: job._id, role: "assistant", content: plain(args.content), createdAt: now });
     await ctx.db.patch(job._id, { status: "done", ...resetJobFields, summarizingCompletedAt: now });
     await fanOutJobSummarized(ctx, job, "done");
   },
@@ -442,7 +446,8 @@ export const updateTitle = mutation({
   args: { jobId: v.id("jobs"), title: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.jobId, { title: args.title });
+    const job = await ctx.db.get(args.jobId);
+    await ctx.db.patch(args.jobId, { title: job?.type === "paper" ? args.title : plain(args.title) });
   },
 });
 
@@ -450,7 +455,7 @@ export const setTldr = mutation({
   args: { jobId: v.id("jobs"), tldr: v.array(v.string()), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.jobId, { tldr: args.tldr, tldrPending: false });
+    await ctx.db.patch(args.jobId, { tldr: plain(args.tldr), tldrPending: false });
   },
 });
 
@@ -961,7 +966,7 @@ export const retryArxivPapersWithoutContent = mutation({
         .query("summaries")
         .withIndex("by_jobId", (q) => q.eq("jobId", j._id))
         .collect();
-      for (const s of sums) await ctx.db.delete(s._id);
+      for (const s of sums) await removeSummary(ctx, s);
       const sugs = await ctx.db
         .query("suggestions")
         .withIndex("by_jobId", (q) => q.eq("jobId", j._id))
@@ -1157,7 +1162,7 @@ export const remove = mutation({
       .query("summaries")
       .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
       .collect();
-    for (const s of summaries) await ctx.db.delete(s._id);
+    for (const s of summaries) await removeSummary(ctx, s);
     // Delete associated suggestions
     const suggestions = await ctx.db
       .query("suggestions")

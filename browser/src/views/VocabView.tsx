@@ -273,7 +273,7 @@ export function VocabView({ focusId }: { focusId?: string | null }) {
         <textarea
           className={`${field} w-full resize-none mt-2`}
           rows={4}
-          placeholder={"one per line — just English (auto-fills), or  en | jp | meaning"}
+          placeholder={"Enter one per line. Use English for autofill, or en | jp | meaning"}
           value={bulk}
           onChange={(e) => setBulk(e.target.value)}
         />
@@ -295,7 +295,7 @@ export function VocabView({ focusId }: { focusId?: string | null }) {
         </summary>
         <input
           className={`${field} w-full mt-2`}
-          placeholder="Notion page or database UUID — a page pulls in every database inside it"
+          placeholder="Notion page or database UUID. A page includes all its databases."
           value={notionPage}
           onChange={(e) => setNotionPage(e.target.value)}
         />

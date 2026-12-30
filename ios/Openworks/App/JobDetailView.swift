@@ -90,6 +90,7 @@ struct JobDetailView: View {
     @StateObject private var model = JobDetailModel()
     @EnvironmentObject private var shell: Shell
     @Environment(\.dismiss) private var dismiss
+    @State private var zoomed: ZoomTarget?
 
     var body: some View {
         List {
@@ -110,6 +111,7 @@ struct JobDetailView: View {
             }
         }
         .liquidList()
+        .fullScreenCover(item: $zoomed) { PhotoViewer(url: $0.url) }
         .accessibilityIdentifier("job.detail.scroll")
         .liquidRefreshable { await model.load(jobId: jobId) }
         .navigationTitle(UIText.t("요약", "Summary"))
@@ -120,7 +122,7 @@ struct JobDetailView: View {
     }
 
     private var sourceSection: some View {
-        Section {
+        Group {
             if let job = model.job { header(job) }
             else if model.loading {
                 VStack(alignment: .leading, spacing: theme.space(1.5)) {
@@ -136,11 +138,11 @@ struct JobDetailView: View {
                     .glassRow()
                     .glassRowLayout()
             }
-        } header: { sectionHeader(UIText.t("원본", "Source")) }
+        }
     }
 
     private var summarySection: some View {
-        Section {
+        Group {
             if model.summaries.isEmpty && model.error == nil {
                 if model.loading {
                     VStack(alignment: .leading, spacing: theme.space(2)) {
@@ -159,7 +161,7 @@ struct JobDetailView: View {
                         .glassRowLayout()
                 }
             }
-        } header: { sectionHeader(UIText.t("요약", "Summary")) }
+        }
     }
 
     private var suggestionEmpty: String {
@@ -170,7 +172,7 @@ struct JobDetailView: View {
     }
 
     private var suggestionSection: some View {
-        Section {
+        ScrollingSection {
             if model.job?["notionPush"] as? String == "failed" {
                 if let note = model.job?["notionPushNote"] as? String {
                     Text(note).themeText(.meta).foregroundStyle(Theme.failure).glassRow().glassRowLayout()
@@ -251,6 +253,9 @@ struct JobDetailView: View {
         VStack(alignment: .leading, spacing: theme.space(2)) {
             Text((s["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UIText.t("항목 \(index + 1)", "Item \(index + 1)"))
                 .themeText(.title)
+            ForEach(StoryPicture.pictures(in: s)) { picture in
+                StoryPictureView(picture: picture, zoomed: $zoomed)
+            }
             if let category = s["category"] as? String, !category.isEmpty {
                 Text(category).themeText(.meta).foregroundStyle(Theme.accent)
             }
@@ -277,6 +282,15 @@ struct JobDetailView: View {
                 RichText(source: summary)
             }
 
+            if let insight = (s["insight"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !insight.isEmpty {
+                VStack(alignment: .leading, spacing: theme.space(1)) {
+                    Text(UIText.t("통찰", "Takeaway")).themeText(.meta).foregroundStyle(Theme.accent)
+                    RichText(source: insight)
+                }
+                .padding(.leading, theme.space(3))
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.accent).frame(width: 2) }
+            }
+
             if let keywords = s["keywords"] as? [String], !keywords.isEmpty {
                 KeywordRow(keywords: keywords)
             }
@@ -285,14 +299,16 @@ struct JobDetailView: View {
                 VStack(alignment: .leading, spacing: theme.space(0.75)) {
                     Text(UIText.t("선행 연구", "Prior work")).themeText(.meta).foregroundStyle(Theme.secondary)
                     ForEach(priorWork.indices, id: \.self) { i in
-                        Text("\((priorWork[i]["citation"] as? String) ?? "") — \((priorWork[i]["relation"] as? String) ?? "")")
-                            .themeText(.meta)
-                            .foregroundStyle(Theme.secondary)
+                        VStack(alignment: .leading, spacing: theme.space(0.5)) {
+                            Text(priorWork[i]["citation"] as? String ?? "").themeText(.meta).fontWeight(.medium)
+                            RichText(source: priorWork[i]["relation"] as? String ?? "", style: .meta)
+                                .foregroundStyle(Theme.secondary)
+                        }
                     }
                 }
             }
 
-            if let url = s["url"] as? String, !url.isEmpty, let link = URL(string: url) {
+            if let link = jobLink(s), !sameSource(link, model.job.flatMap(jobLink)) {
                 LinkRow(url: link)
             }
         }
@@ -363,25 +379,35 @@ struct LinkRow: View {
     @Environment(\.appearanceTokens) private var theme
     let url: URL
 
-    private var host: String {
-        (url.host ?? url.absoluteString).replacingOccurrences(of: "www.", with: "")
-    }
-
-    private var trailing: String? {
-        var rest = url.path
-        if let query = url.query, !query.isEmpty { rest += "?" + query }
-        return rest.isEmpty || rest == "/" ? nil : rest
-    }
-
     var body: some View {
         Link(destination: url) {
-            VStack(alignment: .leading, spacing: theme.space(0.25)) {
-                Text(host).themeText(.meta).underline()
-                if let trailing {
-                    Text(trailing).themeText(.meta).lineLimit(2).truncationMode(.middle)
-                }
+            HStack(spacing: theme.space(1)) {
+                Text(sourceName(url)).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "arrow.up.right").imageScale(.small).accessibilityHidden(true)
             }
+            .themeText(.meta)
         }
         .foregroundStyle(Theme.link)
     }
+}
+
+func sourceName(_ url: URL) -> String {
+    let host = (url.host ?? url.absoluteString).lowercased().replacingOccurrences(of: #"^www\."#, with: "", options: .regularExpression)
+    let parts = url.pathComponents.dropFirst()
+    if host == "arxiv.org", parts.count > 1, let kind = parts.first, ["abs", "pdf", "html"].contains(kind) {
+        let id = parts.dropFirst().joined(separator: "/").replacingOccurrences(of: #"(v\d+)?(\.pdf)?$"#, with: "", options: .regularExpression)
+        return "arXiv \(id)"
+    }
+    if let site = ["github.com": "GitHub", "huggingface.co": "Hugging Face"][host], parts.count >= 2 {
+        return site + " " + parts.prefix(2).joined(separator: "/")
+    }
+    return host
+}
+
+func sameSource(_ link: URL, _ job: URL?) -> Bool {
+    guard let job else { return false }
+    // Stories on the same site can have identical labels and distinct URLs.
+    if link == job { return true }
+    let name = sourceName(link)
+    return name.hasPrefix("arXiv ") && sourceName(job) == name
 }

@@ -93,10 +93,10 @@ private struct AppTabs: View {
     private var more: some View {
         NavigationStack {
             List {
-                Section(UIText.t("목록", "Lists")) {
+                ScrollingSection(UIText.t("목록", "Lists")) {
                     ForEach(visible, id: \.self) { row($0) }
                 }
-                Section(UIText.t("기타", "More")) {
+                ScrollingSection(UIText.t("기타", "More")) {
                     ForEach(["dashboard", "mailbox", "drawings", "search", "settings"], id: \.self) { row($0) }
                 }
             }

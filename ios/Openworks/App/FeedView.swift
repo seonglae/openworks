@@ -319,29 +319,14 @@ private struct ReelPage: View {
                 Text(title)
                     .themeText(.heading, design: .serif)
                     .multilineTextAlignment(.center)
-                    .lineLimit(lines)
+                    .lineLimit(edits == 0 ? min(2, lines) : lines)
             }
             .frame(maxWidth: .infinity)
         case let .figure(url, width, height, caption, minRatio, maxRatio):
             let ratio = max(minRatio, min(maxRatio, (width ?? 16) / max(height ?? 9, 1)))
-            AsyncImage(url: url) { picture in
-                picture.resizable().scaledToFit()
-            } placeholder: {
-                Skeleton()
-            }
-            .aspectRatio(ratio, contentMode: .fit)
-            .frame(maxWidth: .infinity, minHeight: 220)
-            .padding(theme.space(1))
-            .background(Color.white)
-            .padding(.horizontal, -theme.space(5))
-            .contentShape(Rectangle())
-            .onTapGesture { zoomed = ZoomTarget(url: url) }
-            if let caption {
-                RichText(source: caption, style: .meta)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .layoutPriority(1)
-            }
+            StoryPictureView(picture: StoryPicture(url: url, caption: caption, ratio: ratio),
+                             compact: true, tight: edits == 0, zoomed: $zoomed)
+                .padding(.horizontal, -theme.space(3))
         case let .image(url, height):
             if height > 0 {
                 // The whole screenshot, taking the room the text leaves, rather than its top cropped into a strip.
@@ -389,7 +374,7 @@ private struct ReelPage: View {
                             .padding(.horizontal, theme.space(1.25)).padding(.vertical, theme.space(0.5))
                             .background(role.color.opacity(0.15), in: RoundedRectangle(cornerRadius: theme.value("radiusSmall")))
                             .foregroundStyle(role.color)
-                        Text(.init(role.text)).themeText(.meta).lineLimit(role.lines)
+                        Text(.init(role.text)).themeText(.meta).lineLimit(edits == 0 ? min(2, role.lines) : role.lines)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -402,7 +387,7 @@ private struct ReelPage: View {
                 .overlay(alignment: .leading) { Rectangle().fill(Color.secondary.opacity(0.3)).frame(width: 2) }
                 .frame(maxWidth: .infinity, alignment: .leading)
         case let .text(text, lines, subheadline):
-            Text(.init(text)).themeText(subheadline ? .title : .body).lineLimit(lines)
+            Text(.init(text)).themeText(subheadline ? .title : .body).lineLimit(edits == 0 ? min(2, lines) : lines)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
@@ -478,20 +463,8 @@ private struct ReelPage: View {
     private var visual: some View {
         if let figure = item.figure {
             let ratio = max(diffCount > 0 ? 2.2 : 1.3, min(3.2, (figure.width ?? 16) / max(figure.height ?? 9, 1)))
-            AsyncImage(url: figure.url) { picture in
-                picture.resizable().scaledToFit()
-            } placeholder: {
-                Skeleton()
-            }
-            .aspectRatio(ratio, contentMode: .fit)
-            .frame(maxWidth: .infinity)
-            .padding(theme.space(2))
-            .background(Color.white, in: RoundedRectangle(cornerRadius: theme.value("radiusCard"), style: .continuous))
-            if let caption = item.visualCaption ?? figure.caption {
-                RichText(source: caption, style: .meta)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            let picture = StoryPicture(url: figure.url, caption: item.visualCaption ?? figure.caption, ratio: ratio)
+            StoryPictureView(picture: picture, compact: true, zoomed: $zoomed)
         } else if let image = item.image {
             AsyncImage(url: image) { phase in
                 if let picture = phase.image {
@@ -725,13 +698,74 @@ private struct PlayerLayerView: UIViewRepresentable {
     }
 }
 
-private struct ZoomTarget: Identifiable {
+struct StoryPicture: Identifiable {
+    let url: URL
+    let caption: String?
+    let ratio: Double?
+    var id: String { url.absoluteString }
+
+    static func pictures(in summary: [String: Any]) -> [StoryPicture] {
+        let figures = summary["figures"] as? [[String: Any]] ?? []
+        return figures.compactMap { row in
+            guard let address = row["url"] as? String, let url = URL(string: address),
+                  ["https", "http"].contains(url.scheme ?? "") || (DemoMode.isEnabled && url.isFileURL) else { return nil }
+            let width = (row["width"] as? NSNumber)?.doubleValue ?? 0
+            let height = (row["height"] as? NSNumber)?.doubleValue ?? 0
+            let caption = (row["caption"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return StoryPicture(url: url, caption: caption.isEmpty ? nil : caption,
+                                ratio: width > 0 && height > 0 ? width / height : nil)
+        }
+    }
+}
+
+struct StoryPictureView: View {
+    let picture: StoryPicture
+    var compact = false
+    var tight = false
+    @Binding var zoomed: ZoomTarget?
+    @State private var attempt = 0
+
+    private var heightLimit: CGFloat? { compact ? (tight ? 140 : 260) : nil }
+
+    // Paging can cancel an image request as its row moves on and off screen.
+    static func shouldRetry(_ error: Error?, attempt: Int) -> Bool {
+        (error as? URLError)?.code == .cancelled && attempt < 2
+    }
+
+    var body: some View {
+        AsyncImage(url: picture.url) { phase in
+            if let image = phase.image {
+                VStack(alignment: .leading) {
+                    image.resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: heightLimit)
+                        .background(Color.white)
+                        .contentShape(Rectangle())
+                        .onTapGesture { zoomed = ZoomTarget(url: picture.url) }
+                    if let caption = picture.caption {
+                        RichText(source: caption, style: .meta)
+                            .lineLimit(compact ? (tight ? 1 : 2) : nil)
+                    }
+                }
+            } else if phase.error == nil || Self.shouldRetry(phase.error, attempt: attempt) {
+                Skeleton()
+                    .aspectRatio(picture.ratio ?? 1.6, contentMode: .fit)
+                    .frame(maxHeight: heightLimit)
+                    .task(id: phase.error != nil) {
+                        if phase.error != nil && !Task.isCancelled { attempt += 1 }
+                    }
+            }
+        }
+        .id(attempt)
+    }
+}
+
+struct ZoomTarget: Identifiable {
     let url: URL
     var id: String { url.absoluteString }
 }
 
 // A feed picture at full screen: pinch to zoom, tap or the button to close.
-private struct PhotoViewer: View {
+struct PhotoViewer: View {
     @Environment(\.dismiss) private var dismiss
     let url: URL
     @State private var scale: CGFloat = 1

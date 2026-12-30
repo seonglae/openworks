@@ -67,6 +67,10 @@ Expand an entry to read its interpretation, evaluation, tags and any
 source the agent recognized. Check the wording before using a quote.
 The agent can make small corrections. For an error, choose **Retry**.
 If the agent suggests a Notion page, [review the placement](/docs/intake/#suggested-notion-edits).
+Before you choose **Place**, compare the preview with the saved quote.
+Openworks can replace a long dash with a comma or colon in the Notion
+copy while keeping the dash in Insights.
+
 Set `NOTION_INSIGHTS_ROOT` on the worker to tell the agent which page
 to search under.
 

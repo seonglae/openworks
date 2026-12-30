@@ -226,7 +226,7 @@ struct AuthorsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .glassRow().glassRowLayout()
                 }
-                Section {
+                ScrollingSection {
                     let repeated = namesakes
                     ForEach(Array(model.rows.enumerated()), id: \.element.id) { i, row in
                         AuthorCard(rank: i + 1, row: row, position: model.position, metric: model.metric,

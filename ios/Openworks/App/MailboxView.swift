@@ -112,7 +112,7 @@ struct MailboxView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .glassRow().glassRowLayout()
                 }
-                Section {
+                ScrollingSection {
                     if model.loading {
                         ForEach(0..<4, id: \.self) { _ in
                             HStack(alignment: .firstTextBaseline, spacing: theme.value("rowGap")) {

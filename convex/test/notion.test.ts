@@ -3,7 +3,7 @@ import { api } from "../_generated/api";
 import { auth, withConvex } from "./harness.setup.ts";
 import { anchorNeedle, blockSearchText, resolveAnchorIndex } from "../notion";
 
-describe("links after applying a Notion edit", () => {
+describe("applying a Notion edit", () => {
   beforeEach(() => {
     vi.stubEnv("NOTION_TOKEN", "test-token");
     vi.stubGlobal(
@@ -56,6 +56,30 @@ describe("links after applying a Notion edit", () => {
       url: "https://www.notion.so/page2",
     });
     expect((await t.run((ctx) => ctx.db.get(insightId)))?.status).toBe("placed");
+  });
+
+  it("places the punctuation shown in the Feed and keeps the saved quote in Insights", async () => {
+    const t = withConvex();
+    const raw = "Field notes \u2014 the river rose";
+    const { ids } = await t.mutation(api.insights.add, { ...auth, raw, returnIds: true });
+    const [insightId] = ids!;
+    await t.mutation(api.insights.completeEnrich, {
+      ...auth,
+      id: insightId,
+      text: raw,
+      notionPageId: "page-3",
+      notionContent: `> ${raw}\n\u2014 Author`,
+    });
+    const { items } = await t.query(api.feed.list, auth);
+    expect(items[0].place?.content).toBe("> Field notes: the river rose\n\u2014 Author");
+
+    await t.action(api.notion.placeInsight, { ...auth, insightId });
+    const [, request] = vi.mocked(fetch).mock.calls[0];
+    expect(JSON.parse(String(request?.body)).children).toMatchObject([
+      { quote: { rich_text: [{ text: { content: "Field notes: the river rose" } }] } },
+      { paragraph: { rich_text: [{ text: { content: "\u2014 Author" } }] } },
+    ]);
+    expect((await t.query(api.insights.list, auth))[0].text).toBe(raw);
   });
 });
 

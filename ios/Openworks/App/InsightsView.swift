@@ -338,7 +338,7 @@ struct InsightsView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .glassRow().glassRowLayout()
                 }
-                Section {
+                ScrollingSection {
                     if !model.loaded || (model.loading && model.rows.isEmpty) {
                         ForEach(0..<5, id: \.self) { _ in
                             ContentRowSkeleton(badge: model.filter != nil && model.filter != "suggested", chevron: true,
@@ -551,11 +551,11 @@ private struct InsightCard: View {
             }
             if let source = row.source {
                 if let link = row.sourceUrl {
-                    Link("— " + source, destination: link)
+                    Link(source, destination: link)
                         .themeText(.meta, design: .monospaced)
                         .foregroundStyle(Theme.link)
                 } else {
-                    Text("— " + source).themeText(.meta, design: .monospaced).foregroundStyle(Theme.secondary)
+                    Text(source).themeText(.meta, design: .monospaced).foregroundStyle(Theme.secondary)
                 }
             }
             if let interpretation = row.interpretation {

@@ -3,11 +3,35 @@
 // jobs.ts can call it without an import cycle.
 
 import { v } from "convex/values";
-import type { Id } from "./_generated/dataModel";
+import { shorten } from "@openworks/core";
+import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx } from "./_generated/server";
 import { requireOwner } from "./auth";
 import { JOB_TYPES } from "@openworks/domain";
 import { literals } from "./validators";
+
+export async function removeSummary(ctx: MutationCtx, row: Doc<"summaries">) {
+  for (const id of row.figureCopies ?? []) await ctx.storage.delete(id);
+  await ctx.db.delete(row._id);
+}
+
+// Prefer a captioned picture in reading order, even when the batches arrived
+// in a different order. Only the Feed needs the shorter caption.
+function preview(rows: Doc<"summaries">[]) {
+  const stories = rows.slice().sort((a, b) => a.index - b.index);
+  const pictures = stories.flatMap((story) =>
+    story.figuresCheckedAt === undefined ? [] : (story.figures ?? []).map((picture) => ({ picture, story })),
+  );
+  const selected = pictures.find((pair) => pair.picture.caption?.trim()) ?? pictures[0];
+  const insight = selected?.story.insight?.trim() || stories.find((s) => s.insight?.trim())?.insight?.trim();
+  const figure = selected
+    ? {
+        ...selected.picture,
+        caption: shorten(selected.picture.caption?.trim() || selected.story.title, 130),
+      }
+    : undefined;
+  return { figure, insight };
+}
 
 // Always a full recompute from the summaries rows, never an increment, so a
 // call site that gets missed leaves the job merely stale until its next write
@@ -28,13 +52,22 @@ export async function syncSummaryAggregates(ctx: MutationCtx, jobId: Id<"jobs">)
   scores.sort((a, b) => a - b);
   const prev = job.summaryScores ?? [];
   const scoresChanged = prev.length !== scores.length || prev.some((s, i) => s !== scores[i]);
-  const patch: { summaryCount?: number; summaryScores?: number[] } = {};
+  const patch: Partial<Doc<"jobs">> = {};
+  const { figure, insight } = preview(job.type === "newsletter" || job.type === "article" ? rows : []);
+  if (job.insight !== insight) patch.insight = insight;
+  if (
+    job.figure?.url !== figure?.url ||
+    job.figure?.caption !== figure?.caption ||
+    job.figure?.width !== figure?.width ||
+    job.figure?.height !== figure?.height
+  )
+    patch.figure = figure;
   if (job.summaryCount !== rows.length) patch.summaryCount = rows.length;
   if (scoresChanged) patch.summaryScores = scores;
   // Skip the write when nothing moved — these run inside mutations the worker
   // fires constantly, and a no-op patch would still invalidate every reactive
   // query reading this row.
-  if (patch.summaryCount === undefined && patch.summaryScores === undefined) return;
+  if (!Object.keys(patch).length) return;
   await ctx.db.patch(jobId, patch);
 }
 
