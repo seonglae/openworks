@@ -54,13 +54,14 @@ async function readBytes(response: Response, limit: number, needWhole = false) {
   }
 }
 
-async function pagePictures(address: string) {
+async function pagePictures(address: string, paper = false) {
   const source = webAddress(address);
   if (!source) return;
   const host = source.hostname.replace(/^(?:www|m)\./, "");
-  const id = /^(?:alpha)?arxiv\.org$/.test(host) && source.pathname.match(/^\/(?:pdf|abs|html)\/(\d{4}\.\d{4,5})/);
+  const id =
+    /^(?:arxiv|alphaxiv)\.org$/.test(host) && source.pathname.match(/^\/(?:pdf|abs|html)\/(\d{4}\.\d{4,5}(?:v\d+)?)/);
   if (!id && /\.pdf$/i.test(source.pathname)) return;
-  if (host === "youtu.be" || host === "youtube.com" || host === "youtube-nocookie.com") {
+  if (!paper && (host === "youtu.be" || host === "youtube.com" || host === "youtube-nocookie.com")) {
     const key =
       host === "youtu.be"
         ? source.pathname.slice(1)
@@ -76,7 +77,7 @@ async function pagePictures(address: string) {
     return;
   }
   const data = await readBytes(response, 4_000_000);
-  if (data) return storyPictures(new TextDecoder().decode(data), url);
+  if (data) return storyPictures(new TextDecoder().decode(data), url, paper);
 }
 
 async function inspect(address: string, copy = false) {
@@ -105,7 +106,8 @@ async function inspect(address: string, copy = false) {
 type Story = { summaryId: Id<"summaries">; url: string; candidates: Picture[] };
 const expires = /[?&](?:expires|oe|jwt|se|x-amz-[\w-]+|x-goog-[\w-]+)=/i;
 
-async function checkStory(ctx: ActionCtx, story: Story) {
+async function checkStory(ctx: ActionCtx, story: Story, paper = false) {
+  const limit = paper ? 1 : 2;
   const figures: Picture[] = [];
   const copies: Id<"_storage">[] = [];
   const tried = new Set<string>();
@@ -139,13 +141,13 @@ async function checkStory(ctx: ActionCtx, story: Story) {
   }
   const tryList = async (items: Picture[]) => {
     for (const picture of items) {
-      if (figures.length >= 2) break;
+      if (figures.length >= limit) break;
       await tryPicture(picture).catch(() => undefined);
     }
   };
   await tryList(story.candidates);
-  if (figures.length < 2 && story.url) {
-    const page = await pagePictures(story.url).catch(() => undefined);
+  if (figures.length < limit && story.url) {
+    const page = await pagePictures(story.url, paper).catch(() => undefined);
     if (page) {
       await tryList(page.pictures.slice(0, 8));
       if (!figures.length && page.preview) await tryList([{ url: page.preview }]);
@@ -174,6 +176,7 @@ export const stories = internalQuery({
 export const saveStories = internalMutation({
   args: {
     ...jobArgs,
+    paper: v.optional(v.boolean()),
     results: v.array(
       v.object({
         summaryId: v.id("summaries"),
@@ -182,13 +185,13 @@ export const saveStories = internalMutation({
       }),
     ),
   },
-  handler: async (ctx, { jobId, results }) => {
+  handler: async (ctx, { jobId, results, paper }) => {
     const job = await ctx.db.get(jobId);
     for (const { summaryId, figures, copies } of results) {
       const row = await ctx.db.get(summaryId);
       // Reprocessing can remove the story while its download is in flight.
       if (
-        (job?.type !== "newsletter" && job?.type !== "article") ||
+        (paper ? job?.type !== "paper" : job?.type !== "newsletter" && job?.type !== "article") ||
         row?.jobId !== jobId ||
         row.figuresCheckedAt !== undefined
       ) {
@@ -209,6 +212,30 @@ export const saveStories = internalMutation({
   },
 });
 
+export const paperTarget = internalQuery({
+  args: jobArgs,
+  handler: async (ctx, { jobId }): Promise<Story | null> => {
+    const job = await ctx.db.get(jobId);
+    if (job?.type !== "paper") return null;
+    const row = await ctx.db
+      .query("summaries")
+      .withIndex("by_jobId_index", (q) => q.eq("jobId", jobId))
+      .first();
+    if (!row || row.figuresCheckedAt !== undefined) return null;
+    return { summaryId: row._id, url: row.url.trim() || job.url, candidates: [] };
+  },
+});
+
+export const fetchOne = internalAction({
+  args: jobArgs,
+  handler: async (ctx, args): Promise<void> => {
+    const target = await ctx.runQuery(internal.figures.paperTarget, args);
+    if (!target) return;
+    const result = await checkStory(ctx, target, true);
+    await ctx.runMutation(internal.figures.saveStories, { ...args, paper: true, results: [result] });
+  },
+});
+
 export const fetchStories = internalAction({
   args: jobArgs,
   handler: async (ctx, args): Promise<void> => {
@@ -225,32 +252,43 @@ export const recheck = internalMutation({
   args: { ...jobArgs, all: v.optional(v.boolean()) },
   handler: async (ctx, { jobId, all }) => {
     const job = await ctx.db.get(jobId);
-    if (job?.type !== "article" && job?.type !== "newsletter") return;
+    const paper = job?.type === "paper";
+    if (!paper && job?.type !== "article" && job?.type !== "newsletter") return;
     const summaries = await ctx.db
       .query("summaries")
-      .withIndex("by_jobId", (q) => q.eq("jobId", jobId))
+      .withIndex("by_jobId_index", (q) => q.eq("jobId", jobId))
       .collect();
-    for (const row of summaries) {
+    for (const row of paper ? summaries.slice(0, 1) : summaries) {
       if (row.figuresCheckedAt === undefined || (!all && row.figures?.length)) continue;
       for (const id of row.figureCopies ?? []) await ctx.storage.delete(id);
       await ctx.db.patch(row._id, { figures: undefined, figureCopies: undefined, figuresCheckedAt: undefined });
     }
     await syncSummaryAggregates(ctx, jobId);
-    await ctx.scheduler.runAfter(0, internal.figures.fetchStories, { jobId });
+    await ctx.scheduler.runAfter(0, paper ? internal.figures.fetchOne : internal.figures.fetchStories, { jobId });
   },
 });
 
 export const uncheckedStories = internalQuery({
-  args: { cursor: v.union(v.null(), v.string()) },
-  handler: async (ctx, { cursor }) => {
-    const jobs = await ctx.db
-      .query("jobs")
-      .withIndex("by_createdAt")
+  args: { cursor: v.union(v.null(), v.string()), papers: v.optional(v.boolean()) },
+  handler: async (ctx, { cursor, papers }) => {
+    const source = papers
+      ? ctx.db.query("jobs").withIndex("by_type_createdAt", (q) => q.eq("type", "paper"))
+      : ctx.db.query("jobs").withIndex("by_createdAt");
+    const jobs = await source
       .order("desc")
-      .paginate({ cursor, numItems: 50, maximumBytesRead: 4_000_000 });
+      .paginate({ cursor, numItems: papers ? 10 : 50, maximumBytesRead: 4_000_000 });
     const ids: Id<"jobs">[] = [];
     for (const job of jobs.page) {
-      if (job.archived || (job.type !== "newsletter" && job.type !== "article")) continue;
+      if (job.archived) continue;
+      if (papers) {
+        const head = await ctx.db
+          .query("summaries")
+          .withIndex("by_jobId_index", (q) => q.eq("jobId", job._id))
+          .first();
+        if (head && head.figuresCheckedAt === undefined) ids.push(job._id);
+        continue;
+      }
+      if (job.type !== "newsletter" && job.type !== "article") continue;
       const unchecked = await ctx.db
         .query("summaries")
         .withIndex("by_jobId_figuresCheckedAt", (q) => q.eq("jobId", job._id).eq("figuresCheckedAt", undefined))
@@ -261,23 +299,35 @@ export const uncheckedStories = internalQuery({
   },
 });
 
+async function queueChecks(ctx: ActionCtx, limit: number, papers: boolean): Promise<number> {
+  let cursor: string | null = null;
+  let count = 0;
+  const target = Math.floor(limit);
+  while (count < target) {
+    const page: { ids: Id<"jobs">[]; next: string | null } = await ctx.runQuery(internal.figures.uncheckedStories, {
+      cursor,
+      papers,
+    });
+    for (const jobId of page.ids) {
+      await ctx.scheduler.runAfter(
+        (papers ? 1500 : 700) * count,
+        papers ? internal.figures.fetchOne : internal.figures.fetchStories,
+        { jobId },
+      );
+      if (++count >= target) return count;
+    }
+    if (!page.next) break;
+    cursor = page.next;
+  }
+  return count;
+}
+
 export const backfillStories = internalAction({
   args: { limit: v.number() },
-  handler: async (ctx, { limit }): Promise<number> => {
-    let cursor: string | null = null;
-    let count = 0;
-    const target = Math.floor(limit);
-    while (count < target) {
-      const page: { ids: Id<"jobs">[]; next: string | null } = await ctx.runQuery(internal.figures.uncheckedStories, {
-        cursor,
-      });
-      for (const jobId of page.ids) {
-        await ctx.scheduler.runAfter(700 * count, internal.figures.fetchStories, { jobId });
-        if (++count >= target) return count;
-      }
-      if (!page.next) break;
-      cursor = page.next;
-    }
-    return count;
-  },
+  handler: (ctx, { limit }) => queueChecks(ctx, limit, false),
+});
+
+export const backfill = internalAction({
+  args: { limit: v.number() },
+  handler: (ctx, { limit }) => queueChecks(ctx, limit, true),
 });

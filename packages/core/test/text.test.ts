@@ -1,7 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { plainDashes, shorten, stripTrackingFromText, stripTrackingParams, truncateSafe } from "../src/text.ts";
+import {
+  paperFormula,
+  plainDashes,
+  shorten,
+  stripTrackingFromText,
+  stripTrackingParams,
+  truncateSafe,
+} from "../src/text.ts";
 
 const EMOJI = "\u{1F916}"; // U+1F916, one code point, two UTF-16 code units
+
+describe("the equation on a paper card", () => {
+  it.each([
+    ["\\[", "\\]"],
+    ["$$", "$$"],
+  ])("prefers the first display in %s over inline math", (left, right) => {
+    const display = left + "\n  y = mx + b\n" + right;
+    expect(paperFormula("Ignore `$$sample$$` and $x = a + b$.\n" + display + "\n$$z = a$$")).toEqual({
+      tex: "y = mx + b",
+    });
+  });
+
+  it.each([
+    ["\\(", "\\)"],
+    ["$", "$"],
+  ])("keeps the longest inline expression and its sentence for %s", (left, right) => {
+    const tex = "f(x) = \\frac{x}{2.5}";
+    const sentence = "We scale by " + left + tex + right + ".";
+    expect(paperFormula("Earlier $y = 4x$. **" + sentence.slice(0, -1) + "**. Later.")).toEqual({
+      tex,
+      note: sentence,
+    });
+  });
+
+  it("skips bare variables, prices, code and incomplete expressions", () => {
+    expect(paperFormula("The $\\lambda$ parameter costs $5 or $10.\n```\n$$a = b$$\n```\n\\[x=y")).toBeUndefined();
+  });
+});
 
 describe("stripTrackingParams", () => {
   it("matches whole names, including encoded, mixed-case and repeated trackers", () => {

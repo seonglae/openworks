@@ -167,6 +167,97 @@ describe("Insights decisions", () => {
   });
 });
 
+describe("the server's Feed card", () => {
+  it("draws a paper in block order with its math, notes and actions and skips unknown blocks", () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    feed({
+      kind: "job",
+      jobId: "j",
+      subtitle: "Paper",
+      lines: ["A short summary"],
+      figure: { url: "https://journal.test/extra", caption: "Other picture" },
+      card: [
+        { type: "header", title: "Paper title" },
+        { type: "roles", items: [{ label: "Method", color: "#1A9684", text: "Count the samples." }] },
+        { type: "new-block", text: "Unknown block" },
+        { type: "formula", tex: "x = a + b", caption: "A total.", note: "Add the two groups." },
+        { type: "actions", items: [{ kind: "source", label: "Read paper", url: "https://journal.test/paper" }] },
+      ],
+    });
+    expect(screen.getByRole("heading", { name: "Paper title" })).toBeVisible();
+    expect(screen.getByText("Method")).toBeVisible();
+    expect(
+      screen.getByText("Count the samples.").compareDocumentPosition(screen.getByText("A total.")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(document.querySelector(".katex-display annotation")?.textContent).toBe("x = a + b");
+    expect(screen.getByText("Add the two groups.")).toBeVisible();
+    expect(screen.queryByText("A short summary")).toBeNull();
+    expect(screen.queryByText("Other picture")).toBeNull();
+    expect(screen.queryByText("Unknown block")).toBeNull();
+    expect(screen.queryByText("Archive")).toBeNull();
+    click("Read paper");
+    expect(open).toHaveBeenCalledWith("https://journal.test/paper", "_blank", "noopener");
+  });
+
+  it("uses the card caption and leaves the edit in context with the next one behind Open", () => {
+    const open = vi.fn();
+    const figure = { url: "https://journal.test/panel", caption: "Long caption" };
+    convex.data.set("feed:list", {
+      items: [
+        {
+          key: "job",
+          kind: "job",
+          jobId: "j",
+          title: "Paper",
+          subtitle: "Paper",
+          notion: 2,
+          figure,
+          open: { tab: "paper", item: "j" },
+          card: [
+            { type: "header", title: "Paper" },
+            { type: "figure", ...figure, caption: "Look here." },
+            { type: "diffs", label: "Two proposals", show: 1, total: 2, maxLines: 4, more: "View remaining edit" },
+          ],
+        },
+      ],
+    });
+    const view = render(<FeedView onOpen={open} />);
+    expect(screen.getByText("Look here.")).toBeVisible();
+    expect(screen.queryByText("Long caption")).toBeNull();
+    expect(document.querySelectorAll('[aria-busy="true"]')).toHaveLength(1);
+    convex.data.set("suggestions:listByJob", [
+      { ...edit, _id: "gone", status: "executed", content: "Already sent" },
+      { ...edit, topic: "Include the cost", contextBefore: "Earlier\nBefore\n", contextAfter: "\nAfter\nLater" },
+      { ...edit, _id: "two", content: "Next" },
+    ]);
+    view.rerender(<FeedView onOpen={open} />);
+    expect(screen.getByText("Two proposals")).toBeVisible();
+    expect(screen.getByText("Include the cost")).toBeVisible();
+    expect(screen.getByText("+")).toBeVisible();
+    const added = screen.getByText(edit.content);
+    expect(screen.getByText("Before").compareDocumentPosition(added) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("After").compareDocumentPosition(added) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    for (const hidden of ["Earlier", "Later", "Next", "Already sent"]) expect(screen.queryByText(hidden)).toBeNull();
+    click("View remaining edit");
+    expect(open).toHaveBeenCalledWith("paper", "j");
+  });
+
+  it("keeps an insight's interpretation and proposed insertion separate", () => {
+    feed({
+      kind: "insight",
+      insightId: "i",
+      open: { tab: "insights" },
+      lines: ["One", "Interpretation"],
+      place: { ...placement, contextBefore: "Opening", contextAfter: "Ending" },
+    });
+    expect(screen.getAllByText("One")).toHaveLength(1);
+    expect(screen.getByText("Interpretation").closest("blockquote")).toBeVisible();
+    for (const text of ["Opening", "+", placement.content, "Ending", "Open", "Dismiss"])
+      expect(screen.getByText(text)).toBeVisible();
+  });
+});
+
 describe("reading a story in Feed", () => {
   const figure = { url: "https://example.test/plot.png", caption: "Weekly totals", width: 900, height: 360 };
   it("shows only the server's labelled lines, opens the picture and removes its caption on failure", () => {

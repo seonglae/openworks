@@ -112,7 +112,7 @@ async function summaryIdsByIndex(t: T, jobId: Id<"jobs">) {
 
 async function scheduledPushes(t: T) {
   const tasks = await t.run(async (ctx) => ctx.db.system.query("_scheduled_functions").collect());
-  return tasks.filter((task) => task.name !== "figures:fetchStories");
+  return tasks.filter((task) => task.name === "pushNode:broadcast");
 }
 
 async function seedSuggestion(t: T, jobId: Id<"jobs">) {

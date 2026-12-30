@@ -264,6 +264,11 @@ export const patchLinks = mutation({
     }
     if (Object.keys(filtered).length === 0) return;
     await ctx.db.patch(summaryId, filtered);
+    if (args.summary !== undefined) {
+      const row = await ctx.db.get(summaryId);
+      if (row && (await ctx.db.get(row.jobId))?.cardSummaryId === summaryId)
+        await syncSummaryAggregates(ctx, row.jobId);
+    }
   },
 });
 

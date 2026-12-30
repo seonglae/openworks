@@ -475,7 +475,11 @@ export const setTldr = mutation({
   args: { jobId: v.id("jobs"), tldr: v.array(v.string()), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    const job = await ctx.db.get(args.jobId);
     await ctx.db.patch(args.jobId, { tldr: plain(args.tldr), tldrPending: false });
+    // A picture check can finish before the agent saves the short summary.
+    if (job?.type === "paper" && !!job.tldr?.length !== !!args.tldr.length)
+      await syncSummaryAggregates(ctx, args.jobId);
   },
 });
 
@@ -498,7 +502,12 @@ export const clearAllTldr = mutation({
     let cleared = 0;
     for (const r of rows) {
       if (r.tldr && r.tldr.length > 0) {
-        await ctx.db.patch(r._id, { tldr: undefined, tldrPending: false });
+        await ctx.db.patch(r._id, {
+          tldr: undefined,
+          tldrPending: false,
+          cardPending: undefined,
+          cardClaim: undefined,
+        });
         cleared++;
       }
     }
@@ -1122,6 +1131,7 @@ export const archive = mutation({
     await ctx.db.patch(args.jobId, {
       archived: true,
       archivedAt: Date.now(),
+      cardClaim: undefined,
       ...(activeJob(job) ? { ...unclaimed, status: "pending" as const } : {}),
     });
   },

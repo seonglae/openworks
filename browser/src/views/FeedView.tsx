@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
-import { feedCard, isOpenEdit, type RejectReason } from "@openworks/domain";
+import { feedCard, isOpenEdit, type CardAction, type CardBlock, type RejectReason } from "@openworks/domain";
 import { Archive, ArrowUpRight, Check, Link2, X } from "lucide-react";
 import type { FunctionReturnType } from "convex/server";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Md } from "../components/markdown";
+import { DiffBlock } from "../shared/diff";
+import { BlockSkeleton } from "../shared/ui";
 import { useNotionTab, type OpenNotion } from "../shared/useNotionTab.tsx";
 import { RejectReasonPicker } from "../shared/RejectReasonPicker.tsx";
 import { StoryPicture } from "../shared/StoryPicture";
@@ -146,14 +148,12 @@ function FeedItem({
   const approve = useAction(api.notion.approveAndExecute);
   const updateStatus = useMutation(api.suggestions.updateStatus);
   const { jobId, insightId } = row;
-  const edits = useQuery(api.suggestions.listByJob, jobId && row.notion ? { jobId } : "skip");
+  const card = row.card?.length
+    ? row.card
+    : (feedCard({ ...row, kind: row.kind ?? (insightId ? "insight" : "job") }, lang) ?? []);
+  const header = card.find((b) => b.type === "header");
+  const edits = useQuery(api.suggestions.listByJob, jobId && card.some((b) => b.type === "diffs") ? { jobId } : "skip");
   const pending = (edits ?? []).filter((s) => isOpenEdit(s));
-  const story = row.kind === "job" && (row.subtitle === "Newsletter" || row.subtitle === "Article");
-  const card = story ? (row.card ?? feedCard(row, lang)) : undefined;
-  const picture = row.figure ?? card?.find((b) => b.type === "figure");
-  const roles = card?.find((b) => b.type === "roles");
-  const prose = card?.flatMap((b) => (b.type === "text" ? [b.text] : [])) ?? row.lines ?? [];
-  const slots = card?.find((b) => b.type === "diffs")?.show ?? (picture && roles ? 1 : 2);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -179,27 +179,97 @@ function FeedItem({
       setBusy(false);
     }
   };
-  const url = row.inputSource?.url;
-  return (
-    <section className="flex min-h-full snap-start flex-col break-words px-4 py-3 sm:px-8" aria-label={row.title}>
-      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5">
-        <header className="text-center">
-          <p className="mono text-[13px] text-ink-3">{[row.subtitle, ago(row.at)].filter(Boolean).join(" · ")}</p>
-          <h2 className="serif mt-2 text-[30px] leading-tight text-ink">{row.title}</h2>
-        </header>
-        {picture && <StoryPicture key={picture.url} picture={picture} compact />}
-        {prose.length > 0 && (
-          <div className="space-y-3 text-[18px] leading-relaxed text-ink">
-            {prose.map((line, i) => (
-              <div key={i}>
-                <Md>{line}</Md>
-              </div>
-            ))}
+
+  const open = row.open;
+  function action({ kind, label, url }: CardAction) {
+    switch (kind) {
+      case "open":
+        return (
+          open && (
+            <Action label={label} onClick={() => onOpen(open.tab, open.item)}>
+              <ArrowUpRight size={20} />
+            </Action>
+          )
+        );
+      case "source":
+        return (
+          url && (
+            <Action label={label} onClick={() => window.open(url, "_blank", "noopener")}>
+              <Link2 size={20} />
+            </Action>
+          )
+        );
+      case "archive":
+        return (
+          jobId && (
+            <Action
+              label={label}
+              onClick={() => {
+                onGone();
+                void archiveJob({ jobId });
+              }}
+            >
+              <Archive size={20} />
+            </Action>
+          )
+        );
+      case "dismiss":
+        return (
+          insightId && (
+            <Action
+              label={label}
+              disabled={busy}
+              {...(row.place ? { onReject: decide } : { onClick: () => decide("dismiss") })}
+            >
+              <X size={20} />
+            </Action>
+          )
+        );
+    }
+  }
+
+  function renderBlock(block: CardBlock) {
+    switch (block.type) {
+      case "header":
+        return (
+          <header className="text-center">
+            <p className="mono text-[13px] text-ink-3">{[row.subtitle, ago(row.at)].filter(Boolean).join(" · ")}</p>
+            <h2 className="serif mt-2 text-[30px] leading-tight text-ink">{block.title}</h2>
+          </header>
+        );
+      case "figure":
+      case "image":
+        return <StoryPicture key={block.url} picture={block} compact />;
+      case "formula":
+        return (
+          <figure className="min-w-0 space-y-2 rounded-xl border border-rule-light bg-paper/60 p-3">
+            <div className="overflow-x-auto text-ink">
+              <Md>{`$$\n${block.tex}\n$$`}</Md>
+            </div>
+            {(block.caption || block.note) && (
+              <figcaption className="space-y-1 text-sm text-ink-2">
+                {block.caption && <Md>{block.caption}</Md>}
+                {block.note && <Md>{block.note}</Md>}
+              </figcaption>
+            )}
+          </figure>
+        );
+      case "text":
+        return (
+          <div className="text-[18px] leading-relaxed text-ink">
+            <Md>{block.text}</Md>
           </div>
-        )}
-        {roles && (
+        );
+      case "quote":
+        return (
+          <blockquote className="border-l-2 border-rule pl-4 text-lg leading-relaxed text-ink">
+            <Md>{block.text}</Md>
+          </blockquote>
+        );
+      case "roles":
+        return (
           <ul className="space-y-2">
-            {roles.items.map(({ label, color, text }) => (
+            {block.items.map(({ label, color, text }) => (
               <li key={label} className="flex items-baseline gap-3 text-base leading-relaxed text-ink">
                 <span
                   className="mono shrink-0 rounded-md px-1.5 py-0.5 text-xs"
@@ -213,63 +283,76 @@ function FeedItem({
               </li>
             ))}
           </ul>
-        )}
-        {pending.length > 0 && (
+        );
+      case "diffs":
+        if (!row.place && edits && !pending.length) return null;
+        return (
           <div className="flex flex-col gap-3">
-            <p className="mono text-[13px] text-ink-3">
-              {t("edits")} · {pending.length}
-            </p>
-            {pending.slice(0, slots).map((s) => (
-              <Edit key={s._id} edit={s} busy={busy} onDecide={(decision) => decide(decision, s._id)} />
-            ))}
-            {pending.length > slots && row.open && (
+            <p className="mono text-[13px] text-ink-3">{block.label}</p>
+            {row.place && insightId ? (
+              <Edit edit={row.place} busy={busy} maxLines={block.maxLines} onDecide={decide} />
+            ) : edits ? (
+              pending
+                .slice(0, block.show)
+                .map((s) => (
+                  <Edit
+                    key={s._id}
+                    edit={s}
+                    busy={busy}
+                    maxLines={block.maxLines}
+                    onDecide={(decision) => decide(decision, s._id)}
+                  />
+                ))
+            ) : (
+              Array.from({ length: block.show }, (_, i) => (
+                <BlockSkeleton key={i} rows={block.maxLines} className="rounded-xl border border-rule-light p-4" />
+              ))
+            )}
+            {block.more && open && (
               <button
-                onClick={() => onOpen(row.open!.tab, row.open!.item)}
                 className="self-start text-[14px] text-ink-3 underline underline-offset-2 hover:text-ink"
+                onClick={() => onOpen(open.tab, open.item)}
               >
-                {t("moreEdits", pending.length - slots)}
+                {block.more}
               </button>
             )}
           </div>
+        );
+      case "actions":
+        return (
+          <div className="mt-auto flex flex-wrap items-center justify-center gap-x-8 gap-y-2 pt-2">
+            {/* The web can also jump straight to Insights. */}
+            {insightId && open && !block.items.some((a) => a.kind === "open") && (
+              <Action label={t("open")} onClick={() => onOpen(open.tab, open.item)}>
+                <ArrowUpRight size={20} />
+              </Action>
+            )}
+            {block.items.map((item) => (
+              <Fragment key={item.kind}>{action(item)}</Fragment>
+            ))}
+          </div>
+        );
+    }
+  }
+
+  return (
+    <section
+      className="flex min-h-full snap-start flex-col break-words px-4 py-3 sm:px-8"
+      aria-label={header?.title ?? row.title}
+    >
+      <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-5">
+        {!header && renderBlock({ type: "header", title: row.title, lines: 12 })}
+        {!header && row.figure && !card.some((b) => b.type === "figure") && (
+          <StoryPicture key={row.figure.url} picture={row.figure} compact />
         )}
-        {row.place && insightId && <Edit edit={row.place} busy={busy} onDecide={decide} />}
+        {card.map((block, i) => (
+          <Fragment key={i}>{renderBlock(block)}</Fragment>
+        ))}
         {error && (
           <p role="alert" className="text-sm text-decline">
             {error}
           </p>
         )}
-        <div className="mt-auto flex flex-wrap items-center justify-center gap-x-8 gap-y-2 pt-2">
-          {row.open && (
-            <Action label={t("open")} onClick={() => onOpen(row.open!.tab, row.open!.item)}>
-              <ArrowUpRight size={20} />
-            </Action>
-          )}
-          {url && (
-            <Action label={t("original")} onClick={() => window.open(url, "_blank", "noopener")}>
-              <Link2 size={20} />
-            </Action>
-          )}
-          {jobId && (
-            <Action
-              label={t("archive")}
-              onClick={() => {
-                onGone();
-                void archiveJob({ jobId });
-              }}
-            >
-              <Archive size={20} />
-            </Action>
-          )}
-          {insightId && (
-            <Action
-              label={t("dismiss")}
-              disabled={busy}
-              {...(row.place ? { onReject: decide } : { onClick: () => decide("dismiss") })}
-            >
-              <X size={20} />
-            </Action>
-          )}
-        </div>
       </div>
     </section>
   );
@@ -280,17 +363,22 @@ type Decision = "apply" | RejectReason;
 function Edit({
   edit,
   busy,
+  maxLines,
   onDecide,
 }: {
-  edit: { pageName: string; content: string };
+  edit: { pageName: string; topic?: string; content: string; contextBefore?: string; contextAfter?: string };
   busy: boolean;
+  maxLines: number;
   onDecide: (decision: Decision) => void;
 }) {
   const { t } = useUiText();
   return (
     <div className="rounded-xl border border-rule-light bg-paper/60 p-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <p className="min-w-0 flex-1 truncate text-[16px] font-medium text-ink">{edit.pageName}</p>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[16px] font-medium text-ink">{edit.pageName}</p>
+          {edit.topic && <p className="truncate text-sm text-ink-3">{edit.topic}</p>}
+        </div>
         <RejectReasonPicker
           disabled={busy}
           aria-label={t("reject")}
@@ -307,10 +395,13 @@ function Edit({
         >
           <Check size={16} />
         </button>
-        <div className="w-full min-w-0 text-[15px] text-ink-2">
-          <Md>{edit.content}</Md>
-        </div>
       </div>
+      <DiffBlock
+        contextBefore={edit.contextBefore}
+        content={edit.content}
+        contextAfter={edit.contextAfter}
+        maxLines={maxLines}
+      />
     </div>
   );
 }

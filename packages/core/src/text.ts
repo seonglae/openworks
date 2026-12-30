@@ -53,6 +53,38 @@ export function stripTrackingFromText(text: string): string {
 const literal =
   /```[\s\S]*?```|`[^`\n]*`|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([^\n]*?\\\)|\$(?!\s)[^$\n]*?(?<!\s)\$(?!\d)|https?:\/\/[^\s<>"']+/g;
 
+// Keep the original delimiters in the explanation. The card's math block
+// needs just the TeX, while the sentence goes through the Markdown renderer.
+export function paperFormula(summary: string) {
+  let best: { tex: string; start: number; end: number } | undefined;
+  for (const match of summary.matchAll(literal)) {
+    const raw = match[0];
+    if (!raw.startsWith("$") && !raw.startsWith("\\")) continue;
+    const display = raw.startsWith("$$") || raw.startsWith("\\[");
+    const delimiter = display || raw.startsWith("\\") ? 2 : 1;
+    const tex = raw.slice(delimiter, -delimiter).trim();
+    if (!tex || tex.length > 2000) continue;
+    if (!display) {
+      // A long variable name alone rarely tells the reader anything.
+      if (tex.length < 6 || tex.length > 160 || tex.length <= (best?.tex.length ?? 0)) continue;
+      if (!/[=<>]|\\(?:frac|sum|int|prod|mathbb|mathcal|log|exp|nabla|partial|approx|leq|geq)\b/.test(tex)) continue;
+    }
+    best = { tex, start: match.index!, end: match.index! + raw.length };
+    if (display) break;
+  }
+  if (!best) return;
+  const { tex, start, end } = best;
+  const before = summary
+    .slice(0, start)
+    .split(/\n|(?<=[.!?。！？])\s+/)
+    .at(-1)!
+    .replace(/^[\s#*>-]+/, "");
+  const after = summary.slice(end).split(/\n|(?<=[.!?。！？])\s+/)[0];
+  const note = (before + summary.slice(start, end) + after).replace(/\*\*/g, "").trim();
+  if (note.length > 320 || !/[\p{L}\d]/u.test(before + after)) return { tex };
+  return { tex, note };
+}
+
 export function shorten(text: string, max: number): string {
   if (max <= 0) return "";
   if (text.length <= max) return text;

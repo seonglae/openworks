@@ -288,7 +288,127 @@ it("looks up the HTML of a linked paper without putting paper jobs in the story 
   expect((await summaries())[0].figures?.[0].caption).toBe("Diagram");
   const paper = await setup("paper");
   await paper.t.mutation(api.summaries.addBatch, { ...paper.job, summaries: [story(0, url)] });
-  expect(await paper.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toEqual([]);
+  expect(await paper.t.query(internal.figures.stories, { jobId: paper.jobId })).toEqual([]);
+  const tasks = await paper.t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+  expect(tasks.map((task) => task.name)).toEqual(["figures:fetchOne"]);
+});
+
+it("replaces a paper's equation with its first usable arXiv image, in source order", async () => {
+  const { t, job, settle, card, summaries } = await setup("paper");
+  const url = "https://www.alphaxiv.org/abs/2501.12345v2";
+  fetchMock.mockImplementation(async (address) => {
+    if (address.endsWith("12345v2"))
+      return new Response(
+        '<img src="banner"><figure class="ltx_figure"><svg><image href="x"/></svg></figure>' +
+          '<figure class="ltx_figure"><img src="small"></figure>' +
+          '<figure class="ltx_figure"><img src="first"></figure>' +
+          '<figure class="ltx_figure"><img src="second"><figcaption>Other</figcaption></figure>',
+      );
+    return address.endsWith("small") ? picture(40, 40) : picture();
+  });
+  await t.mutation(api.summaries.addBatch, {
+    ...job,
+    summaries: [{ ...story(0, url), summary: "The cost is \\(x = a+b\\).", figures: [{ url: site + "ignored" }] }],
+  });
+  expect((await card()).card?.[1]).toMatchObject({
+    type: "formula",
+    tex: "x = a+b",
+    note: "The cost is \\(x = a+b\\).",
+  });
+  await settle();
+  expect(requests()).toEqual(["2501.12345v2", "small", "first"].map((name) => "https://arxiv.org/html/" + name));
+  const row = await card();
+  expect(row.formula).toBeUndefined();
+  expect(row.card?.[1]).toMatchObject({ type: "figure", url: "https://arxiv.org/html/first", width: 680, height: 320 });
+  expect((await summaries())[0].figures).toHaveLength(1);
+});
+
+it("uses a paper page's verified preview and checks again only on request", async () => {
+  const { t, job, jobId, settle, card } = await setup("paper");
+  await t.mutation(api.jobs.setUrl, { ...job, url: site + "start" });
+  await t.mutation(api.summaries.addBatch, { ...job, summaries: [story(0, "")] });
+  fetchMock.mockImplementation(async (url) => {
+    if (url.endsWith("start"))
+      return new Response(
+        '<meta name="twitter:image" content="/second"><meta content="og.png" property="og:image"><img src="other">',
+      );
+    return new Response(null, { status: 302, headers: { Location: "http://127.0.0.1/plot" } });
+  });
+  await settle();
+  expect(requests()).toEqual([site + "start", site + "og.png"]);
+  expect((await card()).figure).toBeUndefined();
+  fetchMock.mockImplementation(async (url) =>
+    url.endsWith("start") ? new Response('<meta name="twitter:image" content="preview">') : picture(),
+  );
+  await t.mutation(internal.figures.recheck, { jobId });
+  await settle();
+  expect((await card()).figure).toMatchObject({ url: site + "preview" });
+  expect(requests()).toHaveLength(4);
+});
+
+it("keeps the current summary's formula after a late result, an earlier index, and a rescore", async () => {
+  const { t, job, jobId, settle, card, summaries } = await setup("paper");
+  const add = (index: number) =>
+    t.mutation(api.summaries.addBatch, {
+      ...job,
+      summaries: [{ ...story(index, site + "paper.pdf"), summary: "Loss \\[y = " + index + "\\] falls." }],
+    });
+  await add(3);
+  await settle();
+  const [old] = await summaries();
+  await add(1);
+  await settle();
+  const [head] = await summaries();
+  await t.mutation(api.summaries.patchScores, { ...auth, summaryId: head._id, reasoning: "Updated" });
+  expect((await card()).formula).toBe("y = 1");
+  await t.mutation(api.summaries.remove, { ...auth, summaryId: head._id });
+  expect((await card()).formula).toBe("y = 3");
+  await t.mutation(api.jobs.retry, job);
+  await t.mutation(internal.figures.saveStories, {
+    jobId,
+    paper: true,
+    results: [{ summaryId: old._id, figures: [{ url: site + "late" }] }],
+  });
+  const fresh = await t.run((ctx) => ctx.db.get(jobId));
+  expect(fresh?.figure).toBeUndefined();
+  expect(fresh?.cardFormula).toBeUndefined();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("keeps the formula explanation in step with a link corrected after summarizing", async () => {
+  const { t, job, settle, summaries, card } = await setup("paper");
+  await t.mutation(api.summaries.addBatch, {
+    ...job,
+    summaries: [{ ...story(0, ""), summary: "The [model](https://journal.test/old) costs $x = a+b$." }],
+  });
+  await settle();
+  const [head] = await summaries();
+  const summary = "The model costs $x = a+b$.";
+  await t.mutation(api.summaries.patchLinks, { ...auth, summaryId: head._id, summary });
+  expect((await card()).formulaNote).toBe(summary);
+});
+
+it("checks older open papers in bounded batches, including papers with no archive flag", async () => {
+  const t = withConvex();
+  await t.run(async (ctx) => {
+    for (const [i, archived] of [undefined, false, true].entries()) {
+      const jobId = await ctx.db.insert("jobs", {
+        type: "paper",
+        url: "",
+        createdAt: i,
+        status: "done",
+        archived,
+        tldr: ["Line"],
+      });
+      await ctx.db.insert("summaries", { ...story(0, site + i), jobId, summary: "$$a=b$$" });
+    }
+  });
+  for (const count of [1, 1, 0]) {
+    expect(await t.action(internal.figures.backfill, { limit: 1 })).toBe(count);
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+  }
+  expect(requests()).toEqual([site + 1, site + 0]);
+  expect((await t.query(api.feed.list, auth)).items.map((row) => row.formula)).toEqual(["a=b", "a=b"]);
 });
 
 it("backfills only unchecked, open stories newest first across pages", async () => {

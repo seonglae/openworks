@@ -159,8 +159,8 @@ export function feedCard(item: CardSource, lang: UiLanguage, imageHeight = IMAGE
   if (item.kind !== "job" && item.kind !== "insight") return undefined;
   const t = WORDS[lang];
   const lines = item.lines ?? [];
-  const isPaper = item.subtitle === "Paper";
-  const roles = ROLES.filter((r) => item.roles?.[r.key]);
+  const isPaper = item.kind === "job" && item.subtitle === "Paper";
+  const roles = isPaper ? ROLES.filter((r) => item.roles?.[r.key]?.trim()) : [];
   const newsletter = item.kind === "job" && item.subtitle === "Newsletter";
   const article = item.kind === "job" && item.subtitle === "Article";
   const labels = newsletter ? sections : article && item.figure && lines.length === 3 ? argument : undefined;
@@ -186,7 +186,7 @@ export function feedCard(item: CardSource, lang: UiLanguage, imageHeight = IMAGE
     blocks.push({ type: "formula", tex: item.formula, caption: item.visualCaption, note: item.formulaNote });
   }
 
-  if (isPaper && roles.length) {
+  if (roles.length) {
     blocks.push({
       type: "roles",
       items: roles.map((r) => ({
@@ -199,9 +199,14 @@ export function feedCard(item: CardSource, lang: UiLanguage, imageHeight = IMAGE
         lines: ROLE_LINES,
       })),
     });
-  } else if (isPaper && show > 0 && lines.length > 1) {
-    blocks.push({ type: "text", text: lines[1], lines: TEXT_LINES, style: "subheadline" });
-  } else if (!isPaper && !labels && !item.insightId) {
+  } else if (isPaper) {
+    const preview = show && lines.length > 1 ? [lines[1]] : lines.slice(0, 2);
+    for (const text of preview) blocks.push({ type: "text", text, lines: TEXT_LINES, style: "subheadline" });
+  } else if (item.kind === "insight") {
+    if (lines[0] && lines[0] !== item.title)
+      blocks.push({ type: "text", text: lines[0], lines: TEXT_LINES, style: "body" });
+    if (lines[1]) blocks.push({ type: "quote", text: lines[1], lines: TEXT_LINES });
+  } else if (!labels) {
     for (const line of lines.slice(0, show ? 3 : 4))
       blocks.push({ type: "text", text: line, lines: TEXT_LINES, style: "subheadline" });
   }
@@ -209,7 +214,6 @@ export function feedCard(item: CardSource, lang: UiLanguage, imageHeight = IMAGE
   if (item.figure) {
     for (const block of blocks) if (block.type === "roles") fitIllustration(item, block.items, show);
   }
-  if (item.insightId && lines.length > 1) blocks.push({ type: "quote", text: lines[1], lines: TEXT_LINES });
 
   if (show > 0) {
     const total = item.place ? 1 : (item.notion ?? 0);
@@ -221,9 +225,6 @@ export function feedCard(item: CardSource, lang: UiLanguage, imageHeight = IMAGE
       maxLines: 4,
       ...(total > show ? { more: t.more(total - show) } : {}),
     });
-  } else if (isPaper || item.insightId) {
-    for (const line of lines.slice(0, isPaper ? 2 : 4))
-      blocks.push({ type: "text", text: line, lines: TEXT_LINES, style: "subheadline" });
   }
 
   const actions: CardAction[] = [];

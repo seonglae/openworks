@@ -39,6 +39,37 @@ async function readFeed(t: ReturnType<typeof withConvex>, limit: number, cursor?
 }
 
 describe("Feed pages", () => {
+  it("keeps an image-only insight and its interpretation in separate blocks", async () => {
+    const t = withConvex();
+    const url = await t.run(async (ctx) => {
+      const imageId = await ctx.storage.store(new Blob(["note"]));
+      await ctx.db.insert("insights", { ...insight(1), imageId, text: "", interpretation: "What this means." });
+      return ctx.storage.getUrl(imageId);
+    });
+    const [row] = (await t.query(api.feed.list, auth)).items;
+    expect(row.card?.map((block) => block.type)).toEqual(["header", "image", "quote", "actions"]);
+    expect(row.card?.[1]).toMatchObject({ url });
+    expect(row.card?.[2]).toMatchObject({ text: "What this means." });
+  });
+
+  it("resolves the first pasted screenshot when the original has no picture", async () => {
+    const t = withConvex();
+    const url = await t.run(async (ctx) => {
+      const a = await ctx.storage.store(new Blob(["a"]));
+      const b = await ctx.storage.store(new Blob(["b"]));
+      await ctx.db.insert("jobs", { ...job(3, "article"), imageIds: [a, b] });
+      await ctx.db.insert("jobs", { ...job(2), imageId: a });
+      await ctx.db.insert("jobs", { ...job(1), imageId: b, figure: { url: "https://journal.test/chart" } });
+      return ctx.storage.getUrl(a);
+    });
+    const { items } = await t.query(api.feed.list, auth);
+    for (const row of items.slice(0, 2)) {
+      expect(row.image).toBe(url);
+      expect(row.card?.[1]).toMatchObject({ type: "image", url });
+    }
+    expect(items[2].card?.[1]).toMatchObject({ type: "figure", url: "https://journal.test/chart" });
+  });
+
   it("finds a summary on the first page even after the latest 48 jobs were archived", async () => {
     const t = withConvex();
     const id = await t.run(async (ctx) => {

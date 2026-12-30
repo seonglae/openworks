@@ -125,6 +125,11 @@ in Insights. Openworks checks pictures after saving the text. Most load
 from the publisher. Openworks saves a copy when it detects a link that
 will expire. If a picture fails to load, you can still read the text.
 
+For an arXiv paper, Openworks looks for the first usable image in the
+figures on the HTML page. For other papers it checks the publisher's page
+for a preview. If there is no picture, [Feed](/docs/feed/) can show
+a formula from the summary. It prefers an equation on its own line.
+
 To look for pictures on older items, run this from the checkout root.
 It queues up to ten unchecked articles or newsletters, newest first.
 It skips archived items.
@@ -133,7 +138,15 @@ It skips archived items.
 npx convex run figures:backfillStories '{"limit":10}'
 ```
 
-To try again for stories with no pictures, replace `<job ID>` with the
+For older papers, use this command instead. It checks up to ten
+unarchived papers, newest first. The main worker writes the labelled
+points for each paper in Feed. Repeat the command for the next batch.
+
+```bash
+npx convex run figures:backfill '{"limit":10}'
+```
+
+To try again for an item with no picture, replace `<job ID>` with the
 item ID from the link and run this command.
 
 ```bash
@@ -153,8 +166,10 @@ When an agent summarizes a newsletter, it can suggest text to add to a
 matching Notion page. An agent can also suggest where to file a quote or
 note from Insights. If no page fits, there may be no edit to review.
 
-The Feed shows up to two pending edits per item. An illustrated story
-with a labelled summary shows one. Open the item and choose
+The Feed highlights the proposed text between the surrounding lines
+when the agent supplies them. It shows up to two pending edits per item.
+A paper with labelled points or an illustrated story with a labelled
+summary shows one. Open the item and choose
 **Suggestion** to see all its edits, the destination pages and any surrounding
 text. You can also review a proposed placement by expanding the note in
 **Insights**.

@@ -42,6 +42,7 @@ import type * as lib_workflowDocument from "../lib/workflowDocument.js";
 import type * as machine from "../machine.js";
 import type * as mailbox from "../mailbox.js";
 import type * as notion from "../notion.js";
+import type * as paperCards from "../paperCards.js";
 import type * as paperLinks from "../paperLinks.js";
 import type * as plans from "../plans.js";
 import type * as push from "../push.js";
@@ -114,6 +115,7 @@ declare const fullApi: ApiFromModules<{
   machine: typeof machine;
   mailbox: typeof mailbox;
   notion: typeof notion;
+  paperCards: typeof paperCards;
   paperLinks: typeof paperLinks;
   plans: typeof plans;
   push: typeof push;

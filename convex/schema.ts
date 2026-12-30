@@ -20,7 +20,7 @@ import {
   WORKFLOW_RUN_STATUSES,
   WORKFLOW_STEP_STATUSES,
 } from "@openworks/domain";
-import { agentTargetType, figure, literals, rejectReason, workflowAttachment } from "./validators.ts";
+import { agentTargetType, figure, literals, paperRoles, rejectReason, workflowAttachment } from "./validators.ts";
 
 // The table definitions are what Convex enforces on every write, so they read
 // from the same vocabularies the mutation validators do. Spelled out here
@@ -279,6 +279,21 @@ export default defineSchema({
     // Feed pages read just one picture and takeaway even for a long newsletter.
     figure: v.optional(figure),
     insight: v.optional(v.string()),
+    // Feed pages need the argument and equation without the full summary.
+    cardSummaryId: v.optional(v.id("summaries")),
+    cardFormula: v.optional(v.string()),
+    cardFormulaNote: v.optional(v.string()),
+    cardRoles: v.optional(paperRoles),
+    visualCaption: v.optional(v.string()),
+    cardPending: v.optional(v.boolean()),
+    cardRetryAt: v.optional(v.number()),
+    cardClaim: v.optional(
+      v.object({
+        claimedBy: v.string(),
+        claimBoot: v.string(),
+        attempt: v.string(),
+      }),
+    ),
     // True while the backfill script is actively generating tldr for this
     // job. Cleared as soon as tldr is written (or on explicit fail). UI shows
     // a spinner while this is true.
@@ -340,6 +355,7 @@ export default defineSchema({
     .index("by_createdAt", ["createdAt"])
     .index("by_type_createdAt", ["type", "createdAt"])
     .index("by_type_archived_createdAt", ["type", "archived", "createdAt"])
+    .index("by_cardQueue", ["type", "archived", "status", "cardPending", "createdAt"])
     .index("by_type_archived_archivedAt", ["type", "archived", "archivedAt"])
     // Insight harvest queue (insights.listHarvestable). Every column of the
     // predicate is in the key, including `insightsHarvestedAt: undefined`, so
@@ -437,6 +453,7 @@ export default defineSchema({
     embeddedAt: v.optional(v.number()),
   })
     .index("by_jobId", ["jobId"])
+    .index("by_jobId_index", ["jobId", "index"])
     .index("by_jobId_figuresCheckedAt", ["jobId", "figuresCheckedAt"])
     .index("by_embedded", ["embeddedAt"])
     .vectorIndex("by_embedding", { vectorField: "embedding", dimensions: 384 })

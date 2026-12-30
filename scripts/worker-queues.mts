@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { ActorStopped, type ProviderName } from "./actor.mts";
 import { jobCandidates, jobOrder } from "./job-worker.mts";
+import type { writePaperCard } from "./paper-card.mts";
 
 type Poll = (value?: unknown) => void | Promise<void>;
 type QueueOptions = {
@@ -7,6 +9,10 @@ type QueueOptions = {
   convex: (fn: string, args?: Record<string, unknown>) => Promise<any>;
   startJob: (job: any, provider: ProviderName, signal: AbortSignal) => Promise<void>;
   startChat: (entry: any, signal: AbortSignal) => Promise<void>;
+  startPaperCard: (
+    paper: Parameters<typeof writePaperCard>[0],
+    controls: Parameters<typeof writePaperCard>[2],
+  ) => ReturnType<typeof writePaperCard>;
   freeSlots: () => number;
   readyForText: () => boolean;
   stopping: () => boolean;
@@ -31,6 +37,7 @@ export function createWorkerQueues({
   convex,
   startJob,
   startChat,
+  startPaperCard,
   freeSlots,
   readyForText,
   stopping,
@@ -118,11 +125,46 @@ export function createWorkerQueues({
     }
   }
 
+  async function pollPaperCards() {
+    if (freeSlots() <= 0 || !readyForText()) return;
+    // A backfill can trigger another push as soon as the first two claims land.
+    const slots = 2 - [...active.keys()].filter((key) => key.startsWith("card:")).length;
+    if (slots <= 0) return;
+    const ids: string[] = await convex("paperCards:queue", { limit: 2 });
+    for (const jobId of ids.slice(0, slots)) {
+      if (stopping() || freeSlots() <= 0) break;
+      const key = "card:" + jobId;
+      if (active.has(key) || deferred.has(key)) continue;
+      const controller = new AbortController();
+      active.set(key, controller);
+      launch(key, async () => {
+        const args = { jobId, ...owner, attempt: randomUUID() };
+        try {
+          const task = await convex("paperCards:claim", args);
+          if (!task) {
+            deferred.add(key);
+            return;
+          }
+          const card = await startPaperCard(task, {
+            signal: controller.signal,
+            stillWanted: () => convex("paperCards:wanted", args),
+          });
+          await convex("paperCards:save", { ...args, ...card });
+        } catch (error) {
+          // Even a failed request may have committed the claim.
+          await convex("paperCards:release", args).catch(() => {});
+          throw error;
+        }
+      });
+    }
+  }
+
   return {
     runWatch,
     pollJobs,
     pollStuck,
     pollChats,
+    pollPaperCards,
     get size() {
       return active.size;
     },

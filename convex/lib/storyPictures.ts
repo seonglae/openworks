@@ -197,24 +197,27 @@ function candidates(html: string, base: URL, readme: boolean, arxiv: boolean) {
   return found;
 }
 
-export function storyPictures(html: string, base: URL) {
+export function storyPictures(html: string, base: URL, paper = false) {
   const page = html
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<(nav|aside|footer|script|template|svg|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "");
   const readme = /^(www\.)?github\.com$/.test(base.hostname);
   const arxiv = /^(www\.)?arxiv\.org$/.test(base.hostname);
   let preview: string | undefined;
-  if (!readme && !arxiv) {
+  if ((paper || !readme) && !arxiv) {
     for (const [meta] of page.matchAll(/<meta\b[^>]*>/gi)) {
       const { name, property, content } = attributes(meta);
       const key = (property ?? name)?.toLowerCase();
       if (!content || (key !== "og:image" && key !== "twitter:image")) continue;
       const url = pictureAddress(content, base.href);
-      if (!url || titleCard.test(url)) continue;
+      if (!url || (!paper && titleCard.test(url))) continue;
       preview = url;
       if (key === "og:image") break;
     }
   }
+  // A publisher's page can list unrelated papers. Only its own preview
+  // identifies this one. arXiv marks the figures inside the paper itself.
+  if (paper && !arxiv) return { pictures: [], preview };
   const body = readme
     ? (page.match(/<article\b[^>]*markdown-body[^>]*>(.*?)<\/article>/is)?.[1] ??
       page.match(/<article\b[^>]*>(.*?)<\/article>/is)?.[1] ??
@@ -223,14 +226,13 @@ export function storyPictures(html: string, base: URL) {
     : articleBody(page);
   const pictures: Picture[] = [];
   const seen = new Set<string>();
-  const ranked = candidates(body, base, readme, arxiv)
-    .flatMap(({ url, frames, alt, teaser }) => {
-      const description = frames.find((f) => f.caption)?.caption;
-      if (teaser && !description) return [];
-      const caption = description || alt;
-      return [{ url, caption, score: caption ? 2 : frames.length ? 1 : 0 }];
-    })
-    .sort((a, b) => b.score - a.score);
+  const ranked = candidates(body, base, readme, arxiv).flatMap(({ url, frames, alt, teaser }) => {
+    const description = frames.find((f) => f.caption)?.caption;
+    if (teaser && !description) return [];
+    const caption = description || alt;
+    return [{ url, caption, score: caption ? 2 : frames.length ? 1 : 0 }];
+  });
+  if (!paper) ranked.sort((a, b) => b.score - a.score);
   for (const { url, caption } of ranked) {
     const key = pictureKey(url);
     if (seen.has(key) || (caption && seen.has(caption))) continue;

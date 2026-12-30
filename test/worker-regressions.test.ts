@@ -98,23 +98,88 @@ it("distinguishes a missing row from a failed async request in JSON callers", as
   expect(await run("example:get")).toBeNull();
 });
 
-function queues() {
+function queues(slots = 1) {
   const convex = vi.fn();
   const startJob = vi.fn().mockResolvedValue(undefined);
   const startChat = vi.fn().mockResolvedValue(undefined);
+  const startPaperCard = vi.fn();
   const wake = vi.fn();
   const q = createWorkerQueues({
     owner,
     convex,
     startJob,
     startChat,
+    startPaperCard,
     wake,
-    freeSlots: () => 1 - q.size,
+    freeSlots: () => slots - q.size,
     stopping: () => false,
     readyForText: () => true,
   });
-  return { q, convex, startJob, startChat, wake };
+  return { q, convex, startJob, startChat, startPaperCard, wake };
 }
+it("shares slots and cancellation with paper cards and saves only the claimed work", async () => {
+  const { q, convex, startPaperCard, wake } = queues();
+  const task = { title: "Test", summary: "Source" };
+  const answer = { roles: { solution: "Method" } };
+  let finish!: () => void;
+  convex.mockResolvedValueOnce(["paper", "other"]).mockResolvedValueOnce(task).mockResolvedValueOnce(true);
+  startPaperCard.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(answer);
+      }),
+  );
+  await q.runWatch(q.pollPaperCards);
+  await q.runWatch(q.pollJobs);
+  expect(q.size).toBe(1);
+  expect(convex).toHaveBeenCalledTimes(2);
+  const args = convex.mock.calls[1][1];
+  expect(args).toMatchObject({ ...owner, jobId: "paper", attempt: expect.any(String) });
+  expect(startPaperCard).toHaveBeenCalledWith(task, expect.anything());
+  const options = startPaperCard.mock.calls[0][1];
+  expect(await options.stillWanted()).toBe(true);
+  expect(convex).toHaveBeenLastCalledWith("paperCards:wanted", args);
+  finish();
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+  expect(convex).toHaveBeenLastCalledWith("paperCards:save", { ...args, ...answer });
+  expect(q.size).toBe(0);
+});
+
+it("leaves room for other work during a backlog of paper cards", async () => {
+  const { q, convex, startPaperCard } = queues(5);
+  const jobs = [
+    ["a", "b"],
+    ["c", "d"],
+  ];
+  convex.mockImplementation(async (fn) => (fn === "paperCards:queue" ? jobs.shift() : {}));
+  startPaperCard.mockImplementation(
+    (_, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(Error("aborted")))),
+  );
+  await q.runWatch(q.pollPaperCards);
+  await q.runWatch(q.pollPaperCards);
+  const count = q.size;
+  q.stop();
+  await vi.waitFor(() => expect(q.size).toBe(0));
+  expect(count).toBe(2);
+});
+
+it("releases a card on a lost claim response or a stopped CLI", async () => {
+  for (const lost of [true, false]) {
+    const { q, convex, startPaperCard, wake } = queues();
+    convex.mockResolvedValueOnce(["paper"]);
+    if (lost) convex.mockRejectedValueOnce(Error("offline"));
+    else convex.mockResolvedValueOnce({ title: "Test", summary: "Summary" });
+    startPaperCard.mockImplementationOnce(
+      (_, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(Error("aborted")))),
+    );
+    await q.runWatch(q.pollPaperCards);
+    q.stop();
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+    expect(convex).toHaveBeenLastCalledWith("paperCards:release", convex.mock.calls[1][1]);
+    expect(q.size).toBe(0);
+  }
+});
+
 it("reserves the slot during the claim, skips a refusal and uses the full job", async () => {
   install("claude");
   const { q, convex, startJob } = queues();

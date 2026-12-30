@@ -4,6 +4,42 @@ import { feedCard } from "../src/feedCard.ts";
 const types = (blocks: { type: string }[] | undefined) => blocks?.map((b) => b.type);
 
 describe("a feed card's composition", () => {
+  it("ends a paper without edits at the takeaway instead of repeating the short summary", () => {
+    const card = feedCard(
+      {
+        kind: "job",
+        title: "Notes",
+        subtitle: "Paper",
+        jobId: "j",
+        lines: ["First", "Second", "Third"],
+        roles: { problem: "What", motivation: "Why", solution: "How", result: "Measured", insight: "Keep" },
+        formula: "p = q",
+        formulaNote: "The values agree.",
+        visualCaption: "Equal probabilities.",
+      },
+      "en",
+    )!;
+    expect(types(card)).toEqual(["header", "formula", "roles", "actions"]);
+    expect(card[1]).toMatchObject({ tex: "p = q", note: "The values agree.", caption: "Equal probabilities." });
+    expect(card[2]).toMatchObject({
+      items: ["Problem", "Motivation", "Method", "Result", "Takeaway"].map((label) => ({ label })),
+    });
+  });
+
+  it("keeps a one-line summary beside edits until the paper has roles", () => {
+    const item = { kind: "job", title: "Notes", subtitle: "Paper", jobId: "j", notion: 1, lines: ["First"] };
+    expect(feedCard(item, "en")![1]).toMatchObject({ type: "text", text: "First" });
+    expect(feedCard({ ...item, roles: { solution: "  " } }, "en")![1]).toMatchObject({ type: "text", text: "First" });
+  });
+
+  it("gives an insight its interpretation just once even without a placement", () => {
+    const item = { kind: "insight", title: "Quote", insightId: "i", lines: ["Quote", "Meaning"] };
+    expect(types(feedCard(item, "en"))).toEqual(["header", "quote", "actions"]);
+    expect(feedCard({ ...item, lines: ["Quote and the rest"] }, "en")![1]).toMatchObject({
+      text: "Quote and the rest",
+    });
+  });
+
   it("lays a paper out as its figure, its argument in role order ending on the takeaway, one edit and the rest behind Open", () => {
     const card = feedCard(
       {

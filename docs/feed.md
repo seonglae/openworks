@@ -14,9 +14,17 @@ has its own switches.
 ## Read an item
 
 - Unarchived newsletters, papers and articles appear when they have a
-  short summary (`tldr`). You see up to three lines. Choose **Open** to
-  read the full item in its tab. **Original** opens the source when there
-  is a URL.
+  short summary (`tldr`). Choose **Open** to read the full item in its
+  tab. **Original** opens the source when there is a URL.
+- A paper starts with up to two lines from the short summary. The
+  [worker](/docs/workers/) reads the detailed summary and writes
+  **Problem**, **Motivation**, **Method**, **Result** and **Takeaway**.
+  It leaves out points the summary does not cover. You can read the
+  card without connecting Notion.
+- Look above the text for a figure from the paper or a preview from
+  its publisher. If neither is available, you may see a screenshot you
+  pasted or a key equation from the summary. The caption can arrive
+  later. To check an older paper, see [pictures in a summary](/docs/intake/#open-an-item).
 - Newsletters group the news under **Research**, **Industry** and
   **Science**. Empty sections stay hidden. An illustrated article can
   show **Claim**, **Evidence** and **So what**.
@@ -24,10 +32,13 @@ has its own switches.
   be shorter here. Select the picture to open it in a new browser tab.
   Choose **Open** for the full caption and any other pictures.
 - An [insight](/docs/everyday/#insights) appears when its status is
-  `suggested`, even if the agent found no Notion page for it. **Open**
-  takes you to Insights.
-- You can review up to two suggested edits at a time. A picture and
-  labelled summary leave room for one. Open the item for the rest.
+  `suggested`, even if the agent found no Notion page for it. Look below
+  the quote or screenshot for the agent's interpretation. **Open** takes
+  you to Insights.
+- You can review up to two suggested edits at a time. A paper with
+  labelled points or an illustrated story with labels shows one.
+  Open the item for the rest. The highlighted text is the proposed
+  addition. When available, the lines above and below show where it fits.
   Use the check to **Apply** or the cross to **Reject** and choose a
   reason. See [Suggested Notion edits](/docs/intake/#suggested-notion-edits)
   for setup and retries.
@@ -44,8 +55,8 @@ apply its proposed placement.
 The [iPhone app](/docs/iphone/) requests eight items first, then batches
 of 12. It shuffles each batch. Pull down to reshuffle.
 Returning after more than ten minutes in the background also reshuffles
-the Feed. A paper shows up to two summary lines. When edits need space,
-you may see only the second line. Long cards show less text to keep
+the Feed. While a paper waits for its labelled points, you may see only
+the second summary line beside an edit. Long cards show less text to keep
 the controls in reach. Tap the job to read more.
 
 Tap a picture to see it full screen. Pinch to zoom. Tap again to close.
@@ -63,3 +74,7 @@ An item with a detailed summary can still lack the short version the Feed
 uses. Look in **Archived** for items you removed.
 To add something, use [Add](/docs/intake/). If it stays `pending`, check
 [Workers](/docs/workers/#read-a-waiting-job).
+
+If a new paper still shows only its short summary, check that the main
+worker is running and has a signed-in CLI. If it cannot write the
+labelled points, it waits 15 minutes before trying again.

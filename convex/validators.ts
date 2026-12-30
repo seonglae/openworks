@@ -20,6 +20,15 @@ export const figure = v.object({
   caption: v.optional(v.string()),
 });
 
+export const paperRoles = v.object({
+  problem: v.optional(v.string()),
+  motivation: v.optional(v.string()),
+  solution: v.optional(v.string()),
+  result: v.optional(v.string()),
+  observation: v.optional(v.string()),
+  insight: v.optional(v.string()),
+});
+
 export const agentTargetType = literals([...ENTITY_TYPES, ...JOB_TYPES]);
 export const rejectReason = literals(REJECT_REASONS);
 export const agentRunAttachment = v.object({ kind: v.literal("agentRun"), id: v.id("agentRuns") });

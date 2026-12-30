@@ -1,6 +1,14 @@
 import { MdNotion } from "../components/markdown";
 
-function DiffSection({ text, variant }: { text: string | undefined; variant: "context" | "add" }) {
+function DiffSection({
+  text,
+  variant,
+  maxLines,
+}: {
+  text: string | undefined;
+  variant: "context" | "add";
+  maxLines?: number;
+}) {
   if (!text?.trim()) {
     return (
       <div className="px-3 py-1 bg-paper-warm/30">
@@ -19,7 +27,10 @@ function DiffSection({ text, variant }: { text: string | undefined; variant: "co
   return (
     <div className={`flex ${bg} ${border}`}>
       <span className={`shrink-0 w-6 text-center mono text-xs leading-6 select-none ${prefixColor}`}>{prefix}</span>
-      <div className={`flex-1 min-w-0 px-2 py-1 prose prose-sm max-w-none break-words ${textColor}`}>
+      <div
+        className={`flex-1 min-w-0 px-2 py-1 prose prose-sm max-w-none break-words ${textColor}`}
+        style={maxLines ? { maxHeight: `calc(${maxLines}lh + 0.5rem)`, overflow: "auto" } : undefined}
+      >
         <MdNotion>{text}</MdNotion>
       </div>
     </div>
@@ -30,16 +41,18 @@ export function DiffBlock({
   contextBefore,
   content,
   contextAfter,
+  maxLines,
 }: {
   contextBefore?: string;
   content: string;
   contextAfter?: string;
+  maxLines?: number;
 }) {
   return (
     <div className="mt-2 border border-rule overflow-hidden text-sm">
-      <DiffSection text={contextBefore} variant="context" />
-      <DiffSection text={content} variant="add" />
-      <DiffSection text={contextAfter} variant="context" />
+      <DiffSection text={maxLines ? contextBefore?.trim().split("\n").at(-1) : contextBefore} variant="context" />
+      <DiffSection text={content} variant="add" maxLines={maxLines} />
+      <DiffSection text={maxLines ? contextAfter?.trim().split("\n")[0] : contextAfter} variant="context" />
     </div>
   );
 }

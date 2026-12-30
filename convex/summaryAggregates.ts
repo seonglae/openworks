@@ -3,7 +3,8 @@
 // jobs.ts can call it without an import cycle.
 
 import { v } from "convex/values";
-import { shorten } from "@openworks/core";
+import { lowestBy, paperFormula, shorten } from "@openworks/core";
+import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, type MutationCtx } from "./_generated/server";
 import { requireOwner } from "./auth";
@@ -53,7 +54,32 @@ export async function syncSummaryAggregates(ctx: MutationCtx, jobId: Id<"jobs">)
   const prev = job.summaryScores ?? [];
   const scoresChanged = prev.length !== scores.length || prev.some((s, i) => s !== scores[i]);
   const patch: Partial<Doc<"jobs">> = {};
-  const { figure, insight } = preview(job.type === "newsletter" || job.type === "article" ? rows : []);
+  const paper = job.type === "paper" ? lowestBy(rows, (r) => r.index) : undefined;
+  const story = preview(job.type === "newsletter" || job.type === "article" ? rows : []);
+  const figure = paper?.figuresCheckedAt !== undefined ? paper.figures?.[0] : story.figure;
+  const insight = story.insight;
+  if (paper || job.cardSummaryId) {
+    const equation = paper && !figure ? paperFormula(paper.summary) : undefined;
+    const changed =
+      job.cardSummaryId !== paper?._id || job.figure?.url !== figure?.url || job.cardFormula !== equation?.tex;
+    if (changed) {
+      // A replacement summary can arrive while a worker still has the old one.
+      patch.cardSummaryId = paper?._id;
+      patch.cardFormula = equation?.tex;
+      patch.cardRoles = undefined;
+      patch.visualCaption = undefined;
+      patch.cardClaim = undefined;
+      patch.cardRetryAt = undefined;
+    }
+    if (job.cardFormulaNote !== equation?.note) patch.cardFormulaNote = equation?.note;
+    // Wait for the image check so the caption describes the winning visual.
+    const pending =
+      (paper?.figuresCheckedAt !== undefined && !!job.tldr?.length && (changed || !job.cardRoles)) || undefined;
+    if (job.cardPending !== pending) patch.cardPending = pending;
+    if (!pending && job.cardClaim) patch.cardClaim = undefined;
+    if (paper && paper._id !== job.cardSummaryId && paper.figuresCheckedAt === undefined)
+      await ctx.scheduler.runAfter(0, internal.figures.fetchOne, { jobId });
+  }
   if (job.insight !== insight) patch.insight = insight;
   if (
     job.figure?.url !== figure?.url ||

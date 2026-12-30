@@ -22,6 +22,11 @@ export type FeedItem = {
   // Notion edits still pending on the item.
   notion?: number;
   figure?: Doc<"jobs">["figure"];
+  image?: string;
+  roles?: Doc<"jobs">["cardRoles"];
+  formula?: string;
+  formulaNote?: string;
+  visualCaption?: string;
   insight?: string;
   place?: { pageName: string; content: string; contextBefore?: string; contextAfter?: string };
   card?: CardBlock[];
@@ -165,7 +170,8 @@ export const list = query({
         at: r.createdAt,
         title: firstLine(r.text) || "[image]",
         subtitle: r.source ?? "Insight",
-        lines: [r.text, r.interpretation].filter((x): x is string => Boolean(x)),
+        image: r.imageId ? ((await ctx.storage.getUrl(r.imageId)) ?? undefined) : undefined,
+        lines: r.interpretation ? [r.text, r.interpretation] : [r.text],
         open: { tab: "insights" },
         insightId: r._id,
         ...(r.notionPageId && r.notionContent
@@ -199,6 +205,8 @@ async function jobRow(ctx: QueryCtx, j: Doc<"jobs">, kind: { label: string; isla
     .query("suggestions")
     .withIndex("by_jobId", (q) => q.eq("jobId", j._id))
     .collect();
+  const screenshot = j.imageIds?.[0] ?? j.imageId;
+  const image = !j.figure && screenshot ? await ctx.storage.getUrl(screenshot) : null;
   return {
     key: `job:${j._id}`,
     kind: "job",
@@ -208,6 +216,15 @@ async function jobRow(ctx: QueryCtx, j: Doc<"jobs">, kind: { label: string; isla
     subtitle: kind.label,
     lines: j.tldr?.slice(0, 3),
     figure: j.figure,
+    image: image ?? undefined,
+    ...(j.type === "paper"
+      ? {
+          roles: j.cardRoles,
+          visualCaption: j.visualCaption,
+          formula: j.figure ? undefined : j.cardFormula,
+          formulaNote: j.figure ? undefined : j.cardFormulaNote,
+        }
+      : {}),
     insight: j.insight,
     open: { tab: j.type!, item: j._id },
     jobId: j._id,

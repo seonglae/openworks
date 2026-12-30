@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { preparePullRequest, prRoot } from "./pr-fix.mts";
 import { createWorkerQueues, createConvexRun } from "./worker-queues.mts";
 import { processJob } from "./job-worker.mts";
+import { writePaperCard } from "./paper-card.mts";
 import { sendPeriod } from "./digest-send.mts";
 import { readOutlookEvents } from "./outlook.mts";
 import { execFile, execFileSync } from "child_process";
@@ -2034,6 +2035,7 @@ const queues = createWorkerQueues({
   readyForText,
   wake: wakeQueues,
   startChat: answerChat,
+  startPaperCard: async (paper, controls) => writePaperCard(paper, await getLanguageName(), controls),
   startJob: (job, provider, signal) =>
     processJob(job, provider, {
       owner: workerOwner,
@@ -2045,7 +2047,7 @@ const queues = createWorkerQueues({
       defer: () => queues.defer(job._id),
     }),
 });
-const { runWatch, pollJobs, pollStuck, pollChats } = queues;
+const { runWatch, pollJobs, pollStuck, pollChats, pollPaperCards } = queues;
 const { pollWorkflowSteps } = workflowWorker;
 
 type BibEntry = { type: string; key: string; fields: Record<string, string> };
@@ -2337,6 +2339,7 @@ const WATCHES: Watch[] = [
   { query: "diet:getPending", args: workerOwner, run: pollDiet },
   { query: "expressions:getPendingEnrich", run: pollVocab },
   { query: "paperLinks:pendingForLinks", args: { limit: 1 }, run: pollPaperLinks },
+  { query: "paperCards:queue", args: { limit: 2 }, run: pollPaperCards },
   { query: "insights:listNew", run: pollInsights },
   { query: "insights:listHarvestable", args: { limit: 1 }, run: pollInsightHarvest },
   { query: "mailbox:getPendingRequest", args: workerOwner, run: handleMailbox },
@@ -2365,6 +2368,7 @@ const CAPACITY_BOUND: Watch["run"][] = [
   pollDiet,
   pollVocab,
   pollPaperLinks,
+  pollPaperCards,
   pollInsights,
   pollInsightHarvest,
 ];
