@@ -200,6 +200,13 @@ export function ResearchView({ focusSlug }: { focusSlug?: string | null }) {
   );
 }
 
+const VECTOR_CUTOFF = 0.25;
+const WORD_CUTOFF = 0.02;
+
+function relatedPapers<T extends { score: number; type: string | null }>(summaries: T[] | undefined, cutoff: number) {
+  return summaries?.filter((job) => (job.type === "paper" || job.type === "article") && job.score > cutoff);
+}
+
 function ResearchRow({
   project,
   nodes,
@@ -278,18 +285,20 @@ function ResearchRow({
       .then(setVectorResults)
       .catch(() => setVectorResults(null));
   }, [expanded, project._id, findRelated]);
-  // Fallback: jaccard if no embedding yet
+  // Even a full set of nearby summaries can contain only newsletters or weak matches.
+  const vectorJobs = relatedPapers(vectorResults?.summaries, VECTOR_CUTOFF);
   const relatedJobsFallback = useQuery(
     api.research.getRelatedJobs,
-    expanded && vectorResults && vectorResults.summaries.length === 0 ? { researchId: project._id, limit: 10 } : "skip",
+    expanded && vectorJobs?.length === 0 ? { researchId: project._id, limit: 10 } : "skip",
   );
   const relatedPlansFallback = useQuery(
     api.research.getRelatedPlanItems,
     expanded && vectorResults && vectorResults.planItems.length === 0 ? { researchId: project._id, limit: 10 } : "skip",
   );
-  const relatedJobs = vectorResults?.summaries.length ? vectorResults.summaries : relatedJobsFallback;
-  const relatedPlans = vectorResults?.planItems.length ? vectorResults.planItems : relatedPlansFallback;
-  const usingEmbedding = (vectorResults?.summaries.length ?? 0) > 0;
+  const relatedJobs = vectorJobs?.length ? vectorJobs : relatedPapers(relatedJobsFallback, WORD_CUTOFF);
+  const relatedPlans = vectorResults?.planItems.length
+    ? vectorResults.planItems.filter((item) => item.score > VECTOR_CUTOFF)
+    : relatedPlansFallback?.filter((item) => item.score > WORD_CUTOFF);
   const fileSummary = useQuery(api.researchFiles.summary, expanded ? { researchSlug: project.slug } : "skip");
   const arxivPapers = useQuery(api.researchPapers.listByResearch, expanded ? { researchSlug: project.slug } : "skip");
   // Map arxiv id -> registered paper job, so an arxiv paper that also lives in
@@ -512,55 +521,48 @@ function ResearchRow({
 
           <div>
             <div className="mono text-xs font-bold text-ink-2 tracking-wide mb-1.5">
-              related ({relatedJobs?.filter((rj) => rj.type === "paper" || rj.type === "article").length ?? "..."})
+              related ({relatedJobs?.length ?? "..."})
             </div>
-            {relatedJobs && relatedJobs.length === 0 ? (
+            {relatedJobs?.length === 0 ? (
               <div className="mono text-[11px] text-ink-4 italic">No matches. Add keywords to find papers.</div>
             ) : (
               <div className="space-y-0.5">
-                {relatedJobs
-                  ?.filter(
-                    (rj) => (rj.type === "paper" || rj.type === "article") && rj.score > (usingEmbedding ? 0.25 : 0.02),
-                  )
-                  .map((rj) => (
-                    <button
-                      key={rj.jobId}
-                      onClick={() => setSelectedJobId(rj.jobId as Id<"jobs">)}
-                      className="flex items-center gap-2 text-sm w-full text-left hover:bg-paper-warm/30 rounded px-1 py-0.5 transition-colors"
+                {relatedJobs?.map((rj) => (
+                  <button
+                    key={rj.jobId}
+                    onClick={() => setSelectedJobId(rj.jobId as Id<"jobs">)}
+                    className="flex items-center gap-2 text-sm w-full text-left hover:bg-paper-warm/30 rounded px-1 py-0.5 transition-colors"
+                  >
+                    <span className="mono text-[11px] text-ink-3 w-[40px]">{(rj.score * 100).toFixed(0)}%</span>
+                    <span
+                      className={`mono text-[11px] tracking-wider w-[60px] shrink-0 ${
+                        rj.type === "paper" ? "text-rust" : "text-ink-3"
+                      }`}
                     >
-                      <span className="mono text-[11px] text-ink-3 w-[40px]">{(rj.score * 100).toFixed(0)}%</span>
-                      <span
-                        className={`mono text-[11px] tracking-wider w-[60px] shrink-0 ${
-                          rj.type === "paper" ? "text-rust" : "text-ink-3"
-                        }`}
-                      >
-                        {rj.type ?? "-"}
-                      </span>
-                      <span className="text-ink flex-1 truncate">{rj.title}</span>
-                    </button>
-                  ))}
+                      {rj.type ?? "-"}
+                    </span>
+                    <span className="text-ink flex-1 truncate">{rj.title}</span>
+                  </button>
+                ))}
               </div>
             )}
           </div>
 
           <div>
             <div className="mono text-xs font-bold text-ink-2 tracking-wide mb-1.5">
-              related plan items (
-              {relatedPlans?.filter((rp) => rp.score > (usingEmbedding ? 0.25 : 0.02)).length ?? "..."})
+              related plan items ({relatedPlans?.length ?? "..."})
             </div>
-            {relatedPlans && relatedPlans.filter((rp) => rp.score > (usingEmbedding ? 0.25 : 0.02)).length === 0 ? (
+            {relatedPlans?.length === 0 ? (
               <div className="mono text-[11px] text-ink-4 italic">none</div>
             ) : (
               <div className="space-y-0.5">
-                {relatedPlans
-                  ?.filter((rp) => rp.score > (usingEmbedding ? 0.25 : 0.02))
-                  .map((rp) => (
-                    <div key={rp.itemId} className="flex items-center gap-2 text-sm">
-                      <span className="mono text-[11px] text-ink-3 w-[40px]">{(rp.score * 100).toFixed(0)}%</span>
-                      <span className="mono text-[11px] text-ink-3 w-[80px]">{rp.date}</span>
-                      <span className="text-ink flex-1 truncate">{rp.title}</span>
-                    </div>
-                  ))}
+                {relatedPlans?.map((rp) => (
+                  <div key={rp.itemId} className="flex items-center gap-2 text-sm">
+                    <span className="mono text-[11px] text-ink-3 w-[40px]">{(rp.score * 100).toFixed(0)}%</span>
+                    <span className="mono text-[11px] text-ink-3 w-[80px]">{rp.date}</span>
+                    <span className="text-ink flex-1 truncate">{rp.title}</span>
+                  </div>
+                ))}
               </div>
             )}
           </div>

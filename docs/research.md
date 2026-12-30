@@ -72,6 +72,12 @@ request a fresh inference.
 
 Expand the row to see related papers, articles and plan items. Select a
 paper or article to open it. The app looks for similar summaries and plan
-items separately. For each empty result set it tries matching words.
-If matches are missing, choose **edit** beside **keywords**, enter terms
-separated by commas and choose **save**.
+items separately. Each list uses the score cutoff for its own search.
+The number in each heading counts only the matches shown below it.
+
+If no paper or article scores high enough to appear, the app tries
+matching words from the project's title, notes and keywords. It also
+tries word matching for plan items if the first search finds none.
+
+If you see **Add keywords to find papers**, choose **edit** beside
+**keywords**. Enter terms separated by commas and choose **save**.
