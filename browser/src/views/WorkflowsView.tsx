@@ -1,6 +1,6 @@
 import { disconnect, layout, removeNode, type WorkflowDocument } from "@openworks/workflow";
 import { useMutation, useQuery } from "convex/react";
-import { useMemo, useRef, useState } from "react";
+import { useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { uiLabel, type UiLanguage } from "@openworks/domain";
@@ -25,8 +25,9 @@ const row =
   "block w-full rounded-lg px-2 py-1.5 text-left text-[13px] text-ink-2 hover:bg-paper-warm aria-pressed:bg-rust-dim aria-pressed:text-ink";
 
 type Parent = { runId: Id<"workflowRuns">; selection: Selection };
+export type WorkflowsHandle = { confirmDiscard: () => boolean };
 
-export function WorkflowsView({ lang = "en" }: { lang?: UiLanguage }) {
+export function WorkflowsView({ lang = "en", ref }: { lang?: UiLanguage; ref?: Ref<WorkflowsHandle> }) {
   const [slug, setSlug] = useState(() => new URLSearchParams(window.location.search).get("workflow") || undefined);
   const [draft, setDraft] = useState<WorkflowDocument>();
   const [fields, setFields] = useState<Fields>({});
@@ -64,6 +65,11 @@ export function WorkflowsView({ lang = "en" }: { lang?: UiLanguage }) {
   );
   const editing = !runId && !enteringInputs;
 
+  function confirmDiscard() {
+    return !draft || window.confirm("Discard unsaved workflow changes?");
+  }
+  useImperativeHandle(ref, () => ({ confirmDiscard }));
+
   function viewRun(id?: Id<"workflowRuns">, trail: Parent[] = []) {
     setParents(trail);
     setRunId(id);
@@ -72,7 +78,7 @@ export function WorkflowsView({ lang = "en" }: { lang?: UiLanguage }) {
   }
 
   function open(next?: string, create = false) {
-    if (draft && !window.confirm("Discard unsaved workflow changes?")) return;
+    if (!confirmDiscard()) return;
     setSlug(next);
     setSaved(undefined);
     setDraft(create ? newWorkflow() : undefined);

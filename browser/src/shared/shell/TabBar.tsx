@@ -1,8 +1,10 @@
-import { House, Pencil, Menu, Plus, Search } from "lucide-react";
+import { House, LayoutGrid, Pencil, Menu, Plus, Search } from "lucide-react";
 import type { ReactNode } from "react";
+import { useUiText } from "../useUiText";
 
 export function TabBar({
   onHome,
+  onDashboard,
   onMenu,
   onSearch,
   onCapture,
@@ -10,12 +12,14 @@ export function TabBar({
   active,
 }: {
   onHome: () => void;
+  onDashboard: () => void;
   onMenu: () => void;
   onSearch?: () => void;
   onCapture: () => void;
   onDraw: () => void;
-  active?: "home" | "draw";
+  active?: "home" | "draw" | "dashboard";
 }) {
+  const { t } = useUiText();
   return (
     <nav
       aria-label="Tabs"
@@ -33,6 +37,9 @@ export function TabBar({
         )}
         <TabButton label="Add" onClick={onCapture} accent>
           <Plus size={22} />
+        </TabButton>
+        <TabButton label={t("dashboard")} onClick={onDashboard} current={active === "dashboard"}>
+          <LayoutGrid size={20} />
         </TabButton>
         <TabButton label="Draw" onClick={onDraw} current={active === "draw"}>
           <Pencil size={20} />

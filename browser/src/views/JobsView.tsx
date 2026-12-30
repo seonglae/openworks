@@ -650,6 +650,9 @@ function FeedsModal({ onClose }: { onClose: () => void }) {
   return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-ink/45" onClick={onClose}>
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="RSS Feeds"
         className="w-full max-w-lg max-h-[85vh] overflow-auto rounded-2xl border border-ink/15 bg-paper shadow-2xl p-5"
         onClick={(e) => e.stopPropagation()}
       >

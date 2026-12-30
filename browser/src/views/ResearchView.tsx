@@ -600,6 +600,9 @@ function ResearchRow({
           onClick={() => setSelectedJobId(null)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={selectedJob.title || "Related item"}
             className="glass-strong rounded-2xl max-w-3xl w-full max-h-[80vh] overflow-y-auto p-6"
             onClick={(e) => e.stopPropagation()}
           >

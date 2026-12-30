@@ -25,7 +25,15 @@ const AUTHORS_PAGE = 25;
 // Papers and Authors are two views of the same corpus, so Authors lives under
 // the Paper tab rather than taking a sidebar slot of its own. Both are URL
 // states, which keeps deep links and modifier-clicks working.
-export function PaperSubNav({ active, hrefFor }: { active: "paper" | "authors"; hrefFor: (m: Mode) => string }) {
+export function PaperSubNav({
+  active,
+  hrefFor,
+  onSelect,
+}: {
+  active: "paper" | "authors";
+  hrefFor: (m: Mode) => string;
+  onSelect: (m: Mode) => void;
+}) {
   return (
     <div className="flex items-center gap-1 mb-3">
       {(["paper", "authors"] as const).map((k) => (
@@ -35,8 +43,7 @@ export function PaperSubNav({ active, hrefFor }: { active: "paper" | "authors"; 
           onClick={(e) => {
             if (isModifiedClick(e)) return;
             e.preventDefault();
-            window.history.pushState(null, "", hrefFor(k));
-            window.dispatchEvent(new PopStateEvent("popstate"));
+            onSelect(k);
           }}
           className={`mono text-[11px] tracking-wider px-2 py-0.5 rounded-full transition-colors ${
             active === k ? "droplet text-rust" : "text-ink-4 hover:text-ink-3"

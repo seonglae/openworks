@@ -12,6 +12,21 @@ recently updated first. The [digest](/docs/digest/) can include them too, and
 puts what people opened above what bots opened. Set `OPENWORKS_APP_URL` to
 link back to your app.
 
+For a count of open pull requests, failing checks and conflicts, open
+[Dashboard](/docs/feed/#dashboard). Choose **PRs** on the card to see the
+queue. Refresh the queue to check GitHub again.
+
+If GitHub cannot return details or checks for one pull request, the
+app and the digest still show the results for the others. On iPhone,
+the Dashboard counts only the failures and conflicts it could read.
+
+On the web, the card and the PR tab show **Retry** if a request fails.
+Expand a repository in **PRs** to see which rows say **Details unavailable**
+or **Checks unavailable**.
+Check that `GITHUB_TOKEN` is still valid and can read pull requests and
+checks for those repositories. If you reached a GitHub rate limit, wait
+for it to reset before choosing **Retry**.
+
 ## Run a fix
 
 Sign in to the GitHub CLI with `gh auth login` on the worker computer.

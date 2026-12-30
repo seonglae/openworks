@@ -22,9 +22,10 @@ export function usePaginatedQuery(ref: FunctionReference<"query">, args?: unknow
 }
 
 const noop = async () => undefined;
+const noPullRequests = async () => ({});
 
 export const useMutation = () => noop;
-export const useAction = () => noop;
+export const useAction = (ref: never) => (getFunctionName(ref) === "github:listOpenPRs" ? noPullRequests : noop);
 export const useConvex = () => ({ query: noop, mutation: noop, action: noop });
 export const useConvexAuth = () => ({ isLoading: false, isAuthenticated: true });
 

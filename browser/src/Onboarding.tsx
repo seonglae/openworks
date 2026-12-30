@@ -137,7 +137,7 @@ export function Onboarding() {
       setStep("connect");
       params.delete("connector");
       const query = params.toString();
-      window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
     }
   }, [settings, inputs]);
 

@@ -10,10 +10,7 @@ const { fallbackMode, MODES } = await import("../src/shared/modes");
 
 const visible = (...keys: Mode[]) => keys.map((key) => ({ key }));
 
-// The invariant under test: a `?tab=` key with no MODES slot is subnav-only.
-// Derived, so a subnav-only mode added to MODE_KEYS tomorrow joins the cases
-// below instead of quietly falling outside them.
-const subnavOnly = MODE_KEYS.filter((key) => !MODES.some((m) => m.key === key));
+const fixedModes = MODE_KEYS.filter((key) => !MODES.some((m) => m.key === key));
 
 describe("tab fallback", () => {
   it("keeps a tab that is in the enabled set", () => {
@@ -34,15 +31,15 @@ describe("tab fallback", () => {
     expect(fallbackMode("authors", visible("newsletter", "paper"))).toBeNull();
   });
 
-  it("keeps any future subnav-only mode, not just the one that ships today", () => {
+  it("keeps any future mode outside the sortable tabs", () => {
     // Stands in for the next MODE_KEYS entry added without a nav slot: the
     // guard has to ask MODES, not compare against a hardcoded key.
     expect(fallbackMode("ghost" as Mode, visible("newsletter"))).toBeNull();
   });
 
   it("exempts every mode that has no nav slot, whatever MODE_KEYS grows to hold", () => {
-    expect(subnavOnly.length).toBeGreaterThan(0);
-    for (const key of subnavOnly) expect(fallbackMode(key, visible("newsletter"))).toBeNull();
+    expect(fixedModes.length).toBeGreaterThan(0);
+    for (const key of fixedModes) expect(fallbackMode(key, visible("newsletter"))).toBeNull();
   });
 
   // Spelled out rather than derived from MODES. Deriving both sides would make
@@ -50,6 +47,6 @@ describe("tab fallback", () => {
   // in MODE_KEYS, which is the failure it exists to catch.
   it("routes every nav tab, so the deep-link vocabulary stays covered", () => {
     const stranded = MODE_KEYS.filter((key) => fallbackMode(key, visible("newsletter")) === null);
-    expect(stranded).toEqual(["newsletter", "authors"]);
+    expect(stranded).toEqual(["newsletter", "authors", "dashboard"]);
   });
 });

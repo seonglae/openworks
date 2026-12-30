@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useCallback, useContext, useMemo, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useEffectEvent, useCallback, useContext, useMemo, useRef } from "react";
 import { useQuery, useMutation, usePaginatedQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id, Doc } from "../../convex/_generated/dataModel";
@@ -10,8 +10,10 @@ import { DrawingsView } from "./DrawingsView";
 import { DietView } from "./views/DietView";
 import { VocabView } from "./views/VocabView";
 import { InsightsView } from "./views/InsightsView";
+import { DashboardView } from "./views/DashboardView";
 import { FeedView } from "./views/FeedView";
 import { UsageView } from "./views/UsageView";
+import type { WorkflowsHandle } from "./views/WorkflowsView";
 import { useUsageTracker } from "./shared/usage";
 import { ClerkEnabledContext } from "./shared/clerk";
 import { UiLanguageContext } from "./shared/useUiText.ts";
@@ -41,6 +43,7 @@ import { ThemeToggle } from "./shared/shell/ThemeToggle";
 import { CaptureSheet, type CaptureSeed } from "./shared/shell/CaptureSheet";
 import { CAPTURE_KINDS, captureKindFor } from "./shared/shell/capture";
 import { CommandPalette } from "./shared/shell/CommandPalette";
+import { ShortcutsHelp } from "./shared/shell/ShortcutsHelp";
 import { SignedIn, SignedOut, SignInButton, UserButton } from "@clerk/clerk-react";
 const WorkflowsView = lazy(async () => ({
   default: (await import("./views/WorkflowsView")).WorkflowsView,
@@ -48,6 +51,7 @@ const WorkflowsView = lazy(async () => ({
 import {
   FileText,
   Archive,
+  Keyboard,
   Search,
   Mail,
   Pencil,
@@ -287,6 +291,8 @@ export default function App() {
   const initial = readURL();
   const [mode, setModeState] = useState<Mode>(initial.mode);
   const jobType = mode === "paper" || mode === "article" || mode === "newsletter" ? mode : null;
+  const workflowEditor = useRef<WorkflowsHandle>(null);
+  const historyIndex = useRef<number>(window.history.state?.openworksIndex ?? 0);
   const [showDraw, setShowDrawState] = useState(initial.showDraw);
   const [activeDrawingId, setActiveDrawingIdState] = useState<Id<"drawings"> | null>(initial.drawingId);
   const [search, setSearch] = useState(initial.q);
@@ -333,11 +339,19 @@ export default function App() {
     ...o,
   });
 
+  const canNavigate = (next: ViewState) =>
+    (next.mode === mode && !next.showDraw) || workflowEditor.current?.confirmDiscard() !== false;
+
+  const replaceURL = (url?: string) => {
+    window.history.replaceState({ ...window.history.state, openworksIndex: historyIndex.current }, "", url);
+  };
+
   const nav = (
-    patch: { mode?: Mode; showDraw?: boolean; drawingId?: Id<"drawings"> | null; item?: string },
+    patch: { mode?: Mode; showDraw?: boolean; drawingId?: Id<"drawings"> | null; item?: string; research?: string },
     opts?: { replace?: boolean },
   ) => {
-    const resetList = (patch.mode !== undefined && patch.mode !== mode) || patch.item !== undefined;
+    const resetList =
+      (patch.mode !== undefined && patch.mode !== mode) || patch.item !== undefined || patch.research !== undefined;
     const next = viewState({
       ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
       ...(patch.showDraw !== undefined ? { showDraw: patch.showDraw } : {}),
@@ -349,13 +363,14 @@ export default function App() {
             chart: null,
             agents: [],
             item: patch.item ?? null,
-            research: null,
+            research: patch.research ?? null,
             expr: null,
             pr: null,
           }
         : {}),
       ...(patch.item ? { archived: false } : {}),
     });
+    if (!canNavigate(next)) return;
     if (patch.mode !== undefined) setModeState(next.mode);
     if (patch.showDraw !== undefined) setShowDrawState(next.showDraw);
     if (patch.drawingId !== undefined) setActiveDrawingIdState(next.drawingId);
@@ -366,7 +381,7 @@ export default function App() {
       setAgents([]);
       followLink(next.item);
       setShowArchived(next.archived);
-      setFocusResearch(null);
+      setFocusResearch(next.research);
       setFocusExpr(null);
       setFocusPR(null);
     }
@@ -379,14 +394,17 @@ export default function App() {
     // must replace: a pushState without user activation trips Chrome's history
     // manipulation intervention, which flags every same-document entry as
     // skippable and silently disables back / ctrl+back for the whole app.
-    if (opts?.replace) window.history.replaceState(null, "", url);
-    else window.history.pushState(null, "", url);
+    if (opts?.replace) replaceURL(url);
+    else {
+      historyIndex.current++;
+      window.history.pushState({ openworksIndex: historyIndex.current }, "", url);
+    }
   };
 
   const setMode = (m: Mode) => nav({ mode: m, showDraw: false, drawingId: null });
   // Anchor hrefs mirroring what nav() would push, so nav controls can be real
   // links whose modifier clicks open the same view in a new tab.
-  const modeHref = (m: Mode) =>
+  const modeHref = (m: Mode, research: string | null = null) =>
     buildURL(
       viewState({
         mode: m,
@@ -397,44 +415,52 @@ export default function App() {
         chart: null,
         agents: [],
         item: null,
-        research: null,
+        research,
         expr: null,
         pr: null,
       }),
     );
   const setActiveDrawingId = (id: Id<"drawings"> | null) => nav({ drawingId: id, showDraw: id !== null || showDraw });
 
-  // Keep filters on refresh without adding a history entry per keystroke.
-  const firstSync = useRef(true);
+  // Compare both views in the same encoding so restoring filters with Back
+  // or Forward doesn't rewrite a shared link (for example, commas in agent).
   useEffect(() => {
-    if (firstSync.current) {
-      firstSync.current = false;
-      return;
-    }
-    window.history.replaceState(null, "", buildURL(viewState()));
+    const url = buildURL(viewState());
+    if (url !== buildURL(initial)) replaceURL(url);
+    else if (window.history.state?.openworksIndex == null) replaceURL();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, searchContent, showArchived, chart, agents, paperDateBasis, openItem, focusResearch, focusExpr, focusPR]);
 
+  const onPop = useEffectEvent(() => {
+    const s = readURL();
+    const index = window.history.state?.openworksIndex ?? historyIndex.current;
+    if (!canNavigate(s)) {
+      // The browser has already moved. Go back to the editor's entry so
+      // cancelling keeps both destinations available for the next attempt.
+      const delta = historyIndex.current - index;
+      if (delta) window.history.go(delta);
+      else replaceURL(buildURL(viewState()));
+      return;
+    }
+    historyIndex.current = index;
+    setModeState(s.mode);
+    setShowDrawState(s.showDraw);
+    setActiveDrawingIdState(s.drawingId);
+    setSearch(s.q);
+    setSearchContent(s.searchContent);
+    setShowArchived(s.archived);
+    setChart(s.chart);
+    setAgents(s.agents);
+    setPaperDateBasis(s.basis);
+    followLink(s.item);
+    setFocusResearch(s.research);
+    setFocusExpr(s.expr);
+    setFocusPR(s.pr);
+  });
   useEffect(() => {
-    const onPop = () => {
-      const s = readURL();
-      setModeState(s.mode);
-      setShowDrawState(s.showDraw);
-      setActiveDrawingIdState(s.drawingId);
-      setSearch(s.q);
-      setSearchContent(s.searchContent);
-      setShowArchived(s.archived);
-      setChart(s.chart);
-      setAgents(s.agents);
-      setPaperDateBasis(s.basis);
-      followLink(s.item);
-      setFocusResearch(s.research);
-      setFocusExpr(s.expr);
-      setFocusPR(s.pr);
-    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [followLink]);
+  }, []);
   const deleteJob = useMutation(api.jobs.remove);
   const archiveJob = useMutation(api.jobs.archive);
   const unarchiveJob = useMutation(api.jobs.unarchive);
@@ -463,12 +489,13 @@ export default function App() {
     params.delete("settings");
     params.delete("connector");
     const query = params.toString();
-    window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+    window.history.replaceState(window.history.state, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
     return true;
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [capture, setCapture] = useState<CaptureSeed | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   // Optimistic tab order applied synchronously on drag end. Without it the new
   // order only lands after the Convex round-trip, so dnd-kit renders one frame
   // in the old order (the tab snaps back) then reflows when the server reply
@@ -501,12 +528,6 @@ export default function App() {
     return [...enabled, ...fresh];
   }, [appSettings, uiLang]);
 
-  const goHome = () => {
-    setSidebarOpen(false);
-    if (visibleModes.length) setMode(visibleModes[0].key);
-    else setShowSettings(true);
-  };
-
   // Render order: optimistic override while a reorder is in flight, otherwise
   // the server order. Maps override keys through the current enabled set so a
   // tab toggled off elsewhere can't reappear.
@@ -518,6 +539,13 @@ export default function App() {
     const extra = visibleModes.filter((m) => !inOverride.has(m.key));
     return ordered.length > 0 ? [...ordered, ...extra] : visibleModes;
   }, [orderOverride, visibleModes]);
+
+  const numberedModes = displayModes.slice(0, 9);
+  const goHome = () => {
+    setSidebarOpen(false);
+    if (displayModes.length) setMode(displayModes[0].key);
+    else setShowSettings(true);
+  };
 
   useEffect(() => {
     if (!orderOverride) return;
@@ -538,72 +566,6 @@ export default function App() {
   const { menu: latexMenu, copyLatex } = useLatexContextMenu();
   const searchRef = useRef<HTMLInputElement>(null);
   const prData = usePRData();
-
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target) || document.querySelector('[aria-modal="true"]')) return;
-      if (e.key === "/") {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
-    };
-    document.addEventListener("keydown", handleKey);
-    return () => document.removeEventListener("keydown", handleKey);
-  }, []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
-      if (e.key.toLowerCase() === "k" && (e.metaKey || e.ctrlKey)) {
-        if (capture || showSettings || showMailbox || contentModal) return;
-        e.preventDefault();
-        setPaletteOpen((open) => !open);
-        return;
-      }
-      if (
-        showDraw ||
-        capture ||
-        paletteOpen ||
-        showSettings ||
-        showMailbox ||
-        contentModal ||
-        sidebarOpen ||
-        document.querySelector('[aria-modal="true"]')
-      )
-        return;
-      if (e.key !== "c" || e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
-      e.preventDefault();
-      setCapture({});
-    };
-    const onPaste = (e: ClipboardEvent) => {
-      if (
-        showDraw ||
-        capture ||
-        paletteOpen ||
-        showSettings ||
-        showMailbox ||
-        contentModal ||
-        sidebarOpen ||
-        isTypingTarget(e.target) ||
-        document.querySelector('[aria-modal="true"]')
-      )
-        return;
-      const files = Array.from(e.clipboardData?.items ?? [])
-        .filter((item) => item.type.startsWith("image/"))
-        .map((item) => item.getAsFile())
-        .filter((file): file is File => file !== null);
-      const text = e.clipboardData?.getData("text/plain") ?? "";
-      if (!text.trim() && files.length === 0) return;
-      e.preventDefault();
-      setCapture({ text, files });
-    };
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("paste", onPaste);
-    return () => {
-      document.removeEventListener("keydown", onKey);
-      document.removeEventListener("paste", onPaste);
-    };
-  }, [showDraw, capture, paletteOpen, showSettings, showMailbox, contentModal, sidebarOpen]);
 
   const providers = agents.length ? agents : undefined;
   const scope = { archived: showArchived, ...(providers ? { providers } : {}) };
@@ -691,21 +653,78 @@ export default function App() {
   }, [filterResolved, openItem, itemInList, followLink, linkKey, linkedJob, agents, paged]);
   const displayJobs = linkedJob ? jobs.filter((job) => job._id !== linkedJob._id) : jobs;
   const activeJobId = (linkedJob ?? itemInList)?._id;
-  useEffect(() => {
-    if (!activeJobId || showArchived || showDraw) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "e" || e.metaKey || e.ctrlKey || e.altKey) return;
-      const el = document.activeElement;
-      const typing =
-        el instanceof HTMLElement && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-      if (typing || document.querySelector('[aria-modal="true"]')) return;
+  const onboarding = appSettingsRaw && !appSettingsRaw.onboarding?.doneAt;
+  const overlayOpen = () =>
+    capture ||
+    paletteOpen ||
+    helpOpen ||
+    showSettings ||
+    showMailbox ||
+    contentModal ||
+    sidebarOpen ||
+    onboarding ||
+    document.querySelector('[aria-modal="true"], dialog[open]');
+  const pendingG = useRef<number | null>(null);
+  const onKey = useEffectEvent((e: KeyboardEvent) => {
+    const prefix = pendingG.current;
+    pendingG.current = null;
+    if (e.defaultPrevented || e.isComposing || e.repeat || e.altKey) return;
+    if (e.metaKey || e.ctrlKey) {
+      if (e.key.toLowerCase() !== "k" || (!paletteOpen && overlayOpen())) return;
       e.preventDefault();
+      setPaletteOpen((open) => !open);
+      return;
+    }
+    if (e.key === "?" && helpOpen) {
+      e.preventDefault();
+      setHelpOpen(false);
+      return;
+    }
+    if (showDraw || isTypingTarget(e.target) || isTypingTarget(document.activeElement)) return;
+    if (overlayOpen()) return;
+    // Some keyboards need Shift for digits and punctuation.
+    if (/^[1-9]$/.test(e.key)) {
+      const tab = numberedModes[Number(e.key) - 1];
+      if (!tab) return;
+      setMode(tab.key);
+    } else if (e.key === "?") {
+      setHelpOpen(true);
+    } else if (e.key === "/") {
+      if (searchRef.current) searchRef.current.focus();
+      else setPaletteOpen(true);
+    } else if (e.shiftKey) return;
+    else if (prefix !== null && Date.now() - prefix < 1000 && (e.key === "d" || e.key === "h")) {
+      if (e.key === "d") setMode("dashboard");
+      else goHome();
+    } else if (e.key === "g") {
+      pendingG.current = Date.now();
+    } else if (e.key === "c") {
+      setCapture({});
+    } else if (e.key === "e" && activeJobId && !showArchived) {
       followLink(null);
       void archiveJob({ jobId: activeJobId });
-    };
+    } else return;
+    e.preventDefault();
+  });
+  const onPaste = useEffectEvent((e: ClipboardEvent) => {
+    if (showDraw || overlayOpen() || isTypingTarget(e.target)) return;
+    const files = Array.from(e.clipboardData?.items ?? [])
+      .filter((item) => item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null);
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    if (!text.trim() && files.length === 0) return;
+    e.preventDefault();
+    setCapture({ text, files });
+  });
+  useEffect(() => {
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [activeJobId, showArchived, showDraw, archiveJob, followLink]);
+    document.addEventListener("paste", onPaste);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("paste", onPaste);
+    };
+  }, []);
 
   const flushIfOpen = (id: Id<"jobs">) => {
     if (openItem === id) followLink(null);
@@ -759,8 +778,9 @@ export default function App() {
       {latexMenu && <LatexContextMenu menu={latexMenu} onCopy={copyLatex} />}
       {contentModal && <ContentModal jobId={contentModal} onClose={() => setContentModal(null)} />}
       {showMailbox && <MailboxModal onClose={() => setShowMailbox(false)} />}
-      {appSettingsRaw && !appSettingsRaw.onboarding?.doneAt && <Onboarding />}
+      {onboarding && <Onboarding />}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
+      {helpOpen && <ShortcutsHelp tabs={numberedModes} onClose={() => setHelpOpen(false)} />}
       {capture && (
         <CaptureSheet
           seed={capture}
@@ -787,7 +807,7 @@ export default function App() {
       )}
       <Rail
         active={showDraw ? null : mode === "authors" ? "paper" : mode}
-        onSelect={(m) => nav({ mode: m, showDraw: false, drawingId: null })}
+        onSelect={setMode}
         tabHref={modeHref}
         modes={displayModes}
         onCapture={() => setCapture({})}
@@ -817,6 +837,16 @@ export default function App() {
               <SettingsIcon size={16} />
             </button>
             <ThemeToggle />
+            <button
+              onClick={() => {
+                setSidebarOpen(false);
+                setHelpOpen(true);
+              }}
+              className="p-2 text-ink-3 hover:text-ink"
+              title={`${uiLabel("shortcuts", uiLang)} (?)`}
+            >
+              <Keyboard size={16} />
+            </button>
             {clerkEnabled && (
               <>
                 <SignedOut>
@@ -854,6 +884,13 @@ export default function App() {
               onActiveIdChange={setActiveDrawingId}
               backHref={buildURL(viewState({ drawingId: null, showDraw: true }))}
             />
+          ) : mode === "dashboard" ? (
+            <DashboardView
+              prData={prData}
+              modes={displayModes}
+              hrefFor={modeHref}
+              onGo={(mode, research) => nav({ mode, research })}
+            />
           ) : !visibleModes.length && !openItem && !focusResearch && !focusExpr && !focusPR && mode !== "authors" ? (
             <div className="py-16 text-center">
               <p className="serif text-xl text-ink-3">
@@ -881,12 +918,12 @@ export default function App() {
             <InsightsView />
           ) : mode === "workflows" ? (
             <Suspense fallback={<div className="panel text-ink-3">Loading…</div>}>
-              <WorkflowsView lang={uiLang} />
+              <WorkflowsView ref={workflowEditor} lang={uiLang} />
             </Suspense>
           ) : mode === "usage" ? (
             <UsageView />
           ) : mode === "authors" ? (
-            <AuthorsView subNav={<PaperSubNav active="authors" hrefFor={modeHref} />} />
+            <AuthorsView subNav={<PaperSubNav active="authors" hrefFor={modeHref} onSelect={setMode} />} />
           ) : mode === "pr" ? (
             <div className="panel anim d2">
               <PRView prData={prData} focus={focusPR} />
@@ -898,7 +935,7 @@ export default function App() {
                   {renderJobRow(linkedJob)}
                 </div>
               )}
-              {mode === "paper" && <PaperSubNav active="paper" hrefFor={modeHref} />}
+              {mode === "paper" && <PaperSubNav active="paper" hrefFor={modeHref} onSelect={setMode} />}
               {mode === "article" && <FeedsButton />}
               <div className="flex flex-wrap items-center gap-2 mb-3">
                 <button
@@ -1035,11 +1072,14 @@ export default function App() {
       </div>
       <TabBar
         onHome={goHome}
+        onDashboard={() => setMode("dashboard")}
         onSearch={() => setPaletteOpen(true)}
         onCapture={() => setCapture({})}
         onDraw={() => nav({ showDraw: !showDraw, drawingId: null })}
         onMenu={() => setSidebarOpen(true)}
-        active={showDraw ? "draw" : mode === visibleModes[0]?.key ? "home" : undefined}
+        active={
+          showDraw ? "draw" : mode === "dashboard" ? "dashboard" : mode === displayModes[0]?.key ? "home" : undefined
+        }
       />
     </div>
   );

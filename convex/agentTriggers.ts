@@ -19,7 +19,7 @@ export type FanOutOpts = {
   | { eventType: "job.summarized"; entityType: JobType; researchSlug?: never; title: string; url: string }
 );
 
-const SUMMARIZED = new Set<JobStatus>(["suggested", "executing", "done"]);
+export const SUMMARIZED = new Set<JobStatus>(["suggested", "executing", "done"]);
 
 type JobTrigger = Pick<Doc<"jobs">, "_id" | "type" | "title" | "url" | "summarizedEventAt"> & { status?: JobStatus };
 

@@ -239,7 +239,15 @@ describe("navigation", () => {
     const home = vi.fn();
     const menu = vi.fn();
     render(
-      <TabBar onHome={home} onMenu={menu} onSearch={() => {}} onCapture={() => {}} onDraw={() => {}} active="draw" />,
+      <TabBar
+        onHome={home}
+        onDashboard={vi.fn()}
+        onMenu={menu}
+        onSearch={() => {}}
+        onCapture={() => {}}
+        onDraw={() => {}}
+        active="draw"
+      />,
     );
     expect(screen.getByRole("button", { name: "Draw" })).toHaveAttribute("aria-current", "page");
     fireEvent.click(screen.getByRole("button", { name: "Home" }));

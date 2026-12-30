@@ -7,6 +7,7 @@ import { Md } from "../../components/markdown";
 import type { MODES } from "../modes";
 import type { Mode } from "../types";
 import { isModifiedClick } from "../ui";
+import { useUiText } from "../useUiText";
 import { useDialog } from "./useDialog";
 
 type Entry = {
@@ -39,6 +40,7 @@ export function CommandPalette({
   hrefFor: (mode: Mode) => string;
 }) {
   const dialogRef = useDialog(onClose);
+  const { t } = useUiText();
   const id = useId();
   const [q, setQ] = useState("");
   const [debounced, setDebounced] = useState("");
@@ -74,6 +76,13 @@ export function CommandPalette({
           },
         ]
       : []),
+    {
+      key: "dashboard",
+      group: "Go to",
+      label: t("dashboard"),
+      href: hrefFor("dashboard"),
+      run: () => onMode("dashboard"),
+    },
     { key: "draw", group: "Go to", label: "Draw", run: onDraw },
     { key: "capture", group: "Actions", label: "Add", hint: "c", run: onCapture },
     { key: "settings", group: "Actions", label: "Settings", run: onSettings },

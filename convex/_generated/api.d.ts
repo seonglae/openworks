@@ -22,6 +22,7 @@ import type * as contentRevisions from "../contentRevisions.js";
 import type * as contentSnapshot from "../contentSnapshot.js";
 import type * as contentStore from "../contentStore.js";
 import type * as crons from "../crons.js";
+import type * as dashboard from "../dashboard.js";
 import type * as diet from "../diet.js";
 import type * as digest from "../digest.js";
 import type * as drawings from "../drawings.js";
@@ -99,6 +100,7 @@ declare const fullApi: ApiFromModules<{
   contentSnapshot: typeof contentSnapshot;
   contentStore: typeof contentStore;
   crons: typeof crons;
+  dashboard: typeof dashboard;
   diet: typeof diet;
   digest: typeof digest;
   drawings: typeof drawings;

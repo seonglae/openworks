@@ -35,10 +35,12 @@ async function resolveOrgs(ctx: { runQuery: any }): Promise<string[]> {
   return DEFAULT_ORGS;
 }
 
-function ghFetch(token: string, path: string) {
-  return fetch(`https://api.github.com${path}`, {
+async function ghFetch(token: string, path: string) {
+  const response = await fetch(`https://api.github.com${path}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" },
-  }).then((r) => r.json());
+  });
+  if (!response.ok) throw new Error(`GitHub request failed (HTTP ${response.status})`);
+  return response.json();
 }
 
 export const listOpenPRs = action({
@@ -155,6 +157,20 @@ export const listOpenPRs = action({
   },
 });
 
+// Search can still list a PR whose repository the token can no longer read.
+// Keep that failure local to the row in both the details and checks passes.
+async function readPullRequest(token: string, repo: string, number: number) {
+  return (await ghFetch(token, `/repos/${repo}/pulls/${number}`).catch(() => null)) as {
+    mergeable?: boolean | null;
+    mergeable_state?: string;
+    changed_files?: number;
+    commits?: number;
+    additions?: number;
+    deletions?: number;
+    head?: { ref?: string; sha?: string };
+  } | null;
+}
+
 // Second pass over the list listOpenPRs just returned: the per-PR fields the
 // search endpoint does not carry. Runs as its own action so the tab paints the
 // PR list first and fills these in when they land, the same way check runs
@@ -174,6 +190,7 @@ export const listPRDetails = action({
     const out: {
       repo: string;
       number: number;
+      detailsUnavailable?: boolean;
       mergeable: boolean | null;
       behindBy: number;
       changedFiles: number;
@@ -186,38 +203,18 @@ export const listPRDetails = action({
       const batch = args.prs.slice(i, i + batchSize);
       const details = await Promise.all(
         batch.map(async ({ repo, number }) => {
-          try {
-            const pr = (await ghFetch(token, `/repos/${repo}/pulls/${number}`)) as {
-              mergeable?: boolean | null;
-              mergeable_state?: string;
-              changed_files?: number;
-              commits?: number;
-              additions?: number;
-              deletions?: number;
-              head?: { ref?: string };
-            };
-            return {
-              repo,
-              number,
-              mergeable: pr.mergeable ?? null,
-              behindBy: pr.mergeable_state === "behind" || pr.mergeable_state === "dirty" ? 1 : 0,
-              changedFiles: pr.changed_files ?? 0,
-              commits: pr.commits ?? 0,
-              additions: pr.additions ?? 0,
-              deletions: pr.deletions ?? 0,
-              branch: pr.head?.ref ?? "",
-            };
-          } catch {}
+          const pr = await readPullRequest(token, repo, number);
           return {
             repo,
             number,
-            mergeable: null,
-            behindBy: 0,
-            changedFiles: 0,
-            commits: 0,
-            additions: 0,
-            deletions: 0,
-            branch: "",
+            ...(pr ? {} : { detailsUnavailable: true }),
+            mergeable: pr?.mergeable ?? null,
+            behindBy: pr?.mergeable_state === "behind" || pr?.mergeable_state === "dirty" ? 1 : 0,
+            changedFiles: pr?.changed_files ?? 0,
+            commits: pr?.commits ?? 0,
+            additions: pr?.additions ?? 0,
+            deletions: pr?.deletions ?? 0,
+            branch: pr?.head?.ref ?? "",
           };
         }),
       );
@@ -234,17 +231,17 @@ export const getChecks = action({
     const token = process.env.GITHUB_TOKEN;
     if (!token) throw new Error("GITHUB_TOKEN not set");
 
-    const pr = (await ghFetch(token, `/repos/${args.repo}/pulls/${args.number}`)) as {
-      head?: { sha?: string };
-      mergeable?: boolean;
-      mergeable_state?: string;
-    };
+    const unavailable = { checksPass: 0, checksTotal: 0, checksState: "unavailable" };
+    const pr = await readPullRequest(token, args.repo, args.number);
+    if (!pr) return unavailable;
     const sha = pr.head?.sha;
     const mergeable = pr.mergeable ?? true;
     const mergeableState = pr.mergeable_state ?? "unknown";
     if (!sha) return { checksPass: 0, checksTotal: 0, checksState: "none", mergeable, mergeableState };
 
-    const status = await ghFetch(token, `/repos/${args.repo}/commits/${sha}/check-runs?per_page=100`);
+    const status = await ghFetch(token, `/repos/${args.repo}/commits/${sha}/check-runs?per_page=100`).catch(() => null);
+    // The digest merges this response over the details it already has.
+    if (!status) return pr.mergeable == null ? unavailable : { ...unavailable, mergeable, mergeableState };
     const runs = (status as { check_runs?: { conclusion: string; status: string }[] }).check_runs ?? [];
     const checksTotal = runs.length;
     const checksPass = runs.filter((r) => r.conclusion === "success").length;

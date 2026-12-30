@@ -172,7 +172,7 @@ function PlanDetail({
     const u = new URL(window.location.href);
     if (v === "calendar") u.searchParams.delete("view");
     else u.searchParams.set("view", v);
-    window.history.replaceState(null, "", u.toString());
+    window.history.replaceState(window.history.state, "", u.toString());
   };
 
   const toggleBtn = (v: "calendar" | "list" | "map", label: string) => (
@@ -812,7 +812,13 @@ function PlanCalendar({
             style={{ background: "rgba(0,0,0,0.45)" }}
             onClick={() => setModal(null)}
           >
-            <div className="panel max-w-lg w-full max-h-[80vh] overflow-y-auto" onClick={(e) => e.stopPropagation()}>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Plan dates"
+              className="panel max-w-lg w-full max-h-[80vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
               <div className="flex items-center justify-between mb-3">
                 <span className="mono text-[11px] tracking-wider text-rust">
                   {modalDates[0]?.replace(/-/g, "/")}
@@ -970,7 +976,13 @@ function EventEditor({
       style={{ background: "rgba(0,0,0,0.45)" }}
       onClick={onClose}
     >
-      <div className="panel max-w-sm w-full" onClick={(e) => e.stopPropagation()}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={it ? "Edit event" : "New event"}
+        className="panel max-w-sm w-full"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="flex items-center justify-between mb-3">
           <span className="mono text-[11px] tracking-wider text-rust">{it ? "edit event" : "new event"}</span>
           <button onClick={onClose} className="mono text-[11px] tracking-wider text-ink-4 hover:text-rust">

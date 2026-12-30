@@ -1,11 +1,26 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
 import { Check, ChevronDown, ChevronRight, GitPullRequest, Loader2, MessageSquare, RefreshCw, X } from "lucide-react";
 import { BlockSkeleton } from "../shared/ui";
+import { useUiText } from "../shared/useUiText";
 import { isTerminalJobStatus } from "@openworks/domain";
 import { usePRData, type PR } from "./usePRData";
+
+export function PRLoadError({ onRetry }: { onRetry: () => void }) {
+  const { lang, t } = useUiText();
+  return (
+    <p role="alert" className="text-sm text-ink-2">
+      {lang === "ko"
+        ? "PR 정보를 불러올 수 없습니다. GitHub 설정을 확인하세요."
+        : "Could not load PR data. Check your GitHub settings."}{" "}
+      <button className="underline" onClick={onRetry}>
+        {t("retry")}
+      </button>
+    </p>
+  );
+}
 
 function RepoTaskInput({ repo }: { repo: string }) {
   const [input, setInput] = useState("");
@@ -124,11 +139,11 @@ function PRChatHistory({ url, isFixing }: { url: string; isFixing: boolean }) {
   );
 }
 export function PRView({ prData, focus }: { prData: ReturnType<typeof usePRData>; focus?: string | null }) {
-  const { grouped, loading, loaded, load, removePR } = prData;
+  const { grouped, loading, loaded, error, load, removePR, checks, setChecks, loadChecks } = prData;
+  const { lang } = useUiText();
   const mergePR = useAction(api.github.mergePR);
   const rebasePR = useAction(api.github.updatePRBranch);
   const closePRAction = useAction(api.github.closePR);
-  const getChecks = useAction(api.github.getChecks);
   const createJob = useMutation(api.jobs.create);
   const sendChat = useMutation(api.chats.send);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -138,17 +153,10 @@ export function PRView({ prData, focus }: { prData: ReturnType<typeof usePRData>
   const [prFixing, setPrFixing] = useState<Record<number, string>>({}); // prId -> jobId
   // prChats removed — now using PRChatHistory component with reactive query
   const REPOS_PER_PAGE = 5;
-  const [checks, setChecks] = useState<
-    Record<
-      number,
-      { checksPass: number; checksTotal: number; checksState: string; mergeable?: boolean; mergeableState?: string }
-    >
-  >({});
-  const fetchedChecksRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
-    if (!loaded) load();
-  }, [loaded, load]);
+    if (!loaded && !error) void load();
+  }, [loaded, error, load]);
 
   // Poll fix job status
   // Always query pr-fix jobs to restore working status on refresh
@@ -181,39 +189,16 @@ export function PRView({ prData, focus }: { prData: ReturnType<typeof usePRData>
     }
   }, [fixJobs, prFixing, load]);
 
-  const loadChecksForRepo = useCallback(
-    async (repo: string) => {
-      if (!grouped || fetchedChecksRef.current.has(repo)) return;
-      fetchedChecksRef.current.add(repo);
-      const prs = grouped[repo] ?? [];
-      const results = await Promise.all(
-        prs.map(async (pr) => {
-          try {
-            const c = await getChecks({ repo: pr.repo, number: pr.number });
-            return { id: pr.id, ...c };
-          } catch {
-            return { id: pr.id, checksPass: 0, checksTotal: 0, checksState: "none" };
-          }
-        }),
-      );
-      setChecks((prev) => {
-        const next = { ...prev };
-        for (const r of results) next[r.id] = r;
-        return next;
-      });
-    },
-    [grouped, getChecks],
-  );
+  useEffect(() => {
+    if (loaded && grouped) return loadChecks([...expanded].flatMap((repo) => grouped[repo] ?? []));
+  }, [expanded, grouped, loaded, loadChecks]);
 
   const toggle = (repo: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(repo)) {
         next.delete(repo);
-      } else {
-        next.add(repo);
-        loadChecksForRepo(repo);
-      }
+      } else next.add(repo);
       return next;
     });
   };
@@ -231,18 +216,14 @@ export function PRView({ prData, focus }: { prData: ReturnType<typeof usePRData>
     const owner = focusRepo.split("/")[0];
     setShowAllRepos((prev) => (prev.has(owner) ? prev : new Set(prev).add(owner)));
     setExpanded((prev) => (prev.has(focusRepo) ? prev : new Set(prev).add(focusRepo)));
-    loadChecksForRepo(focusRepo);
-  }, [focusRepo, grouped, loadChecksForRepo]);
+  }, [focusRepo, grouped]);
   useEffect(() => {
     if (!focusNumber) return;
     focusRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, [focusNumber, expanded]);
 
-  if (loading && !grouped) {
-    return <BlockSkeleton rows={5} className="py-6" />;
-  }
-
-  if (!grouped) return null;
+  if (error === "list") return <PRLoadError onRetry={load} />;
+  if (!grouped) return <BlockSkeleton rows={5} className="py-6" />;
 
   const repos = Object.entries(grouped).sort((a, b) => a[0].localeCompare(b[0]));
   const totalPRs = repos.reduce((s, [, prs]) => s + prs.length, 0);
@@ -275,9 +256,11 @@ export function PRView({ prData, focus }: { prData: ReturnType<typeof usePRData>
 
   const allPRsFlat = repos.flatMap(([, prs]) => prs);
   const topCounts = prCounts(allPRsFlat);
+  const unavailable = allPRsFlat.some((pr) => pr.detailsUnavailable || checks[pr.id]?.checksState === "unavailable");
 
   return (
     <div>
+      {(error || unavailable) && <PRLoadError onRetry={load} />}
       <div className="flex items-center justify-between mb-4">
         <span className="mono text-[11px] text-ink-4 flex items-center gap-2">
           {totalPRs} open across {repos.length} repos
@@ -385,6 +368,11 @@ export function PRView({ prData, focus }: { prData: ReturnType<typeof usePRData>
                                   )}
                                   <div className="flex items-center gap-2 mt-0.5 flex-wrap overflow-hidden">
                                     <span className="mono text-[11px] text-ink-4">{pr.author}</span>
+                                    {pr.detailsUnavailable && (
+                                      <span className="mono text-[11px] text-decline">
+                                        {lang === "ko" ? "상세 정보 불러오기 실패" : "Details unavailable"}
+                                      </span>
+                                    )}
                                     {pr.branch && (
                                       <span
                                         className="mono text-[11px] text-ink-3 bg-paper-warm px-1 rounded truncate max-w-[200px]"
@@ -406,6 +394,12 @@ export function PRView({ prData, focus }: { prData: ReturnType<typeof usePRData>
                                         return (
                                           <span className="flex items-center gap-0.5 mono text-[11px] text-ink-4">
                                             <Loader2 size={8} className="animate-spin" />
+                                          </span>
+                                        );
+                                      if (c.checksState === "unavailable")
+                                        return (
+                                          <span className="mono text-[11px] text-decline">
+                                            {lang === "ko" ? "검사 결과 불러오기 실패" : "Checks unavailable"}
                                           </span>
                                         );
                                       if (c.checksState === "loading" || c.checksTotal === 0) return null;
@@ -482,7 +476,7 @@ export function PRView({ prData, focus }: { prData: ReturnType<typeof usePRData>
                                               msg.includes("already in progress") ||
                                               msg.includes("Base branch was modified")
                                             ) {
-                                              loadChecksForRepo(pr.repo);
+                                              void load();
                                             } else if (msg.includes("not mergeable") || msg.includes("conflict")) {
                                               setChecks((prev) => ({
                                                 ...prev,

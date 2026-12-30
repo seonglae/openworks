@@ -33,11 +33,8 @@ export const MODES: { key: Mode; label: string; icon: typeof Newspaper; placehol
 ];
 
 // Which tab the shell must fall back to when the enabled set no longer holds
-// the current one, or null to stay put. A `?tab=` deep link may name a mode
-// with no nav slot of its own (`authors` opens under the Paper subnav), and
-// those must never be evicted: they are not in MODES, so the enabled set can
-// never contain them. Derived from MODES rather than a hardcoded key list so a
-// future subnav-only tab does not reintroduce the same eviction.
+// the current one, or null to stay put. Fixed destinations like Dashboard
+// and subviews like Authors have no switch in Settings.
 export function fallbackMode(mode: Mode, visible: readonly { key: Mode }[]): Mode | null {
   if (!MODES.some((m) => m.key === mode)) return null;
   if (visible.some((m) => m.key === mode)) return null;

@@ -7,6 +7,7 @@ const convex = vi.hoisted(() => ({
   queries: new Map<string, unknown>(),
   args: new Map<string, unknown>(),
   mutate: vi.fn().mockResolvedValue(undefined),
+  listPRs: vi.fn().mockResolvedValue({}),
 }));
 vi.mock("convex/react", async () => {
   const { getFunctionName } = await import("convex/server");
@@ -20,7 +21,7 @@ vi.mock("convex/react", async () => {
       return convex.queries.get(name);
     },
     useMutation: () => convex.mutate,
-    useAction: () => convex.mutate,
+    useAction: (ref: never) => (getFunctionName(ref) === "github:listOpenPRs" ? convex.listPRs : convex.mutate),
     usePaginatedQuery: (ref: never, args: unknown) => {
       const name = getFunctionName(ref);
       convex.args.set(name, args);
@@ -40,6 +41,7 @@ beforeEach(() => {
   window.history.replaceState(null, "", "/");
   convex.queries.clear();
   convex.args.clear();
+  convex.listPRs.mockClear();
   convex.queries.set("drawings:list", []);
   convex.queries.set("flow:counts", { total: 0, counts: {}, providers: {} });
   convex.queries.set("jobs:newsletterStats", { count: 0, done: 0, elements: 0, byDate: [], bySource: {} });
@@ -61,6 +63,17 @@ function watchFeedEnd() {
     vi.unstubAllGlobals();
   });
   return () => act(() => reachEnd());
+}
+
+async function editWorkflow() {
+  const confirm = vi.fn().mockReturnValue(false);
+  vi.stubGlobal("confirm", confirm);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "New workflow" }));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Draft summary" } });
+  return confirm;
 }
 
 describe("app shell", () => {
@@ -238,6 +251,299 @@ describe("app shell", () => {
     expect(convex.args.get("insights:listPaged")).toEqual({ status: "placed", providers: ["claude", "gemini"] });
     fireEvent.click(screen.getByRole("button", { name: "Show every agent" }));
     expect(convex.args.get("insights:listPaged")).toEqual({ status: "placed" });
+  });
+
+  it("keeps a filtered paper link and Dashboard in history when switching with g d", async () => {
+    const filtered = "?tab=paper&score=6.5-8&agent=claude,codex";
+    window.history.replaceState(null, "", filtered);
+    convex.queries.set("jobs:listByScore", [{ ...issue, type: "paper" }]);
+    render(<App />, { reactStrictMode: true });
+    expect(window.location.search).toBe(filtered);
+    convex.args.clear();
+
+    fireEvent.keyDown(document.body, { key: "g" });
+    fireEvent.keyDown(document.body, { key: "d" });
+    expect(await screen.findByText("Open PRs")).toBeVisible();
+    expect(window.location.search).toBe("?tab=dashboard");
+    expect(convex.args.get("jobs:list")).toBe("skip");
+    expect(convex.args.has("flow:counts")).toBe(false);
+
+    act(() => window.history.back());
+    expect(window.location.search).toBe(filtered);
+    expect(convex.args.get("jobs:listByScore")).toMatchObject({
+      providers: ["claude", "codex"],
+      minScore: 6.5,
+      maxScore: 8,
+    });
+    expect(screen.getByText("Chosen issue")).toBeVisible();
+    act(() => window.history.forward());
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  });
+
+  it("opens Dashboard from the sidebar, phone bar, search and a saved link without changing the home tab", async () => {
+    const view = render(<App />);
+    expect(convex.listPRs).not.toHaveBeenCalled();
+    const link = screen.getByRole("link", { name: "Dashboard" });
+    expect(link.getAttribute("href")).toContain("tab=dashboard");
+    const phone = within(screen.getByRole("navigation", { name: "Tabs" }));
+    const dashboard = phone.getByRole("button", { name: "Dashboard" });
+    const home = phone.getByRole("button", { name: "Home" });
+    await act(async () => {
+      fireEvent.click(link);
+    });
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    expect(link).toHaveAttribute("aria-current", "page");
+    expect(dashboard).toHaveAttribute("aria-current", "page");
+    expect(home).not.toHaveAttribute("aria-current");
+    fireEvent.click(home);
+    expect(window.location.search).toBe("");
+    fireEvent.click(dashboard);
+    expect(window.location.search).toBe("?tab=dashboard");
+    fireEvent.click(home);
+    fireEvent.click(phone.getByRole("button", { name: "Search" }));
+    const option = screen.getByRole("option", { name: "Dashboard" });
+    expect(option.getAttribute("href")).toContain("tab=dashboard");
+    fireEvent.click(option);
+    expect(window.location.search).toBe("?tab=dashboard");
+    expect(convex.listPRs).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    const tabs = MODES.map(({ key }) => ({ key, enabled: false }));
+    convex.queries.set("settings:get", { tabs, onboarding: { doneAt: 1 } });
+    await act(async () => {
+      render(<App />);
+    });
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+  });
+
+  it("follows project links with the slug and restores Dashboard on Back", async () => {
+    window.history.replaceState(null, "", "/?tab=dashboard");
+    const week = { thisWeek: 1, lastWeek: 0, lastAt: Date.now() };
+    const recent = [{ slug: "wind", title: "Wind patterns", label: "drafting", at: Date.now() }];
+    convex.queries.set("dashboard:summary", {
+      productivity: { newsletter: week, article: week, insightsAwaiting: 0 },
+      research: { total: 1, phases: [], recent, papers: week },
+    });
+    convex.queries.set("research:getStateInfo", { kind: "review" });
+    await act(async () => {
+      render(<App />);
+    });
+    const project = screen.getByRole("link", { name: /Wind patterns/ });
+    const url = new URL(project.getAttribute("href")!);
+    expect(url.searchParams.get("research")).toBe("wind");
+    expect(url.searchParams.get("tab")).toBe("research");
+    // Leave the browser's new-tab action intact without navigating the app.
+    expect(fireEvent.click(project, { metaKey: true })).toBe(true);
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    window.history.replaceState(null, "", "/?tab=dashboard");
+    fireEvent.click(project);
+    expect(window.location.href).toBe(url.href);
+    expect(screen.getByRole("button", { name: "Reviews" })).toHaveClass("text-rust");
+    act(() => {
+      window.history.replaceState(null, "", "/?tab=dashboard");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+  });
+
+  it("maps numbers and g h to visible tabs in display order and g d to Dashboard", async () => {
+    const enabled = ["article", "newsletter", "usage"];
+    const tabs = [...MODES]
+      .sort((a, b) => enabled.indexOf(a.key) - enabled.indexOf(b.key))
+      .map(({ key }) => ({ key, enabled: enabled.includes(key) }));
+    convex.queries.set("settings:get", { tabs, onboarding: { doneAt: 1 } });
+    window.history.replaceState(null, "", "/?tab=article&q=old");
+    render(<App />);
+    const key = (key: string) => fireEvent.keyDown(document.body, { key });
+    key("2");
+    expect(window.location.search).toBe("?tab=newsletter");
+    key("4");
+    expect(window.location.search).toBe("?tab=newsletter");
+    key("g");
+    await act(async () => {
+      key("d");
+    });
+    expect(window.location.search).toBe("?tab=dashboard");
+    expect(screen.queryByRole("link", { name: "Insights" })).toBeNull();
+    key("g");
+    key("h");
+    expect(window.location.search).toBe("?tab=article");
+    key("3");
+    expect(window.location.search).toBe("?tab=usage");
+    key("?");
+    const help = within(screen.getByRole("dialog", { name: "Keyboard shortcuts" }));
+    expect(help.getByText("2").closest("dt")?.nextElementSibling).toHaveTextContent("Newsletter");
+    expect(help.queryByText("Feed")).toBeNull();
+    fireEvent.click(help.getByRole("button", { name: "Close" }));
+    key("1");
+    expect(window.location.search).toBe("?tab=article");
+  });
+
+  it("switches tabs when typing a digit requires Shift", () => {
+    render(<App />);
+    fireEvent.keyDown(document.body, { key: "2", code: "Digit2", shiftKey: true });
+    expect(window.location.search).toBe("?tab=newsletter");
+  });
+
+  it("focuses the list filter when typing a slash requires Shift", () => {
+    window.history.replaceState(null, "", "/?tab=article");
+    render(<App />);
+    fireEvent.keyDown(document.body, { key: "/", code: "Digit7", shiftKey: true });
+    expect(screen.getByPlaceholderText("Filter... (/)")).toHaveFocus();
+  });
+
+  it("asks before a tab shortcut discards an unsaved workflow, even with focus on a button", async () => {
+    window.history.replaceState(null, "", "/?tab=workflows");
+    render(<App />);
+    const confirm = await editWorkflow();
+    const arrange = screen.getByRole("button", { name: "Arrange" });
+    arrange.focus();
+    for (const keys of ["2", "gd", "gh"]) {
+      for (const key of keys) fireEvent.keyDown(arrange, { key });
+      expect(window.location.search).toBe("?tab=workflows");
+      expect(screen.getByLabelText("Name")).toHaveValue("Draft summary");
+    }
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(confirm).toHaveBeenCalledWith("Discard unsaved workflow changes?");
+    confirm.mockReturnValueOnce(true);
+    fireEvent.keyDown(arrange, { key: "2", shiftKey: true });
+    expect(window.location.search).toBe("?tab=newsletter");
+    expect(confirm).toHaveBeenCalledTimes(4);
+  });
+
+  it.each(["back", "forward"] as const)(
+    "keeps the draft and history position when cancelling %s",
+    async (direction) => {
+      window.history.replaceState(null, "", "/?tab=article&q=wind");
+      render(<App />);
+      fireEvent.click(screen.getByRole("link", { name: "Workflows" }));
+      fireEvent.click(screen.getByRole("link", { name: "Newsletter" }));
+      act(() => window.history.back());
+      const confirm = await editWorkflow();
+
+      act(() => window.history[direction]());
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(window.location.search).toBe("?tab=workflows");
+      expect(screen.getByLabelText("Name")).toHaveValue("Draft summary");
+
+      confirm.mockReturnValueOnce(true);
+      act(() => window.history[direction]());
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(window.location.search).toBe(direction === "back" ? "?tab=article&q=wind" : "?tab=newsletter");
+      expect(screen.queryByLabelText("Name")).toBeNull();
+    },
+  );
+
+  it("can cancel a jump across the Paper and Authors entries without losing either one", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole("link", { name: "Paper" }));
+    fireEvent.change(screen.getByPlaceholderText("Filter... (/)"), { target: { value: "wind" } });
+    fireEvent.click(screen.getByRole("link", { name: "authors" }));
+    fireEvent.click(screen.getByRole("link", { name: "Workflows" }));
+    const confirm = await editWorkflow();
+
+    act(() => window.history.go(-2));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(window.location.search).toBe("?tab=workflows");
+    expect(screen.getByLabelText("Name")).toHaveValue("Draft summary");
+
+    confirm.mockReturnValueOnce(true);
+    act(() => window.history.back());
+    expect(window.location.search).toBe("?tab=authors");
+    act(() => window.history.back());
+    expect(screen.getByPlaceholderText("Filter... (/)")).toHaveValue("wind");
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
+  it("protects the draft when opening Draw and lets tab shortcuts leave after saving", async () => {
+    window.history.replaceState(null, "", "/?tab=workflows");
+    render(<App />);
+    const confirm = await editWorkflow();
+    fireEvent.click(screen.getByTitle("Draw"));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("Name")).toHaveValue("Draft summary");
+
+    convex.mutate.mockResolvedValueOnce({ slug: "summary", version: 1 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    fireEvent.keyDown(document.body, { key: "2" });
+    expect(window.location.search).toBe("?tab=newsletter");
+    expect(confirm).toHaveBeenCalledOnce();
+  });
+
+  it("leaves a tab's own dialog in place when pressing navigation keys", () => {
+    window.history.replaceState(null, "", "/?tab=article");
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Feeds" }));
+    const feeds = screen.getByRole("dialog", { name: "RSS Feeds" });
+    for (const key of ["1", "g", "d", "?", "/"]) fireEvent.keyDown(feeds, { key });
+    expect(screen.getByRole("dialog")).toBe(feeds);
+    expect(window.location.search).toBe("?tab=article");
+  });
+
+  it("drops incomplete or expired sequences and leaves modified keys, composition and editing alone", () => {
+    window.history.replaceState(null, "", "/?tab=article");
+    render(<App />);
+    const key = (key: string, options = {}) => fireEvent.keyDown(document.body, { key, ...options });
+    key("d");
+    key("g");
+    key("x");
+    key("h");
+    key("g");
+    const time = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1100);
+    key("d");
+    time.mockRestore();
+    key("1", { altKey: true });
+    key("2", { metaKey: true });
+    key("3", { ctrlKey: true });
+    key("?", { isComposing: true });
+    key("/");
+    const filter = screen.getByPlaceholderText("Filter... (/)");
+    expect(filter).toHaveFocus();
+    for (const key of ["1", "g", "d", "?", "/"]) fireEvent.keyDown(filter, { key });
+    expect(window.location.search).toBe("?tab=article");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    filter.blur();
+    fireEvent.click(screen.getByTitle("Settings"));
+    for (const k of ["2", "g", "d", "?", "/"]) key(k);
+    expect(window.location.search).toBe("?tab=article");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    key("2");
+    expect(window.location.search).toBe("?tab=newsletter");
+  });
+
+  it("uses / for search off a reading list and keeps help modal until ? or Escape closes it", () => {
+    render(<App />);
+    const key = (key: string) => fireEvent.keyDown(document.body, { key });
+    key("/");
+    const search = screen.getByRole("combobox");
+    expect(search).toHaveFocus();
+    fireEvent.keyDown(search, { key: "?" });
+    expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
+    fireEvent.keyDown(search, { key: "Escape" });
+    const trigger = screen.getByRole("link", { name: "Feed" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "?", shiftKey: true });
+    const help = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    for (const text of ["g d", "g h", "?", "/", "c", "e", "Esc"]) expect(within(help).getByText(text)).toBeVisible();
+    expect(help).toHaveTextContent("Newsletter");
+    for (const k of ["3", "c", "g", "d", "/"]) key(k);
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(window.location.search).toBe("");
+    key("?");
+    expect(help).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    key("?");
+    key("Escape");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByTitle("Keyboard shortcuts (?)"));
+    const reopened = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    fireEvent.click(reopened.parentElement!);
+    expect(reopened).not.toBeInTheDocument();
   });
 
   it("offers every section in Settings and saves Feed and Usage in the chosen order", () => {
@@ -571,6 +877,9 @@ describe("app shell", () => {
     convex.queries.set("drawings:getById", { _id: "d1", title: "Sketch", elements: "[]" });
     render(<App />);
     expect(screen.getByText("Drawing canvas")).toBeInTheDocument();
+    for (const key of ["1", "g", "d", "?", "/"]) fireEvent.keyDown(document.body, { key });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(window.location.search).toBe("?d=d1");
     const tabs = screen.getByRole("navigation", { name: "Tabs" });
     fireEvent.click(within(tabs).getByRole("button", { name: "Search" }));
     fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });

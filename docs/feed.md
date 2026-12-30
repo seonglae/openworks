@@ -50,6 +50,57 @@ all its edits. To get it back, open the item's reading tab, choose
 **Archived** and use **Unarchive**. For an insight, use **Dismiss** or
 apply its proposed placement.
 
+## Dashboard
+
+In the web app, choose **Dashboard** in the sidebar or the bottom bar.
+You will see three cards.
+
+- **Productivity** compares the last seven days of newsletters and
+  articles with the seven days before that. It also counts insights
+  marked `suggested`, ready for you to review.
+- **Research** shows paper counts and how many projects are in each
+  phase. Open one of the three most recently active projects by its
+  title. A comment or timeline entry counts as activity.
+- **Pull requests** shows how many are open, how many have failing
+  checks and how many have conflicts. A count shows `…` until GitHub
+  provides the result. If it stays there, open **PRs** and refresh the
+  queue. If you see an error, check your
+  [GitHub settings](/docs/pull-requests/#set-up-the-queue) and choose
+  **Retry**.
+
+The weekly counts include summarized items, even after you archive
+them. Each item counts from the time you added it. If nothing arrived
+for over a week, **Last intake** shows the last date an item of that
+kind arrived. If you expected more, check the list and your
+[workers](/docs/workers/). **Partial counts** or a `+` means the
+Dashboard reached its reading limit. Open the tab to see the full list.
+If a link is missing, turn on that tab in **Settings**.
+
+If you came from a [reading list](/docs/intake/#filter-a-reading-list),
+use **Back** to return with the same filters.
+
+## Keyboard shortcuts
+
+On the web, press `?` to see the keys and the current tab order.
+Press `?` again or `Esc` to close the list. Use `Shift` if your keyboard
+needs it to type `?`, `/` or a number.
+
+- Press `g` then `d` within a second to open **Dashboard**.
+  Press `g` then `h` to go to the first visible tab.
+- Press `1` through `9` to open the first nine visible tabs in sidebar
+  order. Drag a tab to change its number. Hidden tabs take no number.
+- Press `/` to filter a reading list. If there is no list filter,
+  it opens **Search**.
+
+If you switch tabs with unsaved changes in [Workflows](/docs/workflows/),
+the app asks whether to discard them. This includes using **Back** or
+**Forward** to switch tabs. Choose **Cancel** to stay in the editor.
+To keep your changes, choose **Save** before switching tabs.
+
+If a key does nothing, click outside the text field, close any open
+dialog or leave the drawing canvas. You can also open **Search** with
+`Cmd K` on Mac or `Ctrl K` elsewhere.
+
 ## On the phone
 
 The [iPhone app](/docs/iphone/) requests eight items first, then batches

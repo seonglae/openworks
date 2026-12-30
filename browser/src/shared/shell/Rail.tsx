@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Plus, Search, X } from "lucide-react";
+import { LayoutGrid, Plus, Search, X } from "lucide-react";
 import {
   DndContext,
   MouseSensor,
@@ -15,6 +15,7 @@ import { MODES } from "../modes";
 import type { Mode } from "../types";
 import { useDialog } from "./useDialog";
 import { isModifiedClick } from "../ui";
+import { useUiText } from "../useUiText";
 
 function SortableTab({
   m,
@@ -95,6 +96,7 @@ export function Rail({
   onHome: () => void;
   footer: ReactNode;
 }) {
+  const { t } = useUiText();
   const [phone, setPhone] = useState(() => !window.matchMedia("(min-width: 40rem)").matches);
   const dialogRef = useDialog(onClose, phone && open);
   useEffect(() => {
@@ -162,10 +164,29 @@ export function Rail({
             onClose();
             onSearch();
           }}
-          className="mb-5 flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-ink-2 hover:bg-paper-warm hover:text-ink"
+          className="mb-1 flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] text-ink-2 hover:bg-paper-warm hover:text-ink"
         >
           <Search size={15} /> Search <kbd className="mono ml-auto text-[11px] text-ink-4">⌘K</kbd>
         </button>
+        <a
+          href={tabHref("dashboard")}
+          aria-current={active === "dashboard" ? "page" : undefined}
+          onClick={(e) => {
+            if (isModifiedClick(e)) return;
+            e.preventDefault();
+            pick("dashboard");
+          }}
+          className={`mb-5 flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] ${
+            active === "dashboard"
+              ? "bg-rust-dim font-medium text-rust"
+              : "text-ink-2 hover:bg-paper-warm hover:text-ink"
+          }`}
+        >
+          <LayoutGrid size={15} /> {t("dashboard")}
+          <kbd aria-hidden className="mono ml-auto text-[11px] text-ink-4">
+            g d
+          </kbd>
+        </a>
         <nav aria-label="Sections" className="relative flex flex-1 flex-col gap-1">
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
             <SortableContext items={modes.map((m) => m.key)} strategy={verticalListSortingStrategy}>

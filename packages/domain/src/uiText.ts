@@ -6,6 +6,8 @@ export type UiLanguage = (typeof UI_LANGUAGES)[number];
 export const UI_LABELS = {
   settings: { ko: "설정", en: "Settings" },
   feed: { ko: "피드", en: "Feed" },
+  dashboard: { ko: "대시보드", en: "Dashboard" },
+  shortcuts: { ko: "키보드 단축키", en: "Keyboard shortcuts" },
   newsletter: { ko: "뉴스레터", en: "Newsletter" },
   paper: { ko: "논문", en: "Paper" },
   article: { ko: "아티클", en: "Article" },

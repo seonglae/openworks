@@ -1,4 +1,6 @@
-import { feedCard } from "@openworks/domain";
+import { feedCard, labelFor } from "@openworks/domain";
+import type { FunctionReturnType } from "convex/server";
+import type { api } from "../../convex/_generated/api";
 import { apply, start, type JsonValue } from "@openworks/workflow";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import type { ConnectorView } from "../../convex/connectors";
@@ -314,6 +316,14 @@ const review = [
   project("conference-cycle", "Conference cycle reviews", "rebuttal_audit", "review", 3.2),
 ];
 
+const demoProjects = [...own, ...review];
+const recentIntake = (thisWeek: number, lastWeek: number, days: number) => ({
+  thisWeek,
+  lastWeek,
+  lastAt: Date.now() - days * DAY,
+  capped: false,
+});
+
 type Scope = { type?: string; archived?: boolean; providers?: string[] };
 
 function readingList({ type, archived = false, providers }: Scope) {
@@ -328,6 +338,32 @@ function readingList({ type, archived = false, providers }: Scope) {
 }
 
 export const queries: Record<string, unknown> = {
+  "dashboard:summary": {
+    productivity: {
+      newsletter: recentIntake(2, 3, 0.6),
+      article: recentIntake(1, 4, 0.2),
+      insightsAwaiting: 0,
+      insightsCapped: false,
+    },
+    research: {
+      total: demoProjects.length,
+      phases: demoProjects.map(({ kind, phase }) => ({
+        key: `${kind}:${phase}`,
+        label: labelFor(kind, phase),
+        count: 1,
+      })),
+      recent: [...demoProjects]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .slice(0, 3)
+        .map(({ slug, title, kind, phase, updatedAt }) => ({
+          slug,
+          title,
+          label: labelFor(kind, phase),
+          at: Date.now() - (NOW - updatedAt),
+        })),
+      papers: recentIntake(papers.length, 5, 0),
+    },
+  } satisfies FunctionReturnType<typeof api.dashboard.summary>,
   "feed:list": { items: feedItems },
   "workflows:list": [workflow],
   "workflows:get": {
@@ -396,8 +432,8 @@ export const queries: Record<string, unknown> = {
     readingList(args).filter((job) => matchesDate(job, args)),
   "jobs:searchWithContent": (args: Scope & { query: string }) =>
     readingList(args).filter((job) => job.title?.toLowerCase().includes(args.query.toLowerCase())),
-  "research:listByKind": own,
-  "research:listByKindReview": review,
+  "research:listByKind": ({ kind }: { kind: string }) => (kind === "review" ? review : own),
+  "research:getStateInfo": ({ slug }: { slug: string }) => demoProjects.find((p) => p.slug === slug) ?? null,
   "summaries:listByJob": [],
   "paperLinks:listByJob": [],
   "suggestions:listByJob": [],

@@ -54,7 +54,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
-type TabKey = Exclude<Mode, "authors">;
+type TabKey = Exclude<Mode, "authors" | "dashboard">;
 
 type TabMeta = {
   key: TabKey;
