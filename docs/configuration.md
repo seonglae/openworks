@@ -14,13 +14,18 @@ npx convex env set <KEY> <VALUE>
 
 ## Required
 
-Set the service key and choose a deployment name or URL.
+Set the service key and choose a deployment.
 
 | Variable                | What it does                                                                                     |
 | ----------------------- | ------------------------------------------------------------------------------------------------ |
 | `CONVEX_DEPLOYMENT`     | Identifies your deployment. The Convex CLI writes it during setup.                               |
 | `CONVEX_URL`            | Points workers and the capture command directly at a [hosted deployment](/docs/deploy/).         |
 | `OPENWORKS_SERVICE_KEY` | Authenticates the workers, capture command and MCP server. Set the same value on the deployment. |
+
+If you leave `CONVEX_DEPLOYMENT` blank, `pnpm worker` can read the name
+from a `CONVEX_URL` of the form `https://<name>.convex.cloud`. It uses
+that name in the commands it gives agents. For other URLs, set
+`CONVEX_DEPLOYMENT` too. Make sure both settings point to the same deployment.
 
 For [terminal capture](/docs/intake/#capture-from-a-terminal), the command
 checks `CONVEX_URL` in the shell and then in the checkout's `.env.local`.

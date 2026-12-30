@@ -13,6 +13,12 @@ chats, diet analysis and enrichment work. The second handles
 [agent subscriptions](/docs/agents/) and research phase inference. A
 subscription can also start a workflow.
 
+`pnpm worker` prints the Convex deployment it gives agents. If it cannot
+find a name in your [configuration](/docs/configuration/#required), it
+stops before taking a job. Set `CONVEX_DEPLOYMENT` in the checkout's
+`.env.local` and restart the worker. Make sure the local Convex CLI has
+access to that deployment.
+
 Both workers listen for queue changes and check again every minute. Without
 a Convex URL they use the Convex CLI and poll every three seconds for the
 main worker or five seconds for the agent worker.

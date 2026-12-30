@@ -13,7 +13,8 @@ projects, workflows and reading over standard input and output.
    Exported values can override the file.
 3. Make sure the local Convex CLI has access to that deployment. The MCP
    server calls the checkout's Convex CLI from the repository root.
-   Setting only the worker's `CONVEX_URL` does not select a project for it.
+   A server you register yourself needs `CONVEX_DEPLOYMENT` even if the
+   main worker can get the name from `CONVEX_URL`.
 4. From the checkout root, run the line for the client you use.
 
 ```bash

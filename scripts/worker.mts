@@ -12,13 +12,7 @@ import { join, resolve } from "path";
 import { ActorStopped, checkProviders, orderFor, textProviders, runActor as invokeActor } from "./actor.mts";
 import { embed, EMBED_MODEL } from "./embed.mts";
 import { buildMime, digestsDue, gwsSendArgs, renderDigest, type DigestPR } from "./digest.mts";
-import {
-  connectConvexWatcher,
-  createConvexClient,
-  loadEnvLocal,
-  resolveConvexUrl,
-  sourceReload,
-} from "@openworks/node";
+import { connectConvexWatcher, createConvexClient, loadWorkerEnv, sourceReload } from "@openworks/node";
 
 import {
   brief,
@@ -33,10 +27,8 @@ import { captureJobContent } from "./content-input.mts";
 import { createWorkflowWorker } from "./workflow-worker.mts";
 import { randomUUID } from "node:crypto";
 
-// Load .env.local. A value already in the real environment wins.
-for (const [key, val] of Object.entries(loadEnvLocal(process.cwd()))) {
-  if (!process.env[key]) process.env[key] = val;
-}
+const { deployment, url: CONVEX_HTTP_URL } = loadWorkerEnv(process.cwd());
+const CONVEX_RUN = `CONVEX_DEPLOYMENT=${shellQuote(deployment)} npx convex run`;
 
 const POLL_INTERVAL = 3_000;
 const MAX_WORKERS = 5;
@@ -70,9 +62,7 @@ function freeSlots() {
   );
 }
 
-console.log(`[worker] CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT || "NOT SET"}`);
-
-const CONVEX_HTTP_URL = resolveConvexUrl(process.cwd());
+console.log(`[worker] CONVEX_DEPLOYMENT=${deployment}`);
 console.log(`[worker] convex transport: ${CONVEX_HTTP_URL ? `http (${CONVEX_HTTP_URL})` : "cli"}`);
 
 // Single-owner service key: injected into every backend call so the worker
@@ -248,15 +238,15 @@ async function buildLegacyPrompt(job) {
     // tldr is generated and written. No new summaries, no Notion suggestions.
     return [
       `Backfill job-level tldr for newsletter job ${job._id}. Existing summaries are correct. DO NOT rewrite them, DO NOT create new summaries:addBatch rows, DO NOT touch suggestions.`,
-      `1. Read the existing summary rows: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run summaries:listByJob '{"jobId":"${job._id}"${SK}}'`,
+      `1. Read the existing summary rows: ${CONVEX_RUN} summaries:listByJob '{"jobId":"${job._id}"${SK}}'`,
       `2. From those summary titles + bodies + categories, compose a 3-element ${lang} tldr array (one sentence per bucket, ${brief}):`,
       `   Line 0 = research (AI/ML papers, technical findings, new methods, datasets, benchmarks, model releases with concrete capability claims).`,
       `   Line 1 = industry (company moves: IPO, acquisition, layoffs, funding, partnerships, leadership changes, product launches without deep research substance).`,
       `   Line 2 = science (biotech, hardware, physics, materials, biology, medicine, regulation, legal, social — anything notable that doesn't fit research or industry).`,
       `   Bundle the most interesting items in each bucket with specific names and numbers. Skip pure sponsor / ad slots. If a bucket has nothing in this issue, the sentence should plainly say so in ${lang}.`,
-      `3. Write the array via: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:setTldr '{"jobId":"${job._id}","tldr":["<line0>","<line1>","<line2>"]${SK}}'`,
-      `4. Clear the flag: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:clearTldrOnly '{"jobId":"${job._id}"${SK}}'`,
-      `5. Restore status to suggested: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateStatus '{"jobId":"${job._id}","status":"suggested"${SK}}'`,
+      `3. Write the array via: ${CONVEX_RUN} jobs:setTldr '{"jobId":"${job._id}","tldr":["<line0>","<line1>","<line2>"]${SK}}'`,
+      `4. Clear the flag: ${CONVEX_RUN} jobs:clearTldrOnly '{"jobId":"${job._id}"${SK}}'`,
+      `5. Restore status to suggested: ${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"suggested"${SK}}'`,
       `Exit after step 5. Do NOT mark the job done; terminal status for newsletter jobs is 'suggested' (set by the user later via UI approval).`,
     ].join("\n");
   }
@@ -294,7 +284,7 @@ async function buildLegacyPrompt(job) {
     const parts = [
       `Rescore paper job ${job._id}. The existing summary text is correct — do NOT rewrite it. Read it and the full paper, then fill ONLY the structured peer-review fields (researchLevel, scores, priorWork, reasoning) plus tldr.`,
       `The full paper text is on disk at ${paperPath} (${job.content ? job.content.length : 0} chars). Read it in its entirety.`,
-      `Fetch the existing summary by running: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run summaries:listByJob '{"jobId":"${job._id}"${SK}}'  — that returns an array; take the first row's _id and use its summary text as the source of truth for what the paper says (alongside the on-disk full text, which gives you everything beyond the summary's compression).`,
+      `Fetch the existing summary by running: ${CONVEX_RUN} summaries:listByJob '{"jobId":"${job._id}"${SK}}'  — that returns an array; take the first row's _id and use its summary text as the source of truth for what the paper says (alongside the on-disk full text, which gives you everything beyond the summary's compression).`,
       `Literature check: use WebSearch to look up the paper's core technique name, central claim, and the 2-3 nearest prior works. Verify novelty against what already exists.`,
       `Apply the canonical peer-review rubric (criteria.md / paper-review.md style). The caps below are MECHANICAL — when a condition is met you MUST cap the score; you cannot override based on how interesting the work feels.`,
       `  1. WebSearch the core technique + central claim + 2-3 nearest prior works BEFORE scoring. If WebSearch unavailable: Originality is capped at 5.`,
@@ -344,7 +334,7 @@ async function buildLegacyPrompt(job) {
         `  curl -fL https://arxiv.org/pdf/<id>.pdf -o ./tmp/paper-${job._id}.pdf && pdftotext -layout -nopgbrk ./tmp/paper-${job._id}.pdf ./tmp/paper-${job._id}.txt`,
         `Then Read ./tmp/paper-${job._id}.txt in its entirety. Do NOT summarize from the screenshot alone or from the abstract.`,
         `If the source is not on arxiv, find the official PDF link on the landing page and use the same curl + pdftotext flow; if no PDF exists, WebFetch the page's HTML full text.`,
-        `Store the discovered canonical URL on the job: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:setUrl '{"jobId":"${job._id}","url":"<canonical url>"${SK}}' and also pass it as the url field in summaries:addBatch.`,
+        `Store the discovered canonical URL on the job: ${CONVEX_RUN} jobs:setUrl '{"jobId":"${job._id}","url":"<canonical url>"${SK}}' and also pass it as the url field in summaries:addBatch.`,
         `If you cannot identify the paper from the image with confidence, mark the job error with a short reason via jobs:updateStatus instead of guessing.`,
       );
     }
@@ -449,8 +439,8 @@ async function buildLegacyPrompt(job) {
     const prompt = prInfo.prompt || "";
 
     const root = prRoot();
-    const checkout = shellPath(join(root, repo));
-    const worktree = shellPath(join(root, `work-${job._id}`));
+    const checkout = shellQuote(join(root, repo));
+    const worktree = shellQuote(join(root, `work-${job._id}`));
 
     if (action === "eval") {
       return `Run these commands in order. Do NOT run git status. Do NOT ask questions. Just execute:
@@ -464,8 +454,8 @@ Then based on the output, write an evaluation with:
 - Line 3: "Merge: N%" or "Close: N%" with reasoning
 
 Save it by running:
-CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run chats:reply '{"jobId":"${job._id}","content":"<your evaluation text>"${SK}}'
-CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`;
+${CONVEX_RUN} chats:reply '{"jobId":"${job._id}","content":"<your evaluation text>"${SK}}'
+${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`;
     }
 
     if (action === "ask") {
@@ -477,8 +467,8 @@ gh pr view ${prNum} --repo ${repo} --json title,body,labels,files
 Question: ${prompt}
 
 Answer concisely in English based on the PR diff above. Then save:
-CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run chats:reply '{"jobId":"${job._id}","content":"<your answer>"${SK}}'
-CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`;
+${CONVEX_RUN} chats:reply '{"jobId":"${job._id}","content":"<your answer>"${SK}}'
+${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`;
     }
 
     if (action === "repo-task") {
@@ -498,9 +488,9 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
         `6. Copy env files if they exist: cp ${checkout}/.env* . 2>/dev/null || true`,
         `7. Do the requested task`,
         `8. Commit and push. If pushing to main: git push origin ${branchName}:main. Otherwise: git push -u origin ${branchName}`,
-        `9. Write result summary to Convex: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run chats:reply '{"jobId":"${job._id}","content":"<your summary>"${SK}}'`,
+        `9. Write result summary to Convex: ${CONVEX_RUN} chats:reply '{"jobId":"${job._id}","content":"<your summary>"${SK}}'`,
         `10. Clean up: cd ${checkout} && git worktree remove ${worktree}`,
-        `11. Update job status to 'done': CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`,
+        `11. Update job status to 'done': ${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`,
       ].join(" ");
     }
 
@@ -520,10 +510,10 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
       `8. Fix the issues`,
       `9. Commit and push: git add -A && git commit -m "fix: resolve CI failures" && git push`,
       `10. Clean up worktree: cd ${checkout} && git worktree remove ${worktree}`,
-      `11. Write a result summary to the chat: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run chats:reply '{"jobId":"${job._id}","content":"<brief summary of what was fixed or why it failed>"${SK}}'`,
+      `11. Write a result summary to the chat: ${CONVEX_RUN} chats:reply '{"jobId":"${job._id}","content":"<brief summary of what was fixed or why it failed>"${SK}}'`,
       `12. If the fix succeeded, leave a concise public comment on the PR: gh pr comment ${prNum} --repo ${repo} --body "<what was fixed>". Keep it factual — no internal details, no API keys, no file paths.`,
       `13. If the fix FAILED, still write a chat reply explaining why, and leave a PR comment: gh pr comment ${prNum} --repo ${repo} --body "Automated fix attempted but failed: <reason>".`,
-      `14. Update job status: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`,
+      `14. Update job status: ${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`,
     ].join(" ");
   }
 
@@ -533,7 +523,7 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
     // branch; triggered by jobs.retryArticleJobsWithoutScores.
     return [
       `Rescore article job ${job._id}. The existing summary text is correct. Do NOT rewrite it, do NOT create new summary rows.`,
-      `1. Fetch the existing summary: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run summaries:listByJob '{"jobId":"${job._id}"${SK}}'  — take the first row; its summary text is your primary source (it already contains the evidence/logic/persuasiveness analysis).`,
+      `1. Fetch the existing summary: ${CONVEX_RUN} summaries:listByJob '{"jobId":"${job._id}"${SK}}'  — take the first row; its summary text is your primary source (it already contains the evidence/logic/persuasiveness analysis).`,
       job.url
         ? `2. The original article is at ${job.url}. WebFetch it if the summary alone leaves a criterion ambiguous. If the fetch fails, score from the summary.`
         : `2. No source URL: score from the summary text alone.`,
@@ -546,10 +536,10 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
       `   impact: CAPS: niche audience or irrelevant-in-a-month news → cap 5.`,
       `   overall: mean of the six, then subtract 0.3. Do not round up; the mean is the score.`,
       `   verdict: map overall → ≥8 'Very convincing' · 6.5-7.9 'Mostly convincing' · 5-6.4 'Mixed' · 3-4.9 'Weak' · below 3 'Misleading'.`,
-      `4. Patch the summary row. OVERWRITE any existing articleScores, your fresh scoring is canonical: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run summaries:patchScores '{"summaryId":"<id>","articleScores":{"evidence":N,"logic":N,"objectivity":N,"novelty":N,"clarity":N,"impact":N,"overall":N,"verdict":"<string>"}${SK}}'`,
+      `4. Patch the summary row. OVERWRITE any existing articleScores, your fresh scoring is canonical: ${CONVEX_RUN} summaries:patchScores '{"summaryId":"<id>","articleScores":{"evidence":N,"logic":N,"objectivity":N,"novelty":N,"clarity":N,"impact":N,"overall":N,"verdict":"<string>"}${SK}}'`,
       `5. Clear the flag and restore status:`,
-      `   CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:clearScoresOnly '{"jobId":"${job._id}"${SK}}'`,
-      `   CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateStatus '{"jobId":"${job._id}","status":"suggested"${SK}}'`,
+      `   ${CONVEX_RUN} jobs:clearScoresOnly '{"jobId":"${job._id}"${SK}}'`,
+      `   ${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"suggested"${SK}}'`,
       `Exit after step 5.`,
     ].join("\n");
   }
@@ -563,7 +553,7 @@ CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:updateSta
     parts.push(
       pastedImageLine(job),
       `From the image(s), identify the article: title, author/publication, any distinctive sentence. Then WebSearch those to find the canonical article URL.`,
-      `If verified, store the discovered URL on the job: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:setUrl '{"jobId":"${job._id}","url":"<canonical url>"${SK}}' and pass it as the url field in summaries:addBatch.`,
+      `If verified, store the discovered URL on the job: ${CONVEX_RUN} jobs:setUrl '{"jobId":"${job._id}","url":"<canonical url>"${SK}}' and pass it as the url field in summaries:addBatch.`,
     );
   }
   const articlePath = readingFile("article", job);
@@ -828,8 +818,8 @@ async function maybeFetchNewsletterEmail(job: any) {
   }
 }
 
-function shellPath(path: string) {
-  return "'" + path.replaceAll("'", "'\\''") + "'";
+function shellQuote(value: string) {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
 async function prepareJob(job: any) {
@@ -943,7 +933,7 @@ async function answerChat(chatEntry: any, signal: AbortSignal) {
       : "",
     `\nChat history:\n${history}`,
     `\nRespond in the same language as the user's last message. Be concise and specific. Include LaTeX equations ($...$) when relevant. Do NOT use bold (**).`,
-    `WebSearch and WebFetch are allowed and encouraged when the question needs them (finding the original article URL, verifying a fact, related work). If the user asks to fix a missing or wrong source URL, you may run: CONVEX_DEPLOYMENT=${process.env.CONVEX_DEPLOYMENT} npx convex run jobs:setUrl '{"jobId":"${jobId}","url":"<verified url>"${SK}}' (verify the URL resolves with curl first). No other mutations, no file edits. Your final output is the reply text only.`,
+    `WebSearch and WebFetch are allowed and encouraged when the question needs them (finding the original article URL, verifying a fact, related work). If the user asks to fix a missing or wrong source URL, you may run: ${CONVEX_RUN} jobs:setUrl '{"jobId":"${jobId}","url":"<verified url>"${SK}}' (verify the URL resolves with curl first). No other mutations, no file edits. Your final output is the reply text only.`,
   ]
     .filter(Boolean)
     .join("\n");

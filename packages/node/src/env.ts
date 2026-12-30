@@ -42,16 +42,44 @@ export function loadEnvLocal(dir: string): Record<string, string> {
   }
 }
 
+function configuredUrl(env: EnvLike, local: EnvLike) {
+  return env.CONVEX_URL || local.CONVEX_URL;
+}
+
 export function resolveDeployment(dir: string, env: EnvLike = process.env, local = loadEnvLocal(dir)): string | null {
-  return env.CONVEX_DEPLOYMENT || local.CONVEX_DEPLOYMENT || null;
+  const deployment = env.CONVEX_DEPLOYMENT?.trim() || local.CONVEX_DEPLOYMENT?.trim();
+  if (deployment) return deployment;
+
+  // The CLI accepts a bare name. A cloud URL cannot tell us whether to use dev: or prod:.
+  const url = configuredUrl(env, local);
+  const match = url?.match(/^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.convex\.cloud\/?$/i);
+  return match ? match[1].toLowerCase() : null;
 }
 
 // CONVEX_URL wins; then .env.local; then derive it from the deployment name.
 // `dir` is the repo root: worker.mts used process.cwd() here, which only worked
 // when it happened to be launched from the repo root.
 export function resolveConvexUrl(dir: string, env: EnvLike = process.env, local = loadEnvLocal(dir)): string | null {
-  const url = env.CONVEX_URL || local.CONVEX_URL;
+  const url = configuredUrl(env, local);
   if (url) return url;
   const match = resolveDeployment(dir, env, local)?.match(/^(?:dev|prod):(.+)$/);
   return match ? `https://${match[1]}.convex.cloud` : null;
+}
+
+export function loadWorkerEnv(dir: string, env: EnvLike = process.env) {
+  const local = loadEnvLocal(dir);
+  for (const [key, value] of Object.entries(local)) {
+    if (!env[key]) env[key] = value;
+  }
+
+  const deployment = resolveDeployment(dir, env, local);
+  if (!deployment) {
+    throw new Error(
+      "Set CONVEX_DEPLOYMENT in the environment or .env.local so agents can run Convex commands. " +
+        "With CONVEX_URL alone, use https://<name>.convex.cloud.",
+    );
+  }
+  // The MCP server and agents working outside the checkout inherit this value.
+  env.CONVEX_DEPLOYMENT = deployment;
+  return { deployment, url: resolveConvexUrl(dir, env, local) };
 }

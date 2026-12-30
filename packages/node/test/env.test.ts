@@ -2,7 +2,9 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parseEnvFile, resolveConvexUrl, resolveDeployment } from "../src/env.ts";
+import { loadWorkerEnv, parseEnvFile, resolveConvexUrl, resolveDeployment } from "../src/env.ts";
+
+const nowhere = "/nonexistent-dir-for-tests";
 
 describe("parseEnvFile", () => {
   it("reads plain assignments", () => {
@@ -38,9 +40,59 @@ describe("parseEnvFile", () => {
   });
 });
 
-describe("resolveConvexUrl", () => {
-  const nowhere = "/nonexistent-dir-for-tests";
+describe("the main worker's Convex deployment", () => {
+  const url = "https://calm-otter-1.convex.cloud";
 
+  it("uses the cloud name without guessing dev or prod and passes it to child processes", () => {
+    const env = { CONVEX_URL: url };
+    expect(resolveDeployment(nowhere, env)).toBe("calm-otter-1");
+    expect(loadWorkerEnv(nowhere, env)).toEqual({ url, deployment: "calm-otter-1" });
+    expect(env).toHaveProperty("CONVEX_DEPLOYMENT", "calm-otter-1");
+  });
+
+  it("resolves a URL in .env.local and respects an exported override", () => {
+    const root = mkdtempSync(join(tmpdir(), "openworks-env-"));
+    try {
+      writeFileSync(join(root, ".env.local"), `CONVEX_DEPLOYMENT=\nCONVEX_URL="${url}/"\n`);
+      expect(loadWorkerEnv(root, {})).toEqual({ url: `${url}/`, deployment: "calm-otter-1" });
+      const override = "https://quiet-lake-2.convex.cloud";
+      expect(loadWorkerEnv(root, { CONVEX_URL: override })).toEqual({ url: override, deployment: "quiet-lake-2" });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the explicit deployment for both cloud and custom URLs", () => {
+    expect(loadWorkerEnv(nowhere, { CONVEX_URL: url, CONVEX_DEPLOYMENT: "prod:calm-otter-1" })).toEqual({
+      url,
+      deployment: "prod:calm-otter-1",
+    });
+    const env = { CONVEX_URL: "https://backend.test", CONVEX_DEPLOYMENT: "dev:quiet-lake-2" };
+    expect(loadWorkerEnv(nowhere, env)).toEqual({ url: env.CONVEX_URL, deployment: "dev:quiet-lake-2" });
+  });
+
+  it("still allows CLI access without an HTTP URL", () => {
+    expect(loadWorkerEnv(nowhere, { CONVEX_DEPLOYMENT: "local:local-example" })).toEqual({
+      url: null,
+      deployment: "local:local-example",
+    });
+  });
+
+  it.each([
+    undefined,
+    "http://localhost:3210",
+    "https://backend.test",
+    "https://calm-otter-1.convex.site",
+    `${url}.example.org`,
+    `${url}/api/query`,
+    `${url}?key=example`,
+    "not a URL",
+  ])("asks for a deployment at startup when the URL is %s", (value) => {
+    expect(() => loadWorkerEnv(nowhere, { CONVEX_URL: value })).toThrow(/CONVEX_DEPLOYMENT.*\.env\.local/);
+  });
+});
+
+describe("resolveConvexUrl", () => {
   it("uses the checkout's deployment when only .env.local sets it", () => {
     const root = mkdtempSync(join(tmpdir(), "openworks-env-"));
     try {
