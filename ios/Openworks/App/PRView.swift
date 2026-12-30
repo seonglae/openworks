@@ -52,19 +52,22 @@ final class PRModel: ObservableObject {
                 let prs = (grouped[repo] ?? []).compactMap(PullRequest.init)
                 return prs.isEmpty ? nil : (repo, prs)
             }
+            // A fresh list has no merge status yet, even on a refresh.
+            loaded = false
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            guard let message = UIText.failure(error) else { return }
+            self.error = message
         }
+        // Failures offer Retry. Only a cancelled step needs to run again on return.
+        guard await loadWorking(), await loadDetails() else { return }
         loaded = true
-        await loadWorking()
-        await loadDetails()
         refreshID += 1
     }
 
-    private func loadDetails() async {
+    private func loadDetails() async -> Bool {
         let prs = repos.flatMap(\.prs).map { ["repo": $0.repo, "number": $0.number] as [String: Any] }
-        guard !prs.isEmpty else { return }
+        guard !prs.isEmpty else { return true }
         do {
         guard let details = try await ConvexHTTP.action("github:listPRDetails", args: ["prs": prs]) as? [[String: Any]] else { throw ConvexError.shape }
         var byKey: [String: [String: Any]] = [:]
@@ -83,7 +86,11 @@ final class PRModel: ObservableObject {
                 return next
             })
         }
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            guard let message = UIText.failure(error) else { return false }
+            self.error = message
+        }
+        return true
     }
 
     func loadChecks(_ repo: String) async {
@@ -97,15 +104,23 @@ final class PRModel: ObservableObject {
                                           (c["checksTotal"] as? NSNumber)?.intValue ?? 0,
                                           (c["checksState"] as? String) ?? "none")
         }
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            guard let message = UIText.failure(error) else { return }
+            self.error = message
+        }
     }
 
-    func loadWorking() async {
+    @discardableResult
+    func loadWorking() async -> Bool {
         do {
-        guard let jobs = try await ConvexHTTP.query("jobs:listOffset", args: ["type": "pr-fix", "archived": false, "skip": 0, "limit": 100]) as? [[String: Any]] else { throw ConvexError.shape }
-        working = Set(jobs.filter { ["pending", "summarizing", "suggesting"].contains(($0["status"] as? String) ?? "") }
-            .compactMap { $0["url"] as? String })
-        } catch { self.error = error.localizedDescription }
+            let jobs = try await ConvexHTTP.listJobs(type: "pr-fix", archived: false, skip: 0, limit: 100)
+            working = Set(jobs.filter { ["pending", "summarizing", "suggesting"].contains(($0["status"] as? String) ?? "") }
+                .compactMap { $0["url"] as? String })
+        } catch {
+            guard let message = UIText.failure(error) else { return false }
+            self.error = message
+        }
+        return true
     }
 
     func task(_ pr: PullRequest?, repo: String, action: String, prompt: String) async throws {
@@ -141,7 +156,7 @@ struct PRView: View {
                 if let error = model.error {
                     LoadFailure(message: error) { Task { await model.load() } }.glassRow().glassRowLayout()
                 }
-                if !model.loaded {
+                if !model.loaded && model.repos.isEmpty && model.error == nil {
                     PRLoadingSkeleton()
                 } else if model.repos.isEmpty && model.error == nil {
                     HStack(spacing: theme.value("rowGap")) {
@@ -171,7 +186,7 @@ struct PRView: View {
                                                 try await model.task(nil, repo: group.repo, action: "repo-task", prompt: repoPrompt.trimmingCharacters(in: .whitespacesAndNewlines))
                                                 repoTask = nil
                                                 repoPrompt = ""
-                                            } catch { model.error = error.localizedDescription }
+                                            } catch { model.error = UIText.failure(error) }
                                             sending = false
                                         }
                                     }.disabled(sending || repoPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -400,7 +415,7 @@ private struct PRCard: View {
             guard let value = try await ConvexHTTP.query("chats:listByUrl", args: ["url": url]) as? [[String: Any]] else { throw ConvexError.shape }
             chats = value
             await model.loadWorking()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = UIText.failure(error) }
     }
 
     private func action(_ key: String, _ label: String, icon: String, tint: Color = Theme.ink, enabled: Bool = true, _ work: @escaping () async throws -> Void) -> some View {
@@ -440,7 +455,7 @@ private struct PRCard: View {
                     await model.loadChecks(pr.repo)
                 }
             } catch {
-                self.error = error.localizedDescription
+                self.error = UIText.failure(error)
             }
             busy = nil
         }

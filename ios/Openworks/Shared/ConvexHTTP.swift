@@ -1,12 +1,26 @@
 import Foundation
 
-enum ConvexError: LocalizedError {
-    case notConfigured, badURL, shape, server(String)
-    var errorDescription: String? {
+enum ConvexError: LocalizedError, Equatable {
+    case notConfigured, badURL, shape, requestFailed, functionFailed(String), server(String)
+    var errorDescription: String? { message }
+    var message: String {
         switch self {
         case .notConfigured: return UIText.t("설정에서 서버 연결을 저장하세요.", "Save a server connection in Settings.")
         case .badURL: return UIText.t("서버 주소를 확인하세요.", "Check the server address.")
-        case .shape: return UIText.t("불러오기에 실패했어요. 예상하지 못한 응답입니다.", "Load failed: unexpected server response.")
+        case .shape: return UIText.t("서버 응답을 읽지 못했어요. 다시 시도해 주세요.", "Could not read the server response. Please try again.")
+        // Settings tests the server URL and service key by counting newsletters.
+        case .requestFailed, .functionFailed("jobs:count"):
+            return UIText.t("다시 시도해 주세요. 계속 실패하면 설정에서 서버 주소와 서비스 키를 확인하세요.",
+                            "Try again. If the request still fails, check the server URL and service key in Settings.")
+        case .functionFailed("connectors:connectNotionToken"):
+            return UIText.t("Notion 통합 토큰을 확인하고 다시 시도해 주세요.", "Check your Notion integration token and try again.")
+        case .functionFailed("connectors:setNotionConfig"):
+            return UIText.t("설정에서 Notion을 연결한 후 다시 시도해 주세요.", "Connect Notion in Settings, then try again.")
+        case .functionFailed("github:mergePR"):
+            return UIText.t("GitHub에서 PR을 열어 충돌이 있는지, 필요한 리뷰를 받았는지 확인하세요.",
+                            "Open the pull request on GitHub and check for conflicts or required reviews.")
+        case .functionFailed:
+            return UIText.t("요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.", "Could not complete the request. Please try again in a moment.")
         case .server(let message): return message
         }
     }
@@ -50,14 +64,20 @@ struct ConvexHTTP {
         keyed["serviceKey"] = serviceKey
         request.httpBody = try JSONSerialization.data(withJSONObject: ["path": path, "args": keyed, "format": "json"])
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            throw ConvexError.server(UIText.t("요청에 실패했어요. 연결을 확인하세요.", "Request failed. Check your connection."))
-        }
+        guard let response = response as? HTTPURLResponse else { throw ConvexError.requestFailed }
+        return try responseValue(data, statusCode: response.statusCode, path: path)
+    }
+
+    static func responseValue(_ data: Data, statusCode: Int, path: String) throws -> Any {
+        // Convex uses HTTP 560 when the function ran and threw. Its diagnostic can include a stack trace.
+        if statusCode == 560 { throw ConvexError.functionFailed(path) }
+        guard (200..<300).contains(statusCode) else { throw ConvexError.requestFailed }
         guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ConvexError.shape }
-        guard result["status"] as? String == "success" else {
-            throw ConvexError.server((result["errorMessage"] as? String) ?? UIText.t("요청 실패", "Request failed"))
+        switch result["status"] as? String {
+        case "success": return result["value"] ?? NSNull()
+        case "error": throw ConvexError.functionFailed(path)
+        default: throw ConvexError.shape
         }
-        return result["value"] ?? NSNull()
     }
 
     static func query(_ path: String, args: [String: Any] = [:]) async throws -> Any {

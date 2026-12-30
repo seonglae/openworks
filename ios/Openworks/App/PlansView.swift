@@ -334,12 +334,9 @@ private final class PlanModel: ObservableObject {
             days = ((all["days"] as? [[String: Any]]) ?? []).compactMap(PlanDay.init).sorted { $0.date < $1.date }
             items = ((all["items"] as? [[String: Any]]) ?? []).compactMap(PlanEntry.init)
             error = nil
-        } catch is CancellationError {
-            return
-        } catch let failure as URLError where failure.code == .cancelled {
-            return
         } catch {
-            self.error = error.localizedDescription
+            guard let message = UIText.failure(error) else { return }
+            self.error = message
         }
         loaded = true
     }
@@ -365,7 +362,7 @@ private final class PlanModel: ObservableObject {
         do {
             try await send(path, args)
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
     }
 
@@ -385,12 +382,13 @@ private final class PlanModel: ObservableObject {
         do {
             try await ConvexHTTP.mutation("calendar:requestSyncDay", args: ["planSlug": slug, "date": date])
         } catch {
+            guard let message = UIText.failure(error) else { syncs[key] = nil; return }
             syncs[key] = "error"
-            self.error = error.localizedDescription
+            self.error = message
             return
         }
         for _ in 0..<40 {
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { syncs[key] = nil; return }
             let status = await latestSync(slug: slug, date: date)
             if status != "pending" {
                 syncs[key] = status
@@ -400,12 +398,13 @@ private final class PlanModel: ObservableObject {
         }
     }
 
-    private func latestSync(slug: String, date: String) async -> String {
+    private func latestSync(slug: String, date: String) async -> String? {
         do {
             let value = try await ConvexHTTP.query("calendar:latestForDay", args: ["planSlug": slug, "date": date])
             return ((value as? [String: Any])?["status"] as? String) ?? "none"
         } catch {
-            self.error = error.localizedDescription
+            guard let message = UIText.failure(error) else { return nil }
+            self.error = message
             return "error"
         }
     }
@@ -1087,7 +1086,7 @@ private struct PlanEditor: View {
             try await model.send(path, args)
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
     }
 }

@@ -22,7 +22,8 @@ final class ResearchModel: ObservableObject {
             for phase in list.compactMap({ $0["phase"] as? String }) where !states.contains(phase) { states.append(phase) }
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            guard let message = UIText.failure(error) else { return }
+            self.error = message
         }
         loaded = true
     }
@@ -121,7 +122,7 @@ struct ResearchView: View {
                                     let r = try await ConvexHTTP.mutation("researchPhaseInfer:requestAll", args: ["kind": model.kind]) as? [String: Any]
                                     let n = (r?["queued"] as? NSNumber)?.intValue ?? 0
                                     inferNote = UIText.t("프로젝트 \(n)개의 단계를 다시 추정합니다.", "Re-inferring \(n) projects’ phases.")
-                                } catch { model.error = error.localizedDescription }
+                                } catch { model.error = UIText.failure(error) }
                             }
                         }
                     } label: { ListIcon(systemName: "ellipsis.circle") }
@@ -318,7 +319,7 @@ private struct ResearchDetail: View {
             self.files = summary
             self.papers = references
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = UIText.failure(error) }
         loaded = true
     }
 
@@ -330,7 +331,7 @@ private struct ResearchDetail: View {
                 await model.load()
                 await load()
             } catch {
-                self.error = error.localizedDescription
+                self.error = UIText.failure(error)
             }
         }
     }
@@ -341,7 +342,7 @@ private struct ResearchDetail: View {
             do {
                 _ = try await ConvexHTTP.mutation("research:setVisibility", args: ["id": id, "visibility": value])
                 await model.load()
-            } catch { self.error = error.localizedDescription }
+            } catch { self.error = UIText.failure(error) }
         }
     }
 
@@ -354,7 +355,7 @@ private struct ResearchDetail: View {
                     if result["done"] as? Bool == true { dismiss(); return }
                 }
                 throw ConvexError.server(UIText.t("삭제를 완료하지 못했어요. 다시 시도하세요.", "Deletion did not finish. Please retry."))
-            } catch { self.error = error.localizedDescription }
+            } catch { self.error = UIText.failure(error) }
         }
     }
 }
@@ -394,7 +395,7 @@ private struct ResearchRegister: View {
                                 _ = try await ConvexHTTP.mutation("research:upsert", args: args)
                                 dismiss()
                             } catch {
-                                self.error = error.localizedDescription
+                                self.error = UIText.failure(error)
                             }
                         }
                     }

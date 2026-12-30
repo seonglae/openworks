@@ -25,13 +25,15 @@ struct ConnectorType: Identifiable {
 final class ConnectionsModel: ObservableObject {
     @Published var types: [ConnectorType] = []
     @Published var rows: [[String: Any]] = []
-    @Published var settings: [String: Any] = [:]
+    @Published private var settings: [String: Any] = [:]
     @Published var checks: [String: [String: Any]] = [:]
     @Published var loaded = false
     @Published var error: String?
 
-    func load() async {
+    @discardableResult
+    func load() async -> [String: Any]? {
         types = ConnectorCatalog.types
+        defer { loaded = true }
         do {
             async let rows = ConvexHTTP.query("connectors:list")
             async let settings = ConvexHTTP.query("settings:get")
@@ -39,15 +41,19 @@ final class ConnectionsModel: ObservableObject {
             async let gws = ConvexHTTP.query("setup:latestByKind", args: ["kind": "verify_gws"])
             async let oauth = ConvexHTTP.query("setup:latestByKind", args: ["kind": "oauth_gh"])
             guard let loadedRows = try await rows as? [[String: Any]],
-                  let loadedSettings = try await settings as? [String: Any] else { throw ConvexError.shape }
+                  let loadedSettings = try await settings as? [String: Any], !loadedSettings.isEmpty else { throw ConvexError.shape }
             self.rows = loadedRows
             self.settings = loadedSettings
             let githubChecks = try await [gh, oauth].compactMap { $0 as? [String: Any] }
             checks["gh"] = githubChecks.max { ($0["createdAt"] as? Double ?? 0) < ($1["createdAt"] as? Double ?? 0) }
             checks["gws"] = try await gws as? [String: Any]
+            try Task.checkCancellation()
             error = nil
-        } catch { self.error = error.localizedDescription }
-        loaded = true
+            return loadedSettings
+        } catch {
+            self.error = UIText.failure(error)
+            return nil
+        }
     }
 
     func of(_ key: String) -> [[String: Any]] { rows.filter { ($0["type"] as? String) == key } }
@@ -240,7 +246,7 @@ private struct Field: View {
                             try await submit(value.trimmingCharacters(in: .whitespaces))
                             value = ""
                         } catch {
-                            self.error = error.localizedDescription
+                            self.error = UIText.failure(error)
                         }
                         busy = false
                     }
@@ -287,7 +293,7 @@ private struct NotionConnect: View {
                                 do {
                                     _ = try await ConvexHTTP.mutation("connectors:remove", args: ["id": id])
                                     await model.load()
-                                } catch { model.error = error.localizedDescription }
+                                } catch { model.error = UIText.failure(error) }
                             }
                         }
                         .themeText(.meta)
@@ -348,7 +354,10 @@ private struct ObsidianConnect: View {
                     }
                     VStack(alignment: .leading, spacing: theme.space(0.25)) {
                         Text(((vault["config"] as? [String: Any])?["vaultPath"] as? String) ?? "").themeText(.meta, design: .monospaced).lineLimit(1)
-                        if let error = vault["error"] as? String { LoadFailure(message: error) }
+                        if vault["status"] as? String == "error" {
+                            LoadFailure(message: UIText.t("컴퓨터에서 보관함 폴더 경로를 확인하고 다시 연결하세요.",
+                                                          "Check the vault folder path on your computer and reconnect."))
+                        }
                     }
                     Spacer()
                     if let id = vault["_id"] as? String {
@@ -357,7 +366,7 @@ private struct ObsidianConnect: View {
                                 do {
                                     _ = try await ConvexHTTP.mutation("connectors:remove", args: ["id": id])
                                     await model.load()
-                                } catch { model.error = error.localizedDescription }
+                                } catch { model.error = UIText.failure(error) }
                             }
                         } label: { ListIcon(systemName: "trash") }
                         .buttonStyle(.plain)
@@ -402,7 +411,8 @@ private struct CliConnect: View {
                 Text(device.code).themeText(.heading, design: .monospaced).textSelection(.enabled)
             }
             if latest?["status"] as? String == "error" {
-                LoadFailure(message: latest?["error"] as? String ?? UIText.t("연결 확인에 실패했어요.", "Connection check failed."))
+                LoadFailure(message: UIText.t("워커가 실행 중이고 계정에 로그인되어 있는지 확인한 후 다시 시도하세요.",
+                                              "Make sure the worker is running and signed in, then try again."))
             }
         }
         .task(id: running) {
@@ -428,7 +438,7 @@ private struct CliConnect: View {
             do {
                 try await ConvexHTTP.mutation("setup:request", args: ["kind": kind])
                 await model.load()
-            } catch { model.error = error.localizedDescription }
+            } catch { model.error = UIText.failure(error) }
         }
     }
 }

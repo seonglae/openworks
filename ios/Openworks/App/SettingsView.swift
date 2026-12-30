@@ -17,11 +17,11 @@ struct SettingsView: View {
                 Section(UIText.t("화면", "Appearance")) {
                     NavigationLink(UIText.settings("Appearance")) { AppearanceSettingsView() }
                         .accessibilityIdentifier("settings.appearance")
-                    SegmentedButtons(title: UIText.t("화면 언어", "Display language"), selection: $language, options: [
+                    SegmentedButtons(title: UIText.t("화면 언어", "Display language"),
+                                     selection: Binding(get: { language }, set: { UIText.push($0) }), options: [
                         .init(id: "settings.language.ko", value: "ko", title: "한국어"),
                         .init(id: "settings.language.en", value: "en", title: "English")
                     ])
-                    .onChange(of: language) { _, value in Task { await UIText.push(value) } }
                     SegmentedButtons(title: UIText.t("테마", "Theme"), selection: $appearance, options:
                         ThemeChoice.allCases.map { .init(id: "settings.theme.\($0.rawValue)", value: $0.rawValue, title: $0.label) })
                 }
@@ -48,7 +48,7 @@ struct SettingsView: View {
                         Toggle(UIText.tab(key), isOn: Binding(get: { !shell.hiddenTabs.contains(key) }, set: { enabled in
                             Task {
                                 do { try await shell.setTab(key, enabled: enabled); error = nil }
-                                catch { self.error = error.localizedDescription }
+                                catch { self.error = UIText.failure(error) }
                             }
                         })).tint(Theme.ink).disabled(shell.savingTabs.contains(key)).loadingPlaceholder(!loaded)
                     }
@@ -59,7 +59,9 @@ struct SettingsView: View {
                     case .asking: ProgressView(UIText.t("요청 중…", "Requesting…"))
                     case .denied:
                         Text(UIText.t("iOS 설정에서 Openworks 알림을 켤 수 있어요.", "Enable Openworks notifications in iOS Settings."))
-                    case .failed(let message): Text(message).foregroundStyle(Theme.failure)
+                    case .failed(let failure):
+                        Text(failure.message).foregroundStyle(Theme.failure)
+                        Button(UIText.t("다시 시도", "Retry")) { Task { await push.enable() } }
                     default: Button(UIText.t("알림 켜기", "Turn on notifications")) { Task { await push.enable() } }
                     }
                 }
@@ -79,17 +81,17 @@ struct SettingsView: View {
 
     private func load() async {
         do {
-            guard let settings = try await ConvexHTTP.query("settings:get") as? [String: Any] else { throw ConvexError.shape }
+            let settings = try await UIText.loadSettings()
             agentLanguage = settings["language"] as? String ?? "en"
             shell.hiddenTabs = UIText.hiddenTabs(in: settings)
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = UIText.failure(error) }
         loaded = true
     }
 
     private func save(_ path: String, args: [String: Any]) async {
         do { try await ConvexHTTP.mutation(path, args: args); error = nil }
-        catch { self.error = error.localizedDescription }
+        catch { self.error = UIText.failure(error) }
     }
 }
 
@@ -139,6 +141,6 @@ struct ServiceConnectionView: View {
             guard let n = try await ConvexHTTP.query("jobs:count", args: ["type": "newsletter", "archived": false]) as? NSNumber else { throw ConvexError.shape }
             count = n.intValue
             error = nil
-        } catch { count = nil; self.error = error.localizedDescription }
+        } catch { count = nil; self.error = UIText.failure(error) }
     }
 }

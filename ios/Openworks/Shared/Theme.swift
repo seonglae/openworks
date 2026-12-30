@@ -468,7 +468,7 @@ struct HeldImage: View {
                 } else {
                     image.resizable().scaledToFit()
                 }
-            } else if failed || phase.error != nil {
+            } else if failed || phase.error.map({ !UIText.isCancellation($0) }) == true {
                 Image(systemName: "photo.badge.exclamationmark").foregroundStyle(Theme.secondary)
                     .accessibilityLabel(UIText.t("이미지를 불러오지 못했어요", "Image failed to load"))
             } else {

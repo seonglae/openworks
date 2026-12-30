@@ -16,7 +16,7 @@ final class NewsletterStatsModel: ObservableObject {
         defer { loading = false; initialized = true }
         let raw: [String: Any]
         do { raw = try await ConvexHTTP.newsletterStats(archived: archived); error = nil }
-        catch { self.error = error.localizedDescription; return }
+        catch { self.error = UIText.failure(error); return }
         count = (raw["count"] as? Int) ?? 0
         done = (raw["done"] as? Int) ?? 0
         elements = (raw["elements"] as? Int) ?? 0

@@ -63,6 +63,7 @@ struct AppearanceSettingsView: View {
             try await store.load()
             loaded = true
         } catch {
+            guard !UIText.isCancellation(error) else { return }
             self.error = "Settings could not be loaded. Try again."
         }
     }
@@ -77,6 +78,7 @@ struct AppearanceSettingsView: View {
             try await store.save(patch)
             saved = true
         } catch {
+            guard !UIText.isCancellation(error) else { return }
             self.error = "Appearance could not be saved. Try again."
         }
     }
@@ -180,6 +182,7 @@ private struct AppearanceTokenEditor: View {
             draft = current
             saved = true
         } catch {
+            guard !UIText.isCancellation(error) else { return }
             self.error = "Appearance could not be saved. Try again."
         }
     }

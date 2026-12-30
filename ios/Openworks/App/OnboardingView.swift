@@ -13,7 +13,7 @@ struct OnboardingView: View {
     @EnvironmentObject private var shell: Shell
     let onDone: () -> Void
     @StateObject private var connections = ConnectionsModel()
-    @AppStorage(UIText.storageKey) private var uiLanguage = "ko"
+    @AppStorage(UIText.storageKey) private var uiLanguage = UIText.lang
     @State private var step = "language"
     @State private var inputs: [String] = ["links"]
     @State private var outputs: [String] = []
@@ -86,8 +86,7 @@ struct OnboardingView: View {
             Text(t("앱 언어", "App language")).themeText(.meta, design: .monospaced).foregroundStyle(Theme.secondary)
             ForEach([("en", "English"), ("ko", "한국어")], id: \.0) { code, label in
                 choice(on: uiLanguage == code, icon: AnyView(tile("character.bubble")), title: label) {
-                    uiLanguage = code
-                    Task { await UIText.push(code) }
+                    UIText.push(code)
                 }
             }
             Text(t("Agent가 쓰는 언어", "Agents write in")).themeText(.meta, design: .monospaced).foregroundStyle(Theme.secondary).padding(.top, theme.space(2))
@@ -95,7 +94,7 @@ struct OnboardingView: View {
                 choice(on: agentLanguage == code, icon: AnyView(tile("character.bubble")), title: label) {
                     agentLanguage = code
                     Task {
-                        do { _ = try await ConvexHTTP.mutation("settings:setLanguage", args: ["language": code]) } catch { self.error = error.localizedDescription }
+                        do { _ = try await ConvexHTTP.mutation("settings:setLanguage", args: ["language": code]) } catch { self.error = UIText.failure(error) }
                     }
                 }
             }
@@ -124,7 +123,7 @@ struct OnboardingView: View {
                 choice(on: on, icon: AnyView(tile(tab.icon)), title: t(tab.ko, tab.en)) {
                     Task {
                         do { try await shell.setTab(tab.key, enabled: !on); error = nil }
-                        catch { self.error = error.localizedDescription }
+                        catch { self.error = UIText.failure(error) }
                     }
                 }.disabled(shell.savingTabs.contains(tab.key))
             }
@@ -161,15 +160,14 @@ struct OnboardingView: View {
     }
 
     private func seed() async {
-        await connections.load()
-        let settings = connections.settings
+        guard let settings = await connections.load(), !Task.isCancelled else { return }
         if let saved = settings["onboarding"] as? [String: Any] {
             let ins = saved["inputs"] as? [String] ?? []
             if !ins.isEmpty { inputs = ins }
             outputs = saved["outputs"] as? [String] ?? []
         }
         agentLanguage = (settings["language"] as? String) ?? "en"
-        if connections.error == nil { shell.hiddenTabs = UIText.hiddenTabs(in: settings) }
+        shell.hiddenTabs = UIText.hiddenTabs(in: settings)
     }
 
     private func save(done: Bool = false) async throws {
@@ -181,14 +179,14 @@ struct OnboardingView: View {
     private func go(_ next: String) {
         step = next
         Task {
-            do { try await save(); error = nil } catch { self.error = error.localizedDescription }
+            do { try await save(); error = nil } catch { self.error = UIText.failure(error) }
         }
     }
 
     private func finish() {
         finishing = true
         Task {
-            do { try await save(done: true); onDone() } catch { self.error = error.localizedDescription }
+            do { try await save(done: true); onDone() } catch { self.error = UIText.failure(error) }
             finishing = false
         }
     }

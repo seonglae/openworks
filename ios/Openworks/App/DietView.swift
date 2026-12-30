@@ -79,7 +79,7 @@ final class DietModel: ObservableObject {
             shownDay = day
         } catch {
             guard !Task.isCancelled, day == self.day else { return }
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
         loaded = true
     }
@@ -95,7 +95,7 @@ final class DietModel: ObservableObject {
             }
         } catch {
             guard !Task.isCancelled, day == self.day else { return }
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
         trendLoaded = true
     }
@@ -108,8 +108,9 @@ final class DietModel: ObservableObject {
                 images[entry.id] = url
                 failedImages.remove(entry.id)
             } catch {
+                guard let message = UIText.failure(error) else { return }
                 failedImages.insert(entry.id)
-                self.error = error.localizedDescription
+                self.error = message
             }
         }
     }
@@ -119,7 +120,7 @@ final class DietModel: ObservableObject {
             try await ConvexHTTP.mutation("diet:createEntry", args: ["date": day, "name": name])
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
             return
         }
         await load()
@@ -129,7 +130,7 @@ final class DietModel: ObservableObject {
         do {
             try await ConvexHTTP.mutation("diet:remove", args: ["entryId": entry.id])
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
             return
         }
         await load()
@@ -154,7 +155,7 @@ final class DietModel: ObservableObject {
             try await ConvexHTTP.mutation("diet:createEntry", args: ["imageId": storageId, "date": day])
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
             return
         }
         await load()

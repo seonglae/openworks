@@ -3,6 +3,11 @@ import UIKit
 
 // The demo intercepts transport before credentials or network access.
 enum DemoMode {
+    struct MissingResponse: LocalizedError {
+        let path: String
+        var errorDescription: String? { "Missing demo response: \(path)" }
+    }
+
     static var isEnabled: Bool { ProcessInfo.processInfo.arguments.contains("-OpenworksDemo") || ProcessInfo.processInfo.environment["OPENWORKS_DEMO"] == "1" }
     static func argument(_ key: String) -> String? {
         let args = ProcessInfo.processInfo.arguments
@@ -11,13 +16,16 @@ enum DemoMode {
     }
     static var initialTab: String { isEnabled ? argument("-OpenworksDemoTab") ?? "feed" : "feed" }
     static var empty: Bool { argument("-OpenworksDemoState") == "empty" }
+    // Interrupt one step of a load without affecting other demo requests.
+    @TaskLocal static var failures: [String: Error] = [:]
 
     @MainActor
     static func response(kind: String, path: String, args: [String: Any]) async throws -> Any {
+        if let failure = failures[path] { throw failure }
         let delay = Double(argument("-OpenworksDemoDelay") ?? "0.15") ?? 0.15
         try await Task.sleep(for: .seconds(max(0, delay)))
         if argument("-OpenworksDemoState") == "failed" {
-            throw ConvexError.server(UIText.t("데모 서버 요청에 실패했어요.", "The demo server request failed."))
+            throw ConvexError.server(UIText.t("데모를 불러오지 못했어요. 다시 시도해 주세요.", "Could not load the demo. Please try again."))
         }
         return try DemoFixtures.shared.response(kind: kind, path: path, args: args)
     }
@@ -354,13 +362,13 @@ private final class DemoFixtures {
         case "notion:searchPages": return [["id": "sample-page", "title": "Study notes"]]
         case "notion:exportVocab": return ["count": expressions.count]
         case "notion:importVocabFromNotion": return ["imported": 1, "found": 1]
-        case "github:listOpenPRs": return DemoMode.empty || closedPR ? [:] : ["sample/garden": [["id": 1, "repo": "sample/garden", "number": 12, "title": "Make the reading list easier to scan", "url": "https://example.com/pull/12", "author": "contributor", "labels": ["interface"], "draft": false, "updatedAt": "2026-11-01T09:00:00Z", "comments": 2, "mergeable": true]]]
+        case "github:listOpenPRs": return DemoMode.empty || closedPR ? [:] : ["sample/garden": [["id": 1, "repo": "sample/garden", "number": 12, "title": "Make the reading list easier to scan", "url": "https://example.com/pull/12", "author": "contributor", "labels": ["interface"], "draft": false, "updatedAt": "2026-11-01T09:00:00Z", "comments": 2, "mergeable": NSNull(), "behindBy": 0]]]
         case "github:listPRDetails": return [["repo": "sample/garden", "number": 12, "mergeable": true, "behindBy": 1, "additions": 24, "deletions": 8, "changedFiles": 3]]
         case "github:getChecks": return ["checksPass": 3, "checksTotal": 3, "checksState": "success"]
         case "github:mergePR", "github:closePR": closedPR = true; return NSNull()
         case "github:updatePRBranch", "chats:send": return NSNull()
         case "chats:listByUrl": return [["role": "assistant", "content": "The layout change is ready for review."]]
-        default: throw ConvexError.server("Missing demo response: \(path)")
+        default: throw DemoMode.MissingResponse(path: path)
         }
     }
 

@@ -26,7 +26,7 @@ final class JobDetailModel: ObservableObject {
             self.suggestions = try await suggestions
             self.outputs = self.suggestions.isEmpty ? [] : ["notion"]
             error = nil
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = UIText.failure(error) }
 
     }
 
@@ -43,9 +43,6 @@ final class JobDetailModel: ObservableObject {
     func approveAll(jobId: String) async {
         await decide(jobId: jobId, ids: pendingIds, status: "approved") {
             try await ConvexHTTP.approveAllSuggestions(jobId: jobId)
-        }
-        if suggestionError == nil, suggestions.contains(where: { $0["status"] as? String == "approved" }) {
-            suggestionError = UIText.t("일부 제안을 적용하지 못했어요. 다시 시도하세요.", "Some suggestions could not be applied. Try again.")
         }
     }
 
@@ -76,7 +73,10 @@ final class JobDetailModel: ObservableObject {
             }
             suggestions = try await ConvexHTTP.suggestions(jobId: jobId)
             suggestionError = nil
-        } catch { suggestionError = error.localizedDescription }
+            if status == "approved", suggestions.contains(where: { $0["status"] as? String == "approved" }) {
+                suggestionError = UIText.t("일부 제안을 적용하지 못했어요. 다시 시도하세요.", "Some suggestions could not be applied. Try again.")
+            }
+        } catch { suggestionError = UIText.failure(error) }
     }
 
     var pendingCount: Int {
@@ -167,16 +167,15 @@ struct JobDetailView: View {
     private var suggestionEmpty: String {
         let push = model.job?["notionPush"] as? String
         if model.job?["type"] as? String == "pr-fix" { return UIText.t("PR 작업에는 제안이 없어요.", "No suggestions for PR jobs.") }
-        if push == "failed" { return UIText.t("제안을 만드는 중 오류가 발생했어요.", "Suggestion run failed.") }
         return push == "none" ? UIText.t("이 항목에 맞는 페이지가 없어요.", "No page fits this one.") : UIText.t("아직 제안이 없어요.", "No suggestions yet.")
     }
 
     private var suggestionSection: some View {
         ScrollingSection {
             if model.job?["notionPush"] as? String == "failed" {
-                if let note = model.job?["notionPushNote"] as? String {
-                    Text(note).themeText(.meta).foregroundStyle(Theme.failure).glassRow().glassRowLayout()
-                }
+                Text(UIText.t("제안을 만들지 못했어요. 설정에서 Notion 연결을 확인하세요.",
+                              "Could not create suggestions. Check the Notion connection in Settings."))
+                    .themeText(.meta).foregroundStyle(Theme.failure).glassRow().glassRowLayout()
             }
             if let error = model.suggestionError {
                 LoadFailure(message: error).glassRow().glassRowLayout()
@@ -187,7 +186,7 @@ struct JobDetailView: View {
                         OutputMark(type: "notion")
                         SuggestionDiff(suggestion: SuggestionDiff.placeholder, busy: false, onApply: {}, onReject: {})
                     }.loadingPlaceholder().glassRow().glassRowLayout()
-                } else {
+                } else if model.job?["notionPush"] as? String != "failed" {
                     emptyNote(suggestionEmpty)
                 }
             } else {

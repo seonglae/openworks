@@ -109,6 +109,320 @@ final class DesignAndDemoTests: XCTestCase {
         XCTAssertNil(pushDestination(["url": "/?item="]).item)
     }
 
+    func testFirstLaunchFollowsThePhoneWithoutSavingALanguage() {
+        XCTAssertEqual(UIText.phoneLanguage("ko-KR"), "ko")
+        XCTAssertEqual(UIText.phoneLanguage("ko"), "ko")
+        XCTAssertEqual(UIText.phoneLanguage("en-GB"), "en")
+        XCTAssertEqual(UIText.phoneLanguage("fr-FR"), "en")
+        XCTAssertEqual(UIText.phoneLanguage(nil), "en")
+
+        let defaults = UserDefaults.standard
+        let before = defaults.string(forKey: UIText.storageKey)
+        defer { defaults.set(before, forKey: UIText.storageKey) }
+        defaults.removeObject(forKey: UIText.storageKey)
+        let phone = UIText.phoneLanguage(Locale.preferredLanguages.first)
+        XCTAssertEqual(UIText.lang, phone)
+        XCTAssertNil(defaults.string(forKey: UIText.storageKey))
+        let choice = phone == "en" ? "ko" : "en"
+        defaults.set(choice, forKey: UIText.storageKey)
+        XCTAssertEqual(UIText.lang, choice)
+    }
+
+    func testLoadingSettingsAppliesTheDisplayLanguageAfterConnecting() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let defaults = UserDefaults.standard
+        let before = defaults.string(forKey: UIText.storageKey)
+        defer { defaults.set(before, forKey: UIText.storageKey) }
+        let settings = try await ConvexHTTP.query("settings:get") as! [String: Any]
+        let display = try XCTUnwrap(settings["uiLanguage"] as? String)
+        let local = display == "en" ? "ko" : "en"
+        defaults.set(local, forKey: UIText.storageKey)
+
+        await DemoMode.$failures.withValue(["settings:get": URLError(.notConnectedToInternet)]) {
+            let failed = try? await UIText.loadSettings()
+            XCTAssertNil(failed)
+            XCTAssertEqual(UIText.lang, local)
+        }
+
+        _ = try await UIText.loadSettings()
+        XCTAssertEqual(UIText.lang, display)
+        XCTAssertEqual(defaults.string(forKey: UIText.storageKey), display)
+        XCTAssertEqual(UIText.failure(URLError(.timedOut)), display == "en"
+                       ? "Check your internet connection and try again." : "인터넷 연결을 확인하고 다시 시도해 주세요.")
+
+        // The new tabs can request settings while the server still has the old language.
+        try await DemoMode.$failures.withValue(["settings:setUiLanguage": URLError(.timedOut)]) {
+            UIText.push(local)
+            let stale = try await UIText.loadSettings()
+            XCTAssertEqual(stale["uiLanguage"] as? String, display)
+            XCTAssertEqual(UIText.lang, local)
+        }
+    }
+
+    func testClosingAWindowDoesNotReportAnError() {
+        let push = Push()
+        let cancellations: [Error] = [CancellationError(), URLError(.cancelled), URLError(.userCancelledAuthentication),
+                                      CocoaError(.userCancelled), NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled)]
+        for error in cancellations {
+            XCTAssertNil(UIText.failure(error))
+            push.failed(error)
+            XCTAssertEqual(push.state, .unknown)
+        }
+    }
+
+    func testCancelledReadingListLeavesNoCountWarning() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = JobsModel(type: "newsletter")
+        let task = Task { await model.reload() }
+        task.cancel()
+        await task.value
+        XCTAssertFalse(model.loading)
+        XCTAssertFalse(model.countError)
+        XCTAssertNil(model.error)
+    }
+
+    func testReadingListRetriesOnlyTheMissingCountOnReturn() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        for failure in [URLError(.cancelled), URLError(.timedOut)] {
+            let model = JobsModel(type: "paper")
+            await DemoMode.$failures.withValue(["jobs:count": failure]) {
+                await model.loadIfNeeded()
+            }
+            let ids = model.jobs.compactMap { $0["_id"] as? String }
+            XCTAssertFalse(ids.isEmpty)
+            XCTAssertNil(model.total)
+            XCTAssertEqual(model.countError, failure.code == .timedOut)
+            XCTAssertNil(model.error)
+
+            await DemoMode.$failures.withValue(["jobs:listOffset": ConvexError.shape]) {
+                await model.loadIfNeeded()
+            }
+            XCTAssertEqual(model.total, ids.count)
+            XCTAssertEqual(model.jobs.compactMap { $0["_id"] as? String }, ids)
+            XCTAssertFalse(model.countError)
+            XCTAssertNil(model.error)
+        }
+    }
+
+    func testCancelledOnboardingLoadReturnsNoSettingsToApply() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = ConnectionsModel()
+        for path in ["settings:get", "setup:latestByKind"] {
+            let settings = await DemoMode.$failures.withValue([path: URLError(.cancelled)]) {
+                await model.load()
+            }
+            XCTAssertNil(settings, path)
+            XCTAssertNil(model.error, path)
+        }
+
+        let settings = await model.load()
+        XCTAssertNotNil(settings?["iphoneHiddenTabs"])
+        let task = Task { await model.load() == nil }
+        task.cancel()
+        let cancelled = await task.value
+        XCTAssertTrue(cancelled)
+        XCTAssertNil(model.error)
+    }
+
+    func testCancelledFirstPRLoadCanRetryOnReturn() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = PRModel()
+        let task = Task { await model.load() }
+        task.cancel()
+        await task.value
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.loaded)
+        XCTAssertEqual(model.refreshID, 0)
+
+        await model.load()
+        XCTAssertTrue(model.loaded)
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.repos.isEmpty)
+    }
+
+    func testCancelledPRLoadCanRetryAfterTheListArrives() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = PRModel()
+        for path in ["github:listPRDetails", "jobs:listOffset"] {
+            let previousRefresh = model.refreshID
+            await DemoMode.$failures.withValue([path: URLError(.cancelled)]) {
+                await model.load()
+            }
+            let pending = try XCTUnwrap(model.repos.first?.prs.first)
+            XCTAssertNil(pending.mergeable, path)
+            XCTAssertEqual(pending.behindBy, 0, path)
+            XCTAssertNil(model.error, path)
+            XCTAssertFalse(model.loaded, path)
+            XCTAssertEqual(model.refreshID, previousRefresh, path)
+
+            await model.load()
+            let ready = try XCTUnwrap(model.repos.first?.prs.first)
+            XCTAssertTrue(model.loaded, path)
+            XCTAssertNil(model.error, path)
+            XCTAssertEqual(ready.mergeable, true, path)
+            XCTAssertEqual(ready.behindBy, 1, path)
+            XCTAssertEqual(ready.additions, 24, path)
+            XCTAssertEqual(ready.deletions, 8, path)
+            XCTAssertEqual(ready.changedFiles, 3, path)
+        }
+    }
+
+    func testCancelledPRDetailsAndChecksKeepTheListFailureVisible() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = PRModel()
+        await model.load()
+        let repo = try XCTUnwrap(model.repos.first?.repo)
+        await DemoMode.$failures.withValue([
+            "github:listOpenPRs": ConvexError.shape, "github:listPRDetails": CancellationError(),
+            "github:getChecks": URLError(.cancelled)
+        ]) {
+            await model.load()
+            XCTAssertEqual(model.error, ConvexError.shape.message)
+            await model.loadChecks(repo)
+        }
+        XCTAssertEqual(model.error, ConvexError.shape.message)
+    }
+
+    func testCancelledPRJobCheckKeepsTheListFailureVisible() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = PRModel()
+        let failure = ConvexError.shape.message
+        model.loaded = true
+        model.error = failure
+        let task = Task { await model.loadWorking() }
+        task.cancel()
+        let completed = await task.value
+        XCTAssertFalse(completed)
+        XCTAssertEqual(model.error, failure)
+    }
+
+    func testCancelledFirstResearchLoadCanRetryOnReturn() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = ResearchModel()
+        let task = Task { await model.load() }
+        task.cancel()
+        await task.value
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.loaded)
+
+        await model.load()
+        XCTAssertTrue(model.loaded)
+        XCTAssertNil(model.error)
+        XCTAssertFalse(model.projects.isEmpty)
+    }
+
+    func testCancelledFirstVocabLoadDoesNotShowAnEmptyList() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        for path in ["expressions:due", "expressions:list", "connectors:list"] {
+            let model = VocabModel()
+            await DemoMode.$failures.withValue([path: URLError(.cancelled)]) {
+                await model.load()
+            }
+            XCTAssertNil(model.error, path)
+            XCTAssertFalse(model.loaded, path)
+
+            await model.load()
+            XCTAssertTrue(model.loaded, path)
+            XCTAssertNil(model.error, path)
+            XCTAssertFalse(model.entries.isEmpty, path)
+            XCTAssertEqual(model.total, model.entries.count, path)
+        }
+    }
+
+    func testCancelledConnectorLookupKeepsTheVocabFailureVisible() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = VocabModel()
+        await DemoMode.$failures.withValue([
+            "expressions:list": ConvexError.shape, "connectors:list": CancellationError()
+        ]) {
+            await model.load()
+        }
+        XCTAssertEqual(model.error, ConvexError.shape.message)
+    }
+
+    func testCancelledApprovalDoesNotReportCachedEditsAsFailures() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = JobDetailModel()
+        model.suggestions = [["_id": "cached", "status": "approved"]]
+        let task = Task { await model.approveAll(jobId: "sample") }
+        task.cancel()
+        await task.value
+        XCTAssertFalse(model.busy)
+        XCTAssertNil(model.suggestionError)
+    }
+
+    func testFailuresGiveAdviceInTheDisplayLanguage() {
+        let defaults = UserDefaults.standard
+        let before = defaults.string(forKey: UIText.storageKey)
+        defer { defaults.set(before, forKey: UIText.storageKey) }
+        defaults.set("en", forKey: UIText.storageKey)
+        let system = NSError(domain: "TestDomain", code: 42, userInfo: [NSLocalizedDescriptionKey: "Private diagnostic"])
+        XCTAssertEqual(UIText.failure(system), "Something went wrong. Please try again.")
+        XCTAssertEqual(UIText.failure(ConvexError.notConfigured), "Save a server connection in Settings.")
+        XCTAssertEqual(UIText.failure(ConvexError.badURL), "Check the server address.")
+        XCTAssertEqual(UIText.failure(ConvexError.shape), "Could not read the server response. Please try again.")
+        XCTAssertEqual(UIText.failure(ConvexError.server("Choose another name.")), "Choose another name.")
+
+        let push = Push()
+        push.failed(URLError(.notConnectedToInternet))
+        guard case .failed(let failure) = push.state else { return XCTFail("Missing connection advice") }
+        XCTAssertEqual(failure.message, "Check your internet connection and try again.")
+
+        defaults.set("ko", forKey: UIText.storageKey)
+        XCTAssertEqual(failure.message, "인터넷 연결을 확인하고 다시 시도해 주세요.")
+        XCTAssertEqual(UIText.failure(URLError(.timedOut)), failure.message)
+        XCTAssertEqual(UIText.failure(system), "문제가 생겼어요. 다시 시도해 주세요.")
+        XCTAssertEqual(UIText.failure(ConvexError.notConfigured), "설정에서 서버 연결을 저장하세요.")
+    }
+
+    func testFunctionFailuresGiveAdviceForTheActionInBothLanguages() {
+        let defaults = UserDefaults.standard
+        let before = defaults.string(forKey: UIText.storageKey)
+        defer { defaults.set(before, forKey: UIText.storageKey) }
+        let data = Data(#"{"status":"error","errorMessage":"Uncaught Error: Private diagnostic\n    at handler (example.ts:42)"}"#.utf8)
+        let cases = [
+            ("connectors:connectNotionToken", "Check your Notion integration token and try again.",
+             "Notion 통합 토큰을 확인하고 다시 시도해 주세요."),
+            ("connectors:setNotionConfig", "Connect Notion in Settings, then try again.",
+             "설정에서 Notion을 연결한 후 다시 시도해 주세요."),
+            ("github:mergePR", "Open the pull request on GitHub and check for conflicts or required reviews.",
+             "GitHub에서 PR을 열어 충돌이 있는지, 필요한 리뷰를 받았는지 확인하세요."),
+            ("research:upsert", "Could not complete the request. Please try again in a moment.",
+             "요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.")
+        ]
+        for (path, en, ko) in cases {
+            for code in [200, 560] {
+                XCTAssertThrowsError(try ConvexHTTP.responseValue(data, statusCode: code, path: path)) { error in
+                    defaults.set("en", forKey: UIText.storageKey)
+                    XCTAssertEqual(UIText.failure(error), en, path)
+                    defaults.set("ko", forKey: UIText.storageKey)
+                    XCTAssertEqual(UIText.failure(error), ko, path)
+                }
+            }
+        }
+    }
+
+    func testServerDiagnosticsStayOutOfConnectionAdvice() {
+        let data = Data(#"{"status":"error","errorMessage":"Private diagnostic"}"#.utf8)
+        for (code, path) in [(403, "github:mergePR"), (560, "jobs:count")] {
+            XCTAssertThrowsError(try ConvexHTTP.responseValue(data, statusCode: code, path: path)) { error in
+                XCTAssertEqual(UIText.failure(error), UIText.t(
+                    "다시 시도해 주세요. 계속 실패하면 설정에서 서버 주소와 서비스 키를 확인하세요.",
+                    "Try again. If the request still fails, check the server URL and service key in Settings."
+                ))
+            }
+        }
+    }
+
+    func testConnectionTestAcceptsZeroButRequiresASuccessStatus() throws {
+        let empty = Data(#"{"status":"success","value":0}"#.utf8)
+        XCTAssertEqual(try ConvexHTTP.responseValue(empty, statusCode: 200, path: "jobs:count") as? Int, 0)
+        let incomplete = Data(#"{"value":0}"#.utf8)
+        XCTAssertThrowsError(try ConvexHTTP.responseValue(incomplete, statusCode: 200, path: "jobs:count")) { error in
+            XCTAssertEqual(error as? ConvexError, .shape)
+        }
+    }
+
     func testPhoneTabSwitchesSurviveReloadAndLeaveWebTabsAlone() async throws {
         guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
         let shell = Shell()
@@ -196,7 +510,10 @@ final class DesignAndDemoTests: XCTestCase {
         do {
             _ = try await DemoMode.response(kind: "query", path: "missing:operation", args: [:])
             XCTFail("An unknown operation must fail instead of pretending to return an empty list")
-        } catch { XCTAssertTrue(error.localizedDescription.contains("missing:operation")) }
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("missing:operation"))
+            XCTAssertEqual(UIText.failure(error), UIText.t("문제가 생겼어요. 다시 시도해 주세요.", "Something went wrong. Please try again."))
+        }
     }
 
     func testDemoDrawingsFinishLoadingWithContent() async throws {

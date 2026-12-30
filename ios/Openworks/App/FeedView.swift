@@ -125,9 +125,11 @@ struct ReelsView: View {
                 notices[item.key] = nil
                 model.items.removeAll { $0.key == item.key }
             } catch {
-                notices[item.key] = apply
-                    ? UIText.t("넣지 못했어요: \(error.localizedDescription)", "Could not place: \(error.localizedDescription)")
-                    : UIText.t("닫지 못했어요: \(error.localizedDescription)", "Could not dismiss: \(error.localizedDescription)")
+                notices[item.key] = UIText.failure(error).map { message in
+                    let action = apply ? UIText.t("넣지 못했어요.", "Could not place this insight.")
+                                       : UIText.t("닫지 못했어요.", "Could not dismiss this insight.")
+                    return "\(action) \(message)"
+                }
             }
             deciding.remove(insight)
             return
@@ -140,9 +142,11 @@ struct ReelsView: View {
             decidedID = id
             notices[item.key] = nil
         } catch {
-            notices[item.key] = apply
-                ? UIText.t("적용하지 못했어요: \(error.localizedDescription)", "Could not apply: \(error.localizedDescription)")
-                : UIText.t("거절하지 못했어요: \(error.localizedDescription)", "Could not reject: \(error.localizedDescription)")
+            notices[item.key] = UIText.failure(error).map { message in
+                let action = apply ? UIText.t("적용하지 못했어요.", "Could not apply this edit.")
+                                   : UIText.t("거절하지 못했어요.", "Could not reject this edit.")
+                return "\(action) \(message)"
+            }
         }
         let shouldArchive = await loadDiffs(item, jobId: jobId, decidedID: decidedID)
         deciding.remove(id)
@@ -940,7 +944,8 @@ final class FeedModel: ObservableObject {
             retry(island: island, reshuffle: reshuffle)
             return
         } catch {
-            self.error = error.localizedDescription
+            guard let message = UIText.failure(error) else { return }
+            self.error = message
         }
         // A visible first page can paint before an empty stream follows its
         // cursor. Keep skeletons only when there is genuinely nothing yet.

@@ -40,6 +40,9 @@ still be available.
 
 ## Connect your phone
 
+At first, the app uses Korean if your iPhone's first language is Korean.
+Otherwise it uses English.
+
 Open **More**, **Settings**, then **Server connection**. Enter the
 deployment URL in **Server URL** and the [service key](/docs/auth/#the-service-key)
 in **Service key**. Use a normal `https://` prefix here. For Convex Cloud,
@@ -47,10 +50,16 @@ the URL ends in `.convex.cloud`. Choose **Save and test connection**.
 **Connected** and a count of unarchived newsletters confirm access.
 Zero is a valid count.
 
-The app saves both fields on the device before testing them. If the test
-fails, check both values and save again. Nonempty saved values override
-the build settings. Git ignores `Secrets.xcconfig`, but a key supplied at
-build time goes into the app bundle. Keep that build private.
+Go back to **Settings**. When your settings load, the app switches to
+your deployment's display language. The default is English. The app
+remembers that language the next time you open it.
+
+The app saves both fields on the device before testing them. If the app
+asks you to check your internet connection, get back online and tap
+**Retry**. If the test still fails, check both values and save again.
+Nonempty saved values override the build settings. Git ignores
+`Secrets.xcconfig`, but a key supplied at build time goes into the app
+bundle. Keep that build private.
 
 ## Find your work
 
@@ -59,15 +68,27 @@ visible lists in the phone's order have their own tabs. **More** lists all
 visible tabs plus **Dashboard**, **Mailbox**, **Drawings**, **Search** and
 **Settings**.
 
+Closing a window or cancelling a request shows no error. If switching
+tabs interrupts the first load of **PRs**, **Research** or **Vocab**, the
+app tries again when you return. If a request fails, the app suggests
+what to do in your display language.
+
 - Add a link or text from a reading list. Open the **Papers** menu for
   **Authors**.
+- If you leave a reading list before its total loads, the app checks
+  the count again when you return. If the count fails to load, pull
+  down to try again.
 - Open a summary to read formulas in the text. Equations on a line of
   their own have more room. Headings scroll away as you read. Under
   **Prior work**, each citation has its explanation below it.
 - Tap a site name or paper number to open the original. Tap a picture
   to see it full screen and pinch to zoom.
 - In **PRs**, read the conversation, ask for work, close a pull request
-  or squash merge a mergeable, non-draft pull request.
+  or squash merge a mergeable, non-draft pull request. If a merge fails,
+  open the pull request on GitHub to check for conflicts or required reviews.
+- Before saving a Notion database ID in **Vocab**, connect Notion in
+  **Settings** under **Where content comes in and goes**. If Notion
+  refuses the token, check that you copied the full integration token.
 - Use **Drawings** to view thumbnails, rename or delete drawings. Create
   drawings and manage [workflows](/docs/workflows/) on the web.
 - In **Settings**, choose English or Korean under **Display language**.
@@ -94,7 +115,8 @@ visible tabs plus **Dashboard**, **Mailbox**, **Drawings**, **Search** and
 
 3. In the app's **Settings**, choose **Turn on notifications** and grant
    permission. **On** means the phone registered. If you denied permission,
-   enable notifications for Openworks in iOS Settings.
+   enable notifications for Openworks in iOS Settings. If registration
+   fails, follow the message under **Notifications** and tap **Retry**.
 4. Send yourself one.
 
    ```bash

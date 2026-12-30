@@ -23,7 +23,7 @@ final class ScoreStatsModel: ObservableObject {
         defer { loading = false; initialized = true }
         let all: [String: Any]
         do { all = try await ConvexHTTP.scoreStats(archived: archived); error = nil }
-        catch { self.error = error.localizedDescription; return }
+        catch { self.error = UIText.failure(error); return }
         distributions = ["paper", "article"].compactMap { kind in
             guard let slot = all[kind] as? [String: Any] else { return nil }
             return Self.build(kind: kind, slot: slot)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct VocabEntry: Identifiable {
+struct VocabEntry: Identifiable {
     let id: String
     let en: String
     let jp: String?
@@ -25,7 +25,7 @@ private struct VocabEntry: Identifiable {
 }
 
 @MainActor
-private final class VocabModel: ObservableObject {
+final class VocabModel: ObservableObject {
     @Published var entries: [VocabEntry] = []
     @Published var due: [VocabEntry] = []
     @Published var dueCount = 0
@@ -46,13 +46,17 @@ private final class VocabModel: ObservableObject {
             entries = all.compactMap(VocabEntry.init)
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            guard let message = UIText.failure(error) else { return }
+            self.error = message
         }
         do {
             guard let connectors = try await ConvexHTTP.query("connectors:list") as? [[String: Any]] else { throw ConvexError.shape }
             let notion = connectors.first { $0["type"] as? String == "notion" }
             savedDatabaseId = (notion?["config"] as? [String: Any])?["databaseId"] as? String
-        } catch { self.error = error.localizedDescription }
+        } catch {
+            guard let message = UIText.failure(error) else { return }
+            self.error = message
+        }
         loaded = true
     }
 
@@ -64,7 +68,7 @@ private final class VocabModel: ObservableObject {
                 "id": entry.id, "grade": grade, "today": calendarDay(),
             ])
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
             grading = false
             return
         }
@@ -106,14 +110,14 @@ private final class VocabModel: ObservableObject {
         do {
             try await ConvexHTTP.mutation("expressions:remove", args: ["id": entry.id])
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
             return
         }
         entries.removeAll { $0.id == entry.id }
         await load()
     }
 
-    func export(_ id: String) async -> String {
+    func export(_ id: String) async -> String? {
         do {
             try await ConvexHTTP.mutation("connectors:setNotionConfig", args: ["databaseId": id])
             savedDatabaseId = id
@@ -121,11 +125,11 @@ private final class VocabModel: ObservableObject {
             let count = (result?["count"] as? NSNumber)?.intValue ?? 0
             return UIText.t("Notion에 \(count)개 내보냈어요.", "Exported \(count) to Notion.")
         } catch {
-            return error.localizedDescription
+            return UIText.failure(error)
         }
     }
 
-    func importPage(_ pageId: String) async -> String {
+    func importPage(_ pageId: String) async -> String? {
         do {
             let result = try await ConvexHTTP.action("notion:importVocabFromNotion", args: ["pageId": pageId]) as? [String: Any]
             let imported = (result?["imported"] as? NSNumber)?.intValue ?? 0
@@ -133,17 +137,17 @@ private final class VocabModel: ObservableObject {
             await load()
             return UIText.t("\(found)개 중 \(imported)개를 가져왔어요.", "Imported \(imported) of \(found).")
         } catch {
-            return error.localizedDescription
+            return UIText.failure(error)
         }
     }
 
-    func saveDatabaseId(_ id: String) async -> String {
+    func saveDatabaseId(_ id: String) async -> String? {
         do {
             try await ConvexHTTP.mutation("connectors:setNotionConfig", args: ["databaseId": id])
             savedDatabaseId = id
             return UIText.t("저장했어요.", "Saved.")
         } catch {
-            return error.localizedDescription
+            return UIText.failure(error)
         }
     }
 }
@@ -467,7 +471,7 @@ private struct VocabAddSheet: View {
             error = nil
             focused = true
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
     }
 
@@ -483,7 +487,7 @@ private struct VocabAddSheet: View {
                 : UIText.t("\(result.imported)개 추가", "Imported \(result.imported)")
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
             await model.load()
         }
     }

@@ -114,7 +114,7 @@ private final class DashboardModel: ObservableObject {
             self.summary = summary
             error = nil
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            if !Task.isCancelled { self.error = UIText.failure(error) }
         }
     }
 
@@ -175,7 +175,7 @@ private final class DashboardModel: ObservableObject {
                 return pr
             }
         } catch {
-            if !Task.isCancelled { prError = error.localizedDescription }
+            if !Task.isCancelled { prError = UIText.failure(error) }
         }
     }
 }

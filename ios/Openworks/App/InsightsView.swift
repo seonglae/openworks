@@ -40,7 +40,6 @@ private struct InsightRow: Identifiable {
     let evaluation: String?
     let tags: [String]
     let hasImage: Bool
-    let error: String?
     let pageId: String?
     let pageName: String?
     var pageUrl: URL?
@@ -63,7 +62,6 @@ private struct InsightRow: Identifiable {
         evaluation = Self.clean(r["evaluation"])
         tags = (r["tags"] as? [String]) ?? []
         hasImage = r["imageId"] is String
-        error = Self.clean(r["error"])
         pageId = Self.clean(r["notionPageId"])
         pageName = Self.clean(r["notionPageName"])
         pageUrl = Self.clean(r["notionPageUrl"]).flatMap(URL.init(string:))
@@ -142,12 +140,9 @@ private final class InsightsModel: ObservableObject {
             done = first.done
             if let tally { setCounts(tally) }
             error = nil
-        } catch is CancellationError {
-            return
-        } catch let failure as URLError where failure.code == .cancelled {
-            return
         } catch {
-            if mine == generation { self.error = error.localizedDescription }
+            guard mine == generation, let message = UIText.failure(error) else { return }
+            self.error = message
         }
         loaded = true
     }
@@ -164,13 +159,10 @@ private final class InsightsModel: ObservableObject {
             rows += next.rows.filter { !seen.contains($0.id) }
             self.cursor = next.cursor
             done = next.done
-        } catch is CancellationError {
-        } catch let failure as URLError where failure.code == .cancelled {
         } catch {
-            if mine == generation {
-                self.error = error.localizedDescription
-                done = true
-            }
+            guard mine == generation, let message = UIText.failure(error) else { return }
+            self.error = message
+            done = true
         }
     }
 
@@ -219,7 +211,7 @@ private final class InsightsModel: ObservableObject {
             guard let all = try await ConvexHTTP.query("insights:list") as? [[String: Any]] else { throw ConvexError.shape }
             personal = all.filter { ["manual", "notion"].contains($0["origin"] as? String ?? "") }
             setCounts(personalCounts)
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = UIText.failure(error) }
     }
 
     private func restart() async {
@@ -257,8 +249,9 @@ private final class InsightsModel: ObservableObject {
             images[row.id] = url
             failedImages.remove(row.id)
         } catch {
+            guard let message = UIText.failure(error) else { return }
             failedImages.insert(row.id)
-            self.error = error.localizedDescription
+            self.error = message
         }
     }
 
@@ -280,7 +273,7 @@ private final class InsightsModel: ObservableObject {
             settle(row.id, status)
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
         await recount()
     }
@@ -296,7 +289,7 @@ private final class InsightsModel: ObservableObject {
             await recount()
             return url
         } catch {
-            self.error = UIText.t("넣지 못했어요: ", "Place failed: ") + error.localizedDescription
+            self.error = UIText.failure(error).map { UIText.t("넣지 못했어요. ", "Could not place this insight. ") + $0 }
             return nil
         }
     }
@@ -310,7 +303,7 @@ private final class InsightsModel: ObservableObject {
             opened.remove(row.id)
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
         await recount()
     }
@@ -401,7 +394,7 @@ struct InsightsView: View {
             let n = model.filter.map { model.counts[$0] ?? 0 } ?? total
             header("\(label) · \(n)").accessibilityIdentifier("insights.total")
         } else if model.error != nil {
-            header(UIText.t("개수를 불러오지 못했어요", "Count failed to load"))
+            header(UIText.t("개수를 불러오려면 아래로 당겨 새로 고치세요.", "Pull down to reload the count."))
         } else {
             HStack(spacing: theme.space(1)) {
                 header("\(label) ·")
@@ -597,7 +590,7 @@ private struct InsightCard: View {
         switch row.status {
         case "error":
             HStack(alignment: .firstTextBaseline, spacing: theme.space(2)) {
-                Text(row.error ?? UIText.t("오류", "Error"))
+                Text(UIText.t("인사이트를 처리하지 못했어요. 다시 시도해 주세요.", "Could not process this insight. Please try again."))
                     .themeText(.meta, design: .monospaced)
                     .foregroundStyle(Theme.failure)
                 Spacer(minLength: theme.space(1))
@@ -782,7 +775,7 @@ private struct InsightComposer: View {
             onAdded(summary(texts + uploaded, uploaded))
             dismiss()
         } catch {
-            self.error = UIText.t("추가하지 못했어요: ", "Add failed: ") + error.localizedDescription
+            self.error = UIText.failure(error).map { UIText.t("추가하지 못했어요. ", "Could not add this insight. ") + $0 }
             if texts + uploaded > 0 { onAdded(summary(texts + uploaded, uploaded)) }
         }
     }

@@ -64,7 +64,7 @@ struct AddJobView: View {
             onCreated()
             dismiss()
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
     }
 }

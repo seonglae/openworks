@@ -23,13 +23,17 @@ final class JobsModel: ObservableObject {
     func runSearch() async { await reload() }
     func clearSearch() async { searchText = ""; searching = false; await reload() }
 
+    func loadIfNeeded() async {
+        if jobs.isEmpty { await reload() }
+        else if total == nil { await refreshTotal() }
+    }
+
     func reload(forReveal: Bool = false) async {
         guard !revealing || forReveal else { return }
         generation += 1
         let current = generation
         loading = true
         total = nil
-        countError = false
         error = nil
         defer { if current == generation { loading = false } }
         async let tally: Void = refreshTotal()
@@ -49,7 +53,7 @@ final class JobsModel: ObservableObject {
             jobs = page
             if isSearch { reachedEnd = true }
         } catch {
-            if current == generation, !Task.isCancelled { self.error = error.localizedDescription }
+            if current == generation, !Task.isCancelled { self.error = UIText.failure(error) }
         }
         await tally
     }
@@ -67,7 +71,7 @@ final class JobsModel: ObservableObject {
             jobs += page.filter { !existing.contains($0["_id"] as? String ?? "") }
             reachedEnd = result.done
             offset = result.offset
-        } catch { if current == generation, !Task.isCancelled { self.error = error.localizedDescription } }
+        } catch { if current == generation, !Task.isCancelled { self.error = UIText.failure(error) } }
     }
 
     private func fetchPage(from start: Int) async throws -> (rows: [[String: Any]], offset: Int, done: Bool) {
@@ -106,10 +110,11 @@ final class JobsModel: ObservableObject {
 
     private func refreshTotal() async {
         let current = generation
+        countError = false
         do {
             guard let value = try await ConvexHTTP.query("jobs:count", args: ["type": type, "archived": archived]) as? NSNumber else { throw ConvexError.shape }
             if current == generation, !Task.isCancelled { total = value.intValue }
-        } catch { if current == generation { countError = true } }
+        } catch { if current == generation, !UIText.isCancellation(error) { countError = true } }
     }
 
     func archive(id: String) async { await update(id: id, path: "jobs:archive") }
@@ -120,7 +125,7 @@ final class JobsModel: ObservableObject {
             try await ConvexHTTP.mutation(path, args: extra.merging(["jobId": id]) { _, new in new })
             jobs.removeAll { $0["_id"] as? String == id }
             await refreshTotal()
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = UIText.failure(error) }
     }
 }
 
@@ -332,7 +337,7 @@ struct JobsTabView: View {
                             proxy.scrollTo(target.id, anchor: .center)
                             opened = target.id
                         }
-                    } else if model.jobs.isEmpty { await model.reload() }
+                    } else { await model.loadIfNeeded() }
                 }
             }
         }
@@ -346,7 +351,7 @@ struct JobsTabView: View {
                      ? UIText.t("보관함 · \(number)", "Archived · \(number)")
                      : UIText.t("전체 · \(number)", "Total · \(number)"))
             } else if model.countError {
-                Text(UIText.t("개수를 불러오지 못했어요", "Count failed to load"))
+                Text(UIText.t("개수를 불러오려면 아래로 당겨 새로 고치세요.", "Pull down to reload the count."))
             } else {
                 HStack(spacing: theme.space(1)) {
                     Text(model.archived ? UIText.t("보관함 ·", "Archived ·") : UIText.t("전체 ·", "Total ·"))

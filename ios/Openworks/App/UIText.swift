@@ -3,9 +3,43 @@ import Foundation
 enum UIText {
     static let storageKey = "uiLanguage"
 
-    static var lang: String { UserDefaults.standard.string(forKey: storageKey) ?? "ko" }
+    static var lang: String {
+        UserDefaults.standard.string(forKey: storageKey) ?? phoneLanguage(Locale.preferredLanguages.first)
+    }
+
+    static func phoneLanguage(_ preferred: String?) -> String {
+        preferred?.split(separator: "-").first == "ko" ? "ko" : "en"
+    }
 
     static func t(_ ko: String, _ en: String) -> String { lang == "en" ? en : ko }
+
+    static func isCancellation(_ error: Error) -> Bool {
+        if Task.isCancelled || error is CancellationError || (error as? CocoaError)?.code == .userCancelled { return true }
+        let code = (error as? URLError)?.code
+        return code == .cancelled || code == .userCancelledAuthentication
+    }
+
+    // Push can fail before the workspace language arrives. Keep the reason so Settings can translate it later.
+    enum Failure: Equatable {
+        case request(ConvexError), connection, other
+
+        init?(_ error: Error) {
+            guard !UIText.isCancellation(error) else { return nil }
+            if let request = error as? ConvexError { self = .request(request) }
+            else if error is URLError { self = .connection }
+            else { self = .other }
+        }
+
+        var message: String {
+            switch self {
+            case .request(let error): return error.message
+            case .connection: return UIText.t("인터넷 연결을 확인하고 다시 시도해 주세요.", "Check your internet connection and try again.")
+            case .other: return UIText.t("문제가 생겼어요. 다시 시도해 주세요.", "Something went wrong. Please try again.")
+            }
+        }
+    }
+
+    static func failure(_ error: Error) -> String? { Failure(error)?.message }
 
     typealias Resource = LocalizedStringResource
     static var locale: Locale { Locale(identifier: lang) }
@@ -53,29 +87,38 @@ enum UIText {
         return names[key].map { t($0.0, $0.1) } ?? key
     }
 
-    static func pull() async {
-        guard let s = try? await ConvexHTTP.query("settings:get", args: [:]) as? [String: Any],
-              let lang = s["uiLanguage"] as? String else { return }
-        await MainActor.run {
-            UserDefaults.standard.set(lang == "en" ? "en" : "ko", forKey: storageKey)
+    @MainActor private static var pendingLanguageSaves = 0
+
+    @MainActor
+    static func loadSettings() async throws -> [String: Any] {
+        // Changing the language rebuilds the tabs before the server has saved the choice.
+        let previous = pendingLanguageSaves == 0 ? lang : nil
+        guard let settings = try await ConvexHTTP.query("settings:get") as? [String: Any] else { throw ConvexError.shape }
+        try Task.checkCancellation()
+        if previous == lang, let language = settings["uiLanguage"] as? String {
+            UserDefaults.standard.set(language, forKey: storageKey)
         }
+        return settings
     }
 
     static func hiddenTabs(in settings: [String: Any]) -> Set<String> {
         Set(settings["iphoneHiddenTabs"] as? [String] ?? [])
     }
 
+    @MainActor
     static func shellState() async -> (hidden: Set<String>, onboarding: Bool)? {
-        guard let s = try? await ConvexHTTP.query("settings:get", args: [:]) as? [String: Any] else { return nil }
-        await MainActor.run {
-            if let lang = s["uiLanguage"] as? String { UserDefaults.standard.set(lang, forKey: storageKey) }
-        }
+        guard let s = try? await loadSettings() else { return nil }
         let open = (s["onboarding"] as? [String: Any])?["doneAt"] == nil
         return (hiddenTabs(in: s), open)
     }
 
-    static func push(_ lang: String) async {
+    @MainActor
+    static func push(_ lang: String) {
+        pendingLanguageSaves += 1
         UserDefaults.standard.set(lang, forKey: storageKey)
-        _ = try? await ConvexHTTP.mutation("settings:setUiLanguage", args: ["uiLanguage": lang])
+        Task {
+            defer { pendingLanguageSaves -= 1 }
+            _ = try? await ConvexHTTP.mutation("settings:setUiLanguage", args: ["uiLanguage": lang])
+        }
     }
 }

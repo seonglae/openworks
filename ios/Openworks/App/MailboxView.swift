@@ -38,9 +38,9 @@ private final class MailboxModel: ObservableObject {
             requestId = id
             status = "pending"
         } catch {
-            if Task.isCancelled { return }
+            guard let message = UIText.failure(error) else { return }
             status = "error"
-            failure = error.localizedDescription
+            failure = message
         }
     }
 
@@ -57,14 +57,12 @@ private final class MailboxModel: ObservableObject {
                     guard let id = entry["id"] as? String else { return nil }
                     return MailEntry(id: id, from: (entry["from"] as? String) ?? "", subject: (entry["subject"] as? String) ?? "")
                 }
-            } else if status == "error" {
-                failure = (req["error"] as? String) ?? UIText.t("요청 실패", "Request failed")
             }
             self.status = status
         } catch {
-            guard !Task.isCancelled else { return }
+            guard id == requestId, let message = UIText.failure(error) else { return }
             status = "error"
-            failure = error.localizedDescription
+            failure = message
         }
     }
 
@@ -83,7 +81,7 @@ private final class MailboxModel: ObservableObject {
             added.insert(entry.id)
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
     }
 
@@ -127,7 +125,10 @@ struct MailboxView: View {
                             .loadingAccessibility("mailbox.loading", label: UIText.t("메일함 불러오는 중", "Loading mailbox"))
                         }
                     } else if model.status == "error" {
-                        LoadFailure(message: model.failure ?? UIText.t("요청 실패", "Request failed")) { Task { await model.request() } }
+                        LoadFailure(message: model.failure ?? UIText.t("설정에서 Gmail 연결을 확인하고 다시 시도하세요.",
+                                                                      "Check the Gmail connection in Settings and try again.")) {
+                            Task { await model.request() }
+                        }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .glassRow().glassRowLayout()
                     } else if model.visible.isEmpty {

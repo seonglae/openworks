@@ -124,8 +124,8 @@ private final class AuthorsModel: ObservableObject {
             cursor = first.cursor
             error = nil
         } catch {
-            guard mine == generation, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            guard mine == generation, let message = UIText.failure(error) else { return }
+            self.error = message
             done = true
         }
         loaded = true
@@ -143,8 +143,8 @@ private final class AuthorsModel: ObservableObject {
             done = next.done
             self.cursor = next.cursor
         } catch {
-            guard mine == generation, !Task.isCancelled else { return }
-            self.error = error.localizedDescription
+            guard mine == generation, let message = UIText.failure(error) else { return }
+            self.error = message
             done = true
         }
     }
@@ -154,7 +154,7 @@ private final class AuthorsModel: ObservableObject {
         guard let p = try await ConvexHTTP.query("authors:resolveProgress") as? [String: Any] else { throw ConvexError.shape }
         func n(_ key: String) -> Int { (p[key] as? NSNumber)?.intValue ?? 0 }
         progress = (n("total"), n("resolved"), n("pending"))
-        } catch { self.error = error.localizedDescription }
+        } catch { self.error = UIText.failure(error) }
     }
 
     func sweep() async {
@@ -164,7 +164,7 @@ private final class AuthorsModel: ObservableObject {
             try await ConvexHTTP.mutation("authors:startResolveSweep")
             await loadProgress()
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
     }
 }
@@ -197,7 +197,7 @@ private final class AuthorPapersModel: ObservableObject {
             done = (obj["isDone"] as? Bool) ?? true
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
     }
 }

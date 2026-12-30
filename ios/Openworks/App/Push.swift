@@ -12,7 +12,7 @@ final class Push: NSObject, ObservableObject {
         case asking
         case registered(String)
         case denied
-        case failed(String)
+        case failed(UIText.Failure)
     }
 
     @Published private(set) var state: State = .unknown
@@ -53,7 +53,7 @@ final class Push: NSObject, ObservableObject {
             }
             UIApplication.shared.registerForRemoteNotifications()
         } catch {
-            state = .failed(error.localizedDescription)
+            failed(error)
         }
     }
 
@@ -73,13 +73,17 @@ final class Push: NSObject, ObservableObject {
                 )
                 state = .registered(hex)
             } catch {
-                state = .failed(error.localizedDescription)
+                failed(error)
             }
         }
     }
 
     func failed(_ error: Error) {
-        state = .failed(error.localizedDescription)
+        if let failure = UIText.Failure(error) {
+            state = .failed(failure)
+        } else if state == .asking {
+            state = .off
+        }
     }
 }
 

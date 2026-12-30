@@ -91,7 +91,7 @@ final class UsageModel: ObservableObject {
             shownKey = "\(days)-\(includeDev)"
         } catch {
             guard !Task.isCancelled, days == self.days, includeDev == self.includeDev else { return }
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
         loaded = true
     }
@@ -109,7 +109,7 @@ final class UsageModel: ObservableObject {
             shownFlowDays = days
         } catch {
             guard !Task.isCancelled, days == self.days else { return }
-            self.error = error.localizedDescription
+            self.error = UIText.failure(error)
         }
         flowLoaded = true
     }
