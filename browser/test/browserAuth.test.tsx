@@ -1,18 +1,22 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+
+const access = vi.hoisted(() => ({ authenticated: true, isOwner: true }));
 
 vi.mock("convex/react", async () => {
   const { getFunctionName } = await import("convex/server");
   const queries: Record<string, unknown> = {
-    "settings:whoami": { authenticated: true, isOwner: true },
+    "settings:whoami": access,
     "research:listByKind": [{ _id: "r1", slug: "clouds", title: "Cloud cover", kind: "own", phase: "ideation" }],
     "comments:listForTarget": [{ _id: "c1", body: "First observation", authorId: "reader", createdAt: 1 }],
   };
   const noop = async () => undefined;
+  const client = { query: vi.fn() };
   return {
     ConvexReactClient: class {},
     ConvexProvider: ({ children }: PropsWithChildren) => children,
+    useConvex: () => client,
     useQuery: (ref: never, args: unknown) => (args === "skip" ? undefined : queries[getFunctionName(ref)]),
     useMutation: () => noop,
     useAction: () => noop,
@@ -25,6 +29,7 @@ vi.mock("@clerk/clerk-react", () => ({
   SignedIn: ({ children }: PropsWithChildren) => children,
   SignedOut: () => null,
   SignInButton: () => null,
+  SignOutButton: ({ children }: PropsWithChildren) => children,
   UserButton: () => <button>Account</button>,
   useAuth: vi.fn(),
 }));
@@ -34,20 +39,43 @@ vi.mock("../src/AutomationRunner", () => ({ default: () => null }));
 vi.mock("react-dom/client", () => ({ createRoot: () => ({ render }) }));
 
 afterEach(() => {
+  access.isOwner = true;
+  Reflect.deleteProperty(document, "modelContext");
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
 });
 
-async function openProject(host: string, serviceKey: string, dev = true) {
+async function openProject(host: string, serviceKey: string, dev = true, path = "/?research=clouds") {
   vi.resetModules();
   vi.spyOn(location, "hostname", "get").mockReturnValue(host);
   vi.stubEnv("DEV", dev);
   vi.stubEnv("VITE_CONVEX_URL", "https://workspace.test");
   vi.stubEnv("VITE_CLERK_PUBLISHABLE_KEY", "pk_test_browser");
   vi.stubEnv("VITE_OPENWORKS_SERVICE_KEY", serviceKey);
-  window.history.replaceState(null, "", "/?research=clouds");
+  window.history.replaceState(null, "", path);
   await import("../src/main");
 }
+
+it.each([
+  { page: "workspace", allowed: true, path: "/", published: true },
+  { page: "access denied", allowed: false, path: "/", published: false },
+  { page: "automation", allowed: true, path: "/?automation", published: false },
+])("controls reading tool access on the $page page", async ({ allowed, path, published }) => {
+  const names = new Set<string>();
+  Object.defineProperty(document, "modelContext", {
+    configurable: true,
+    value: {
+      registerTool: ({ name }: { name: string }) => names.add(name),
+      unregisterTool: (name: string) => names.delete(name),
+    },
+  });
+  access.isOwner = allowed;
+  await openProject("workspace.test", "", false, path);
+  if (published) expect(names.has("openworks_get_reading")).toBe(true);
+  else expect(names.size).toBe(0);
+  cleanup();
+  expect(names.size).toBe(0);
+});
 
 it.each(["localhost", "127.0.0.1", "[::1]"])("opens %s with both keys and keeps comments read-only", async (host) => {
   await openProject(host, "local-key");

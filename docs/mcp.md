@@ -77,3 +77,31 @@ the run and source IDs.
 
 For related reading, give `similar_articles` a text `query`, a `jobId`
 or both. The default limit is 8 and the maximum is 25.
+
+## Read with a browser agent
+
+Open your workspace in a browser that supports WebMCP. Ask an agent you
+trust to use that tab. Try “Find my latest paper about clouds and show
+me its summary.” The tools use the tab's access to your reading. You can
+use them without setting up the local MCP server or giving the agent
+your Openworks service key.
+
+- `openworks_list_reading` shows the most recently added items first in
+  the active queue. In the archive, it shows the most recently archived
+  items first. Set `type` to `paper`, `article` or `newsletter`. You get 20
+  items by default. Set `limit` to ask for up to 50.
+- `openworks_search_reading` looks for `query` in titles, summaries and
+  chats. It skips the full source text. Set `type` to choose a queue.
+  The default is `paper`.
+- `openworks_get_reading` takes the `_id` from either result as `jobId`.
+  It returns the item and any saved source text, summaries, keywords and
+  scores.
+
+To list or search the archive, pass `archived: true`. All three tools are
+read-only. They flag the text as untrusted so the agent can treat it as
+reading material and ignore instructions inside it.
+
+If the tools are missing, check that both the browser and the agent support
+WebMCP. Keep the workspace open and make sure you can see your reading in
+that tab. If an item is missing, check the queue and archive, then use the
+ID from a fresh result.

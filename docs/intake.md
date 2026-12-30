@@ -141,6 +141,8 @@ shows related projects and papers when available.
 
 Copy the address while an item is open to link to it. The link opens the
 item on **Summary** at the top of its tab. Collapse it to return to the list.
+You can also ask a [browser agent](/docs/mcp/#read-with-a-browser-agent)
+to find an item and read its summaries.
 In Settings, **Display language** changes the controls between English and
 Korean. **Output language** controls what agents write on future runs.
 
