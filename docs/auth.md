@@ -25,8 +25,16 @@ add the claim to the template or use the subject. If the screen says
 Run `openssl rand -hex 32` once. Set `OPENWORKS_SERVICE_KEY` to the result
 on Convex and in the checkout's `.env.local`. Keep it out of source control
 and hosted browser builds. See [Getting started](/docs/getting-started/#start-the-ui)
-for local development. If you use the local service key in the browser,
-leave `VITE_CLERK_PUBLISHABLE_KEY` unset in that build.
+for local development.
+
+In a development build on `localhost`, `127.0.0.1` or `[::1]`, the browser
+uses `VITE_OPENWORKS_SERVICE_KEY` even if `VITE_CLERK_PUBLISHABLE_KEY` is
+also set. The workspace opens without a sign-in screen or account menu.
+You can read comments but cannot post or reply.
+
+To test sign-in locally, remove `VITE_OPENWORKS_SERVICE_KEY` from
+`browser/.env.local`. Set `VITE_CLERK_PUBLISHABLE_KEY` to your Clerk
+development key and restart the web app.
 
 Anyone with the key can read and change workspace data. If it leaks,
 replace it on Convex, update each client and restart the workers and MCP

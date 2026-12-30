@@ -1,16 +1,14 @@
 // CommentsThread — polymorphic comments UI for any research entity.
-// Renders a flat list with thread indentation and a post box. When auth is
-// disabled (no Clerk pubkey), the post box is hidden and only existing
-// comments render (read-only mode for dev / public preview).
+// Posting and replying need a signed-in identity even when the service key
+// grants access to the project.
 
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useQuery, useMutation } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id } from "../../convex/_generated/dataModel";
 import { Md } from "./components/markdown";
+import { ClerkEnabledContext } from "./shared/clerk";
 import type { AuthorType, EntityType } from "@openworks/domain";
-
-const AUTH_ENABLED = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY);
 
 type Props = {
   researchSlug: string;
@@ -63,7 +61,7 @@ function CommentNode({
 }: {
   comment: CommentDoc & { replies: Tree };
   depth: number;
-  onReply: (parentId: Id<"comments">) => void;
+  onReply?: (parentId: Id<"comments">) => void;
 }) {
   const isAgent = comment.authorType === "agent";
   const indent = depth > 0 ? `ml-${Math.min(depth * 4, 12)}` : "";
@@ -75,7 +73,7 @@ function CommentNode({
         <span>·</span>
         <span>{fmtTime(comment.createdAt)}</span>
         {comment.editedAt && <span>· edited</span>}
-        {AUTH_ENABLED && (
+        {onReply && (
           <button onClick={() => onReply(comment._id)} className="ml-auto hover:text-ink-2">
             reply
           </button>
@@ -100,6 +98,7 @@ function CommentNode({
 }
 
 export function CommentsThread({ researchSlug, targetType, targetKey, targetVenueSlug }: Props) {
+  const clerkEnabled = useContext(ClerkEnabledContext);
   const comments = useQuery(api.comments.listForTarget, {
     researchSlug,
     targetType,
@@ -176,9 +175,9 @@ export function CommentsThread({ researchSlug, targetType, targetKey, targetVenu
       </div>
       {tree.length === 0 && <div className="mono text-[11px] text-ink-4 py-1">no comments yet</div>}
       {tree.map((c) => (
-        <CommentNode key={c._id} comment={c} depth={0} onReply={setReplyTo} />
+        <CommentNode key={c._id} comment={c} depth={0} onReply={clerkEnabled ? setReplyTo : undefined} />
       ))}
-      {AUTH_ENABLED && (
+      {clerkEnabled ? (
         <form onSubmit={handleSubmit} className="mt-3 space-y-1">
           {replyTo && (
             <div className="mono text-[11px] text-ink-4 flex items-center gap-2">
@@ -205,8 +204,7 @@ export function CommentsThread({ researchSlug, targetType, targetKey, targetVenu
             </button>
           </div>
         </form>
-      )}
-      {!AUTH_ENABLED && (
+      ) : (
         <div className="mono text-[11px] text-ink-4 mt-2 italic">Sign-in is disabled. Comments are read-only.</div>
       )}
     </div>

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback, useContext, useMemo, useRef } from "react";
 import { useQuery, useMutation, usePaginatedQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import type { Id, Doc } from "../../convex/_generated/dataModel";
@@ -13,6 +13,7 @@ import { InsightsView } from "./views/InsightsView";
 import { FeedView } from "./views/FeedView";
 import { UsageView } from "./views/UsageView";
 import { useUsageTracker } from "./shared/usage";
+import { ClerkEnabledContext } from "./shared/clerk";
 import { UiLanguageContext } from "./shared/useUiText.ts";
 import { AuthorsView, PaperSubNav } from "./views/AuthorsView";
 import { PRView } from "./views/PRView";
@@ -42,7 +43,6 @@ import { SignedIn, SignedOut, SignInButton, UserButton } from "@clerk/clerk-reac
 const WorkflowsView = lazy(async () => ({
   default: (await import("./views/WorkflowsView")).WorkflowsView,
 }));
-const AUTH_ENABLED = Boolean(import.meta.env.VITE_CLERK_PUBLISHABLE_KEY);
 import {
   FileText,
   Archive,
@@ -262,6 +262,7 @@ function buildURL(state: ViewState) {
 }
 
 export default function App() {
+  const clerkEnabled = useContext(ClerkEnabledContext);
   const initial = readURL();
   const [mode, setModeState] = useState<Mode>(initial.mode);
   // Job queries take the active tab key; tabs that are not job types simply
@@ -817,7 +818,7 @@ export default function App() {
               <SettingsIcon size={16} />
             </button>
             <ThemeToggle />
-            {AUTH_ENABLED && (
+            {clerkEnabled && (
               <>
                 <SignedOut>
                   <SignInButton mode="modal">

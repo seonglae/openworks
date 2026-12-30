@@ -9,6 +9,7 @@ import App from "./App.tsx";
 import AutomationRunner from "./AutomationRunner.tsx";
 import { bootGradientStrength } from "./SettingsModal.tsx";
 import { bootReflective } from "./reflective.ts";
+import { ClerkEnabledContext } from "./shared/clerk";
 
 // Restore the device-local backdrop blob intensity before first paint.
 bootGradientStrength();
@@ -110,7 +111,9 @@ const inner = isAutomation ? (
   <AutomationRunner />
 ) : (
   <>
-    <App />
+    <ClerkEnabledContext.Provider value={authEnabled}>
+      <App />
+    </ClerkEnabledContext.Provider>
     <AutomationRunner />
   </>
 );
