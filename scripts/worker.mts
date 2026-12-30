@@ -6,14 +6,21 @@ import { createWorkerQueues, createConvexRun } from "./worker-queues.mts";
 import { processJob } from "./job-worker.mts";
 import { writePaperCard } from "./paper-card.mts";
 import { createMailbox } from "./mailbox.mts";
-import { sendPeriod } from "./digest-send.mts";
+import { loadDigestSnapshot, prepareDigest, sendPeriod } from "./digest-send.mts";
 import { readOutlookEvents } from "./outlook.mts";
 import { execFile, execFileSync } from "child_process";
 import { readFileSync, statSync, writeFileSync, mkdirSync } from "fs";
 import { join, resolve } from "path";
-import { ActorStopped, checkProviders, orderFor, textProviders, runActor as invokeActor } from "./actor.mts";
+import {
+  ActorStopped,
+  checkProviders,
+  orderFor,
+  textProviders,
+  runActor as invokeActor,
+  type RunActorOpts,
+} from "./actor.mts";
 import { embed, EMBED_MODEL } from "./embed.mts";
-import { buildMime, digestsDue, gwsSendArgs, renderDigest, type DigestPR } from "./digest.mts";
+import { buildMime, digestsDue, gwsSendArgs, type DigestPR } from "./digest.mts";
 import { connectConvexWatcher, createConvexClient, loadWorkerEnv, sourceReload } from "@openworks/node";
 
 import {
@@ -61,7 +68,8 @@ function freeSlots() {
     activeInsights.size -
     activePaperLinks.size -
     Number(harvestRunning) -
-    Number(mailbox.running)
+    Number(mailbox.running) -
+    Number(digestAnalyzing)
   );
 }
 
@@ -2341,6 +2349,26 @@ const DIGEST_TO = process.env.OPENWORKS_DIGEST_TO || "";
 const DIGEST_HOUR = Number(process.env.OPENWORKS_DIGEST_HOUR || 8);
 const DIGEST_APP_URL = process.env.OPENWORKS_APP_URL || "http://localhost:6001/";
 let digestRunning = false;
+let digestAnalyzing = false;
+
+// Only the optional agent needs a slot. A busy queue can still send mail.
+async function writeDigestAnalysis(options: RunActorOpts) {
+  if (freeSlots() <= 0 || !readyForText()) return;
+  digestAnalyzing = true;
+  try {
+    const result = await runActor({
+      ...options,
+      cwd: process.cwd(),
+      env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
+      signal: background.signal,
+    });
+    return result.stdout;
+  } finally {
+    digestAnalyzing = false;
+    wakeQueues();
+  }
+}
+
 // `listOpenPRs` answers from the search payload alone, which carries no checks
 // and no diffstat: the browser fills those in afterwards from two more calls.
 // The mail has no "afterwards", so it makes the same calls before rendering.
@@ -2395,11 +2423,7 @@ async function pollDigest() {
     for (const due of digestsDue(new Date(), DIGEST_HOUR)) {
       if (stopping()) break;
       await sendPeriod({ kind: due.kind, periodKey: due.periodKey, ...workerOwner }, convexFetch, async () => {
-        const snapshot = await convexFetch("digest:snapshot", {
-          since: due.since,
-          until: due.until,
-          prevSince: due.prevSince,
-        });
+        const snapshot = await loadDigestSnapshot(due, convexFetch);
         // PRs come from GitHub rather than the database, so a rate limit or a
         // missing token drops the section instead of the whole mail.
         let prs: DigestPR[] | undefined;
@@ -2410,7 +2434,11 @@ async function pollDigest() {
           console.warn(`[digest] PRs skipped: ${String((e as Error).message).slice(0, 120)}`);
         }
         if (prs?.length) prs = await withPRStatus(prs);
-        const rendered = renderDigest({ kind: due.kind, snapshot, prs, appUrl: DIGEST_APP_URL });
+        const rendered = await prepareDigest(
+          { kind: due.kind, snapshot, prs, appUrl: DIGEST_APP_URL },
+          getLanguageName,
+          writeDigestAnalysis,
+        );
         const raw = buildMime(DIGEST_TO, rendered.subject, rendered.html, rendered.text);
         return {
           subject: rendered.subject,
@@ -2506,7 +2534,8 @@ function shutdown(signal: NodeJS.Signals) {
       !activePaperLinks.size &&
       !activeInsights.size &&
       !harvestRunning &&
-      !mailbox.running
+      !mailbox.running &&
+      !digestRunning
     )
       process.exit(0);
   }, 250);

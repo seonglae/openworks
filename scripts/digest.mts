@@ -1,17 +1,18 @@
 // The emailed digest: Openworks's own visual language, rendered for mail clients.
 //
 // Rendering is pure and lives apart from the sending so the template can be
-// tested and previewed without a mailbox. Everything the worker needs to
-// assemble one is `digest:snapshot` plus, optionally, the open PR list.
+// tested and previewed without a mailbox. The worker supplies a snapshot
+// and, when available, the open PR list.
 //
 // Mail is not the browser. Three constraints shape every choice below:
 //   - No web fonts. Gmail drops @font-face, so Instrument Serif / DM Sans /
 //     IBM Plex Mono degrade to Georgia and the system stacks. The type scale
 //     carries the identity instead of the typefaces.
-//   - No external CSS and no <style> worth relying on. Every rule is inline.
+//   - Clients can strip <style>, so the column and the type must work inline.
 //   - Tables, not flexbox, because Outlook renders through Word.
 
-import { OWN_LABELS, REVIEW_LABELS } from "@openworks/domain";
+import { OWN_LABELS, REVIEW_LABELS, type DigestKind } from "@openworks/domain";
+export type { DigestKind };
 
 export type DigestItem = {
   title: string;
@@ -28,6 +29,7 @@ export type DigestItem = {
 export type DigestSnapshot = {
   window: { since: number; until: number; hasPrev: boolean };
   truncated: boolean;
+  countsTruncated?: boolean;
   // What was cleared, which is the number this digest exists to report.
   archived: { total: number; prevTotal: number | null; byType: Record<string, number> };
   suggestions: { approved: number; rejected: number; pending: number };
@@ -93,9 +95,10 @@ export type DigestPR = {
 };
 
 export type DigestInput = {
-  kind: "daily" | "weekly";
+  kind: DigestKind;
   snapshot: DigestSnapshot;
   prs?: DigestPR[];
+  analysis?: string;
   appUrl?: string;
 };
 
@@ -131,9 +134,10 @@ const MONO = "'IBM Plex Mono',Menlo,monospace";
 // dropped, rather than letting the mail client decide for it.
 export const MAX_BODY_BYTES = 72_000;
 
-// Body copy is 18px rather than the browser's 14px: this is read on a phone,
-// once, and the ask was explicitly for large type.
-const BODY = 18;
+const BODY = 20;
+// Keep the individual properties the phone rule overrides, even in clients
+// that give an inline padding shorthand precedence over that rule.
+const GUTTERS = "padding-left:32px;padding-right:32px;";
 
 // Trades inline styles for a <style> block and classes, which is smaller but
 // backwards for mail: inline is the only styling every client honours, and a
@@ -158,13 +162,16 @@ export function hoistStyles(html: string): string {
   }
   if (rules.length === 0) return html;
 
-  // `esc` turns a quote into &quot;, so no escaped title or summary can carry
-  // a `style="` of its own for this to chew on.
-  const out = html.replace(/ style="([^"]*)"/g, (whole, rule: string) => {
+  // Keep the phone layout's classes. A second class attribute would be ignored.
+  const out = html.replace(/<[a-z][^<>]*? style="([^"]*)"[^<>]*>/gi, (tag, rule: string) => {
     const name = names.get(rule);
-    return name ? ` class="${name}"` : whole;
+    if (!name) return tag;
+    const style = ` style="${rule}"`;
+    if (tag.includes(' class="')) return tag.replace(style, "").replace(/ class="([^"]*)"/, ` class="$1 ${name}"`);
+    return tag.replace(style, ` class="${name}"`);
   });
-  return `<style>${rules.join("")}</style>\n${out}`;
+  const sheet = `<style>${rules.join("")}</style>`;
+  return out.includes("</head>") ? out.replace("</head>", `${sheet}</head>`) : `${sheet}\n${out}`;
 }
 
 // Summaries are written as markdown for the app's renderer. Mail shows them as
@@ -209,26 +216,15 @@ export function deltaLabel(now: number, prev: number | null): string {
 function section(title: string, inner: string): string {
   if (!inner.trim()) return "";
   return `
-  <tr><td style="padding:34px 32px 0 32px;">
-    <div style="font-family:${MONO};font-size:12px;letter-spacing:0.16em;text-transform:uppercase;color:${C.ink3};padding-bottom:6px;">${esc(title)}</div>
+  <tr><td class="dg-col" style="padding-top:34px;${GUTTERS}">
+    <div style="font-family:${MONO};font-size:14px;letter-spacing:0.16em;text-transform:uppercase;color:${C.ink3};padding-bottom:6px;">${esc(title)}</div>
     <div style="height:1px;background:${C.rule};font-size:0;line-height:0;">&nbsp;</div>
   </td></tr>
-  <tr><td style="padding:14px 32px 0 32px;font-family:${SANS};font-size:${BODY}px;line-height:1.6;color:${C.ink};">${inner}</td></tr>`;
-}
-
-// One big number with its label. Rendered as table cells so Outlook keeps the
-// row on one line instead of stacking.
-function stat(value: string, label: string, color = C.ink): string {
-  // The gap has to clear the widest label, not the number: at 42px the values
-  // are narrow but "open prs" is not, and a tighter rule ran them together.
-  return `<td style="padding:0 38px 0 0;vertical-align:bottom;white-space:nowrap;">
-    <div style="font-family:${SERIF};font-size:44px;line-height:1;color:${color};">${esc(value)}</div>
-    <div style="font-family:${MONO};font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:${C.ink3};padding-top:7px;">${esc(label)}</div>
-  </td>`;
+  <tr><td class="dg-col" style="padding-top:14px;${GUTTERS}font-family:${SANS};font-size:${BODY}px;line-height:1.6;color:${C.ink};">${inner}</td></tr>`;
 }
 
 function chip(text: string, color: string): string {
-  return `<span style="font-family:${MONO};font-size:13px;color:${color};border:1px solid ${color};border-radius:3px;padding:1px 7px;white-space:nowrap;">${esc(text)}</span>`;
+  return `<span style="display:inline-block;max-width:100%;box-sizing:border-box;font-family:${MONO};font-size:15px;line-height:1.25;color:${color};border:1px solid ${color};border-radius:3px;padding:1px 7px;">${esc(text)}</span>`;
 }
 
 // Where a title goes. The mail is a way into the app, not a way around it: the
@@ -300,9 +296,9 @@ function itemsBlock(
         : `<div style="color:${C.ink2};">${esc(summary.slice(0, opts.bodyChars))}${summary.length > opts.bodyChars ? "…" : ""}</div>`;
       return `
     <div style="padding:0 0 22px 0;">
-      <div style="padding-bottom:6px;">${score}<a href="${esc(itemHref(p, opts.appUrl))}" style="color:${C.ink};text-decoration:none;font-weight:600;font-size:19px;">${esc(p.title)}</a></div>
-      <div style="font-size:16px;line-height:1.62;">${body}</div>
-      <div style="font-family:${MONO};font-size:12px;color:${C.ink3};padding-top:6px;">
+      <div style="padding-bottom:6px;">${score}<a href="${esc(itemHref(p, opts.appUrl))}" style="color:${C.ink};text-decoration:none;font-weight:600;font-size:21px;">${esc(p.title)}</a></div>
+      <div style="font-size:18px;line-height:1.62;">${body}</div>
+      <div style="font-family:${MONO};font-size:14px;color:${C.ink3};padding-top:6px;">
         ${p.url ? `<a href="${esc(p.url)}" style="color:${C.ink3};">${esc(p.category)} &rarr; source</a>` : esc(p.category)}
       </div>
     </div>`;
@@ -400,8 +396,8 @@ function topicSections(
   const tail = `+ ${restItems} more across ${restTopics} other topic${restTopics === 1 ? "" : "s"}`;
   const href = appHref(opts.appUrl, { tab: items[0].type });
   return `${body}
-  <tr><td style="padding:10px 32px 0 32px;">
-    <div style="font-family:${MONO};font-size:12px;color:${C.ink3};">${href ? `<a href="${esc(href)}" style="color:${C.ink3};">${tail}</a>` : tail}</div>
+  <tr><td class="dg-col" style="padding-top:10px;${GUTTERS}">
+    <div style="font-family:${MONO};font-size:14px;color:${C.ink3};">${href ? `<a href="${esc(href)}" style="color:${C.ink3};">${tail}</a>` : tail}</div>
   </td></tr>`;
 }
 
@@ -429,18 +425,18 @@ function researchBlock(s: DigestSnapshot, appUrl?: string): string {
         : `<span style="font-weight:500;">${esc(p.title)}</span>`;
       return `
     <tr>
-      <td style="padding:0 0 12px 0;vertical-align:top;">
+      <td class="dg-main" style="padding-bottom:12px;vertical-align:top;">
         ${title}
-        ${p.deadline ? `<div style="font-family:${MONO};font-size:12px;color:${C.rust};padding-top:2px;">due ${esc(p.deadline)}${p.venue ? ` · ${esc(p.venue)}` : ""}</div>` : ""}
+        ${p.deadline ? `<div style="font-family:${MONO};font-size:14px;color:${C.rust};padding-top:2px;">due ${esc(p.deadline)}${p.venue ? ` · ${esc(p.venue)}` : ""}</div>` : ""}
       </td>
-      <td style="padding:0 0 12px 0;vertical-align:top;text-align:right;white-space:nowrap;">
+      <td class="dg-side" style="padding:0 0 12px 0;vertical-align:top;text-align:right;">
         ${chip(phaseLabel(p.kind, p.phase), n > 0 ? C.sage : C.ink3)}
-        ${n > 0 ? `<div style="font-family:${MONO};font-size:11px;color:${C.sage};padding-top:3px;">${n} move${n > 1 ? "s" : ""}</div>` : ""}
+        ${n > 0 ? `<div style="font-family:${MONO};font-size:13px;color:${C.sage};padding-top:3px;">${n} move${n > 1 ? "s" : ""}</div>` : ""}
       </td>
     </tr>`;
     })
     .join("");
-  return `<table cellpadding="0" cellspacing="0" border="0" width="100%">${rows}</table>`;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="font:inherit;color:inherit;">${rows}</table>`;
 }
 
 // Reports grouped by project and read newest first, because the question this
@@ -449,12 +445,16 @@ function researchBlock(s: DigestSnapshot, appUrl?: string): string {
 // account it is matters when they disagree.
 export function reportsByProject(
   s: DigestSnapshot,
+  limit = Infinity,
 ): { slug: string; title: string; rows: { day: string; author: string; body: string }[] }[] {
   const reports = s.research.reports ?? [];
   if (reports.length === 0) return [];
+  // Choose the newest reports across the whole month before grouping.
+  const kept =
+    reports.length > limit ? [...reports].sort((a, b) => b.day.localeCompare(a.day)).slice(0, limit) : reports;
   const titleBySlug = new Map(s.research.projects.map((p) => [p.slug, p.title]));
   const bySlug = new Map<string, { day: string; author: string; body: string }[]>();
-  for (const r of reports) {
+  for (const r of kept) {
     const list = bySlug.get(r.researchSlug) ?? [];
     list.push({ day: r.day, author: r.author, body: r.body });
     bySlug.set(r.researchSlug, list);
@@ -470,8 +470,9 @@ export function reportsByProject(
     .sort((a, b) => b.rows.length - a.rows.length || a.title.localeCompare(b.title));
 }
 
-function reportsBlock(s: DigestSnapshot, bodyChars: number, appUrl?: string): string {
-  const groups = reportsByProject(s);
+type ReportGroups = ReturnType<typeof reportsByProject>;
+
+function reportsBlock(groups: ReportGroups, bodyChars: number, appUrl?: string): string {
   if (groups.length === 0) return "";
   return groups
     .map(({ slug, title, rows }) => {
@@ -483,17 +484,48 @@ function reportsBlock(s: DigestSnapshot, bodyChars: number, appUrl?: string): st
         .map(
           (r) => `
       <div style="padding:0 0 10px 0;">
-        <span style="font-family:${MONO};font-size:12px;color:${C.ink4};">${esc(r.day.slice(5))} ${esc(r.author)}</span>
-        <div style="font-size:16px;color:${C.ink2};padding-top:2px;">${esc(r.body.slice(0, bodyChars))}</div>
+        <span style="font-family:${MONO};font-size:14px;color:${C.ink4};">${esc(r.day.slice(5))} ${esc(r.author)}</span>
+        <div style="font-size:18px;color:${C.ink2};padding-top:2px;">${esc(r.body.slice(0, bodyChars))}</div>
       </div>`,
         )
         .join("");
       return `<div style="padding-bottom:16px;">
-      <div style="font-weight:500;font-size:17px;padding-bottom:6px;">${head}</div>
+      <div style="font-weight:500;font-size:19px;padding-bottom:6px;">${head}</div>
       <div style="border-left:2px solid ${C.ruleLight};padding-left:12px;">${body}</div>
     </div>`;
     })
     .join("");
+}
+
+// Apply one limit before rendering either part. A verbose reply must not
+// crowd the reading and reports out of the message.
+function analysisLines(analysis = ""): string[] {
+  return analysis
+    .slice(0, 2000)
+    .split("\n")
+    .map((line) =>
+      plainText(line.trim())
+        .replace(/^[*•→]\s+/, "- ")
+        .trim(),
+    )
+    .filter(Boolean)
+    .slice(0, 5)
+    .map((line) => (line.length > 240 ? `${line.slice(0, 239)}…` : line));
+}
+
+function analysisBlock(lines: string[]): string {
+  let html = "";
+  let inList = false;
+  for (const line of lines) {
+    const action = line.startsWith("- ");
+    if (action && !inList) html += '<ul style="margin:0;padding-left:24px;">';
+    if (!action && inList) html += "</ul>";
+    html += action
+      ? `<li style="padding-bottom:4px;">${esc(line.slice(2))}</li>`
+      : `<p style="margin:0 0 6px;">${esc(line)}</p>`;
+    inList = action;
+  }
+  return inList ? html + "</ul>" : html;
 }
 
 function insightsBlock(s: DigestSnapshot): string {
@@ -503,8 +535,8 @@ function insightsBlock(s: DigestSnapshot): string {
     .map(
       (i) => `
     <div style="border-left:3px solid ${C.ochre};padding:2px 0 2px 14px;margin:0 0 16px 0;">
-      <div style="font-family:${SERIF};font-size:19px;line-height:1.5;color:${C.ink};">${esc(i.text.slice(0, 300))}</div>
-      <div style="font-family:${MONO};font-size:12px;color:${C.ink3};padding-top:5px;">
+      <div style="font-family:${SERIF};font-size:21px;line-height:1.5;color:${C.ink};">${esc(i.text.slice(0, 300))}</div>
+      <div style="font-family:${MONO};font-size:14px;color:${C.ink3};padding-top:5px;">
         ${esc(i.source ?? i.origin)}${i.notionPageName ? ` → ${esc(i.notionPageName)}` : ""}
       </div>
     </div>`,
@@ -559,7 +591,7 @@ export function prStatus(p: DigestPR): string {
     );
   }
   if (bits.length === 0) return "";
-  return ` <span style="font-family:${MONO};font-size:12px;">${bits.join(" &middot; ")}</span>`;
+  return ` <span style="font-family:${MONO};font-size:14px;">${bits.join(" &middot; ")}</span>`;
 }
 
 // Same facts as prStatus, for the plain-text alternative.
@@ -642,8 +674,8 @@ function prBlock(prs: DigestPR[] | undefined, appUrl?: string): string {
         })
         .join("");
       const repoHref = appHref(appUrl, { tab: "pr", pr: repo }) ?? `https://github.com/${repo}/pulls`;
-      return `<div style="padding-bottom:16px;font-size:16px;">
-      <a href="${esc(repoHref)}" style="font-family:${MONO};font-size:13px;color:${C.slate};text-decoration:none;">${esc(repo)} <span style="color:${C.ink4};">${list.length}</span></a>
+      return `<div style="padding-bottom:16px;font-size:18px;">
+      <a href="${esc(repoHref)}" style="font-family:${MONO};font-size:15px;color:${C.slate};text-decoration:none;">${esc(repo)} <span style="color:${C.ink4};">${list.length}</span></a>
       <div style="padding-top:6px;">${rows}</div>
     </div>`;
     })
@@ -679,12 +711,12 @@ function vocabBlock(s: DigestSnapshot, appUrl?: string): string {
       // the hangul approximation, and neither gets the other language's gloss.
       const say = jp ? c.reading : [c.ipa, c.ko].filter(Boolean).join("  ");
       const href = appHref(appUrl, { tab: "vocab", expr: c.id });
-      const headHtml = `<span style="font-size:19px;font-weight:600;color:${C.ink};">${esc(head)}</span>`;
+      const headHtml = `<span style="font-size:21px;font-weight:600;color:${C.ink};">${esc(head)}</span>`;
       return `
     <div style="padding:0 0 12px 0;">
       ${href ? `<a href="${esc(href)}" style="text-decoration:none;">${headHtml}</a>` : headHtml}
-      ${say ? `<span style="font-family:${MONO};font-size:13px;color:${C.ink3};padding-left:9px;">${esc(say)}</span>` : ""}
-      ${c.meaning ? `<div style="font-size:16px;color:${C.ink2};padding-top:3px;">${esc(c.meaning.slice(0, 120))}</div>` : ""}
+      ${say ? `<span style="font-family:${MONO};font-size:15px;color:${C.ink3};padding-left:9px;">${esc(say)}</span>` : ""}
+      ${c.meaning ? `<div style="font-size:18px;color:${C.ink2};padding-top:3px;">${esc(c.meaning.slice(0, 120))}</div>` : ""}
     </div>`;
     })
     .join("");
@@ -692,7 +724,7 @@ function vocabBlock(s: DigestSnapshot, appUrl?: string): string {
   const moreText = `+ ${s.vocab.moreDue} more due`;
   const more =
     s.vocab.moreDue > 0
-      ? `<div style="font-family:${MONO};font-size:13px;color:${C.ink3};">${moreHref ? `<a href="${esc(moreHref)}" style="color:${C.ink3};">${moreText}</a>` : moreText}</div>`
+      ? `<div style="font-family:${MONO};font-size:15px;color:${C.ink3};">${moreHref ? `<a href="${esc(moreHref)}" style="color:${C.ink3};">${moreText}</a>` : moreText}</div>`
       : "";
   return cards + more;
 }
@@ -704,7 +736,7 @@ function planBlock(s: DigestSnapshot): string {
     .map(
       (p) => `
     <div style="padding:0 0 9px 0;">
-      <span style="font-family:${MONO};font-size:13px;color:${C.ink3};">${esc(p.date)}${p.time ? ` ${esc(p.time)}` : ""}</span>
+      <span style="font-family:${MONO};font-size:15px;color:${C.ink3};">${esc(p.date)}${p.time ? ` ${esc(p.time)}` : ""}</span>
       <span style="padding-left:10px;${p.done ? `color:${C.ink3};text-decoration:line-through;` : ""}">${esc(p.title)}</span>
     </div>`,
     )
@@ -716,7 +748,7 @@ function dietBlock(s: DigestSnapshot): string {
   if (s.diet.entries > 0) {
     const perDay = s.diet.days > 0 ? Math.round(s.diet.kcal / s.diet.days) : 0;
     bits.push(
-      `<div><span style="font-family:${MONO};font-size:13px;color:${C.ink3};">DIET</span> ${s.diet.entries} entries over ${s.diet.days} day${s.diet.days === 1 ? "" : "s"} · ${perDay} kcal/day · P${Math.round(s.diet.protein)} C${Math.round(s.diet.carbs)} F${Math.round(s.diet.fat)}</div>`,
+      `<div><span style="font-family:${MONO};font-size:15px;color:${C.ink3};">DIET</span> ${s.diet.entries} entries over ${s.diet.days} day${s.diet.days === 1 ? "" : "s"} · ${perDay} kcal/day · P${Math.round(s.diet.protein)} C${Math.round(s.diet.carbs)} F${Math.round(s.diet.fat)}</div>`,
     );
   }
   return bits.join("");
@@ -725,55 +757,34 @@ function dietBlock(s: DigestSnapshot): string {
 export function renderDigest(input: DigestInput): { subject: string; html: string; text: string } {
   const { kind, snapshot: s, prs } = input;
   const from = fmtDate(s.window.since);
-  const to = fmtDate(s.window.until);
-  const label = kind === "weekly" ? "WEEKLY" : "DAILY";
+  const to = kind === "monthly" ? localMonthKey(new Date(s.window.since)) : fmtDate(s.window.until);
+  const label = kind.toUpperCase();
   const range = kind === "weekly" ? `${from} — ${to}` : to;
 
   const meanStr = s.papers.mean === null ? "—" : s.papers.mean.toFixed(2);
-  const archivedDelta = deltaLabel(s.archived.total, s.archived.prevTotal);
-  const humanPRs = prs?.filter((p) => !isBotPR(p));
-
-  // Archived leads because clearing the queue is the outcome; reading is only
-  // the work. `read` and `scored` used to sit side by side as if they measured
-  // the same thing, and they do not: read counts jobs, scored counts summaries,
-  // and only paper jobs are scored at all. So papers carry their own scored
-  // figure and everything else is counted apart from them.
-  const stats = `<table cellpadding="0" cellspacing="0" border="0"><tr>
-    ${stat(String(s.archived.total), "archived", C.rust)}
-    ${stat(`${s.papers.count}`, "papers")}
-    ${stat(meanStr, "mean score", s.papers.mean === null ? C.ink3 : scoreColor(s.papers.mean))}
-    ${humanPRs ? stat(String(humanPRs.length), "your prs") : ""}
-    ${s.jobs.errored > 0 ? stat(String(s.jobs.errored), "errors", C.rust) : ""}
-  </tr></table>
-  ${archivedDelta ? `<div style="font-family:${MONO};font-size:14px;color:${C.ink2};padding-top:14px;">archived ${esc(archivedDelta)}</div>` : ""}
-  <div style="font-family:${MONO};font-size:13px;color:${C.ink3};padding-top:5px;line-height:1.7;">
-    read ${s.jobs.total} &nbsp;·&nbsp; ${Object.entries(s.jobs.byType)
-      .map(([t, n]) => `${esc(t)} ${n}`)
-      .join(" · ")}<br>
-    ${s.papers.count > 0 ? `all ${s.papers.scored} of ${s.papers.count} papers scored &nbsp;·&nbsp; ` : ""}newsletters and articles are not scored
-    ${s.suggestions.approved + s.suggestions.pending + s.suggestions.rejected > 0 ? `<br>notion suggestions: ${s.suggestions.approved} approved · ${s.suggestions.pending} pending${s.suggestions.rejected > 0 ? ` · ${s.suggestions.rejected} rejected` : ""}` : ""}
-  </div>`;
+  const edition = kind === "weekly" ? kind : `${kind} · ${range}`;
+  const reading = kind === "daily" ? `${s.jobs.total} read` : `${s.papers.count} papers, mean ${meanStr}`;
+  const subject = `Openworks ${edition} · ${s.archived.total} archived, ${reading}`;
 
   // Successively tighter budgets, tried in order until one fits. Papers keep
   // their detail longest because they are the point of the mail; the article
   // and newsletter list gives way first, since a newsletter contributes one
   // row per item and is what actually makes a week overflow.
   //
-  // PRs are only capped in the last two tiers. The ask was to send all of
-  // them, and normally that costs little; but on a week heavy enough to
-  // overflow, keeping every dependency bump would cost the study list, which
-  // is worse than a shortened PR list that says it is shortened.
+  // A month of agent reports can fill the whole mail even at the shortest
+  // excerpt length. Cap their count before dropping any PRs.
   // One topic per section. A day has one thing it was about; printing four
   // topic headings under Papers and another four under Articles turned a
   // recommendation into a second inbox, which is the opposite of the point.
   // `perTopic` is therefore the size of the section, not a per-heading cap.
   // Newsletters are one flat list, since a roundup has no topic of its own.
   const BUDGETS = [
-    { perTopic: 5, maxTopics: 1, newsletters: 5, chars: 420, prs: Infinity },
-    { perTopic: 5, maxTopics: 1, newsletters: 5, chars: 340, prs: Infinity },
-    { perTopic: 4, maxTopics: 1, newsletters: 5, chars: 260, prs: Infinity },
-    { perTopic: 3, maxTopics: 1, newsletters: 4, chars: 180, prs: 40 },
-    { perTopic: 3, maxTopics: 1, newsletters: 3, chars: 120, prs: 20 },
+    { perTopic: 5, maxTopics: 1, newsletters: 5, chars: 420, prs: Infinity, reports: Infinity },
+    { perTopic: 5, maxTopics: 1, newsletters: 5, chars: 340, prs: Infinity, reports: 40 },
+    { perTopic: 4, maxTopics: 1, newsletters: 5, chars: 260, prs: Infinity, reports: 24 },
+    { perTopic: 3, maxTopics: 1, newsletters: 4, chars: 180, prs: 40, reports: 12 },
+    { perTopic: 3, maxTopics: 1, newsletters: 3, chars: 120, prs: 20, reports: 8 },
+    { perTopic: 2, maxTopics: 1, newsletters: 2, chars: 100, prs: 10, reports: 4 },
   ];
 
   // Human PRs survive a cap; the bumps are what get dropped.
@@ -783,11 +794,13 @@ export function renderDigest(input: DigestInput): { subject: string; html: strin
     return ranked.slice(0, b.prs);
   };
 
-  // The recommendation leads, because it is the part of the mail with something
-  // to do in it. What the window actually held is reported under it, and on a
-  // day that held nothing those sections simply do not appear. A counter block
-  // used to sit above all of it, reporting a row of zeros on exactly the days
-  // there was least to read.
+  const analysis = analysisLines(input.analysis);
+  const capNote =
+    s.truncated || s.countsTruncated
+      ? "The read limit capped this digest. " +
+        (s.countsTruncated ? "Reading and archive totals may be incomplete." : "Some entries are missing.")
+      : "";
+  const reportCount = kind === "daily" ? 0 : (s.research.reports?.length ?? 0);
   const rec = s.recommend;
   const topicOpts = (b: (typeof BUDGETS)[number], showScore: boolean) => ({
     showScore,
@@ -796,8 +809,9 @@ export function renderDigest(input: DigestInput): { subject: string; html: strin
     bodyChars: b.chars,
     appUrl: input.appUrl,
   });
-  const bodyFor = (b: (typeof BUDGETS)[number]) =>
+  const bodyFor = (b: (typeof BUDGETS)[number], reports: ReportGroups) =>
     [
+      section("What to do", analysisBlock(analysis)),
       topicSections("Papers", rec?.papers ?? [], topicOpts(b, true)),
       topicSections("Articles", rec?.articles ?? [], topicOpts(b, false)),
       section(
@@ -824,66 +838,70 @@ export function renderDigest(input: DigestInput): { subject: string; html: strin
       section("Plan", planBlock(s)),
       section("Log", dietBlock(s)),
       section("Research", researchBlock(s, input.appUrl)),
-      // Weekly only. A day's reports are the same day's work, which the person
-      // who ran the agents already knows; a week of them is the thing they
-      // cannot reconstruct from memory.
-      kind === "weekly" ? section("Agent reports", reportsBlock(s, b.chars, input.appUrl)) : "",
+      section("Agent reports", reportsBlock(reports, b.chars, input.appUrl)),
       section("Open PRs", prBlock(prsFor(b), input.appUrl)),
       // Last. Vocabulary is the tail of this mail, not its subject.
       section("Study today", vocabBlock(s, input.appUrl)),
     ].join("");
 
+  // Only desktop Outlook needs a fixed-width table. A width attribute of
+  // 640 on the main table makes some phones shrink the entire message.
   const htmlFor = (body: string, trimNote: string) =>
     `<!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="margin:0;padding:0;background:${C.paperWarm};">
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+@media (max-width:480px) {
+  .dg-wrap {padding:12px 4px!important}
+  .dg-col {padding-left:16px!important;padding-right:16px!important}
+  .dg-main {display:block!important;padding-bottom:4px!important}
+  .dg-side {display:block!important;text-align:left!important}
+}
+</style></head>
+<body style="margin:0;padding:0;background:${C.paperWarm};-webkit-text-size-adjust:100%;">
 <div style="margin:0;padding:0;background:${C.paperWarm};">
-<table cellpadding="0" cellspacing="0" border="0" width="100%" style="background:${C.paperWarm};">
-<tr><td align="center" style="padding:28px 12px;">
-<table cellpadding="0" cellspacing="0" border="0" width="640" style="width:640px;max-width:100%;background:${C.paper};border:1px solid ${C.rule};">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background:${C.paperWarm};table-layout:fixed;">
+<tr><td class="dg-wrap" align="center" style="padding:28px 12px;">
+<!--[if mso]><table role="presentation" width="640" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;max-width:640px;table-layout:fixed;word-break:keep-all;word-wrap:break-word;overflow-wrap:anywhere;background:${C.paper};border:1px solid ${C.rule};">
 
-  <tr><td style="padding:36px 32px 0 32px;">
-    <table cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
+  <tr><td class="dg-col" style="padding-top:36px;${GUTTERS}">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>
       <td style="vertical-align:baseline;">
         <span style="font-family:${SERIF};font-size:38px;line-height:1;color:${C.ink};letter-spacing:-0.01em;">Openworks</span>
       </td>
       <td style="vertical-align:baseline;text-align:right;">
-        <span style="font-family:${MONO};font-size:11px;letter-spacing:0.18em;color:${C.rust};">${label}</span>
+        <span style="font-family:${MONO};font-size:13px;letter-spacing:0.18em;color:${C.rust};">${label}</span>
       </td>
     </tr></table>
-    <div style="font-family:${MONO};font-size:13px;color:${C.ink3};padding-top:8px;">${esc(range)}</div>
+    <div style="font-family:${MONO};font-size:15px;color:${C.ink3};padding-top:8px;">${esc(range)}</div>
     <div style="height:2px;background:${C.ink};margin-top:18px;font-size:0;line-height:0;">&nbsp;</div>
   </td></tr>
 
   ${body}
 
-  <tr><td style="padding:34px 32px 32px 32px;">
+  <tr><td class="dg-col" style="padding-top:34px;padding-bottom:32px;${GUTTERS}">
     <div style="height:1px;background:${C.ruleLight};font-size:0;line-height:0;">&nbsp;</div>
-    <div style="font-family:${MONO};font-size:12px;color:${C.ink3};padding-top:12px;line-height:1.6;">
-      ${s.truncated ? `capped at the per-window read limit; some rows are not shown<br>` : ""}
+    <div style="font-family:${MONO};font-size:14px;color:${C.ink3};padding-top:12px;line-height:1.6;">
+      ${capNote ? `${capNote}<br>` : ""}
       ${trimNote ? `${esc(trimNote)}<br>` : ""}
       ${input.appUrl ? `<a href="${esc(input.appUrl)}" style="color:${C.ink3};">open openworks</a>` : "openworks"}
     </div>
   </td></tr>
 
 </table>
+<!--[if mso]></td></tr></table><![endif]-->
 </td></tr>
 </table>
 </div>
 </body></html>`;
 
-  // Archived leads the subject too, since it is the number being tracked.
-  const subject =
-    kind === "weekly"
-      ? `Openworks weekly · ${s.archived.total} archived, ${s.papers.count} papers, mean ${meanStr}`
-      : `Openworks daily · ${to} · ${s.archived.total} archived, ${s.jobs.total} read`;
-
   // Plain-text alternative, so the mail is not blank where HTML is refused.
   // URLs are spelled out here because there is nothing to attach a link to.
-  const textFor = (b: (typeof BUDGETS)[number]) =>
+  const textFor = (b: (typeof BUDGETS)[number], reports: ReportGroups, trimNote: string) =>
     [
       `OPENWORKS ${label}  ${range}`,
       "",
+      ...(analysis.length ? ["WHAT TO DO", ...analysis.map((line) => `  ${line}`), ""] : []),
       ...topicLines("PAPERS", rec?.papers ?? [], b.perTopic, b.maxTopics, true, input.appUrl),
       ...topicLines("ARTICLES", rec?.articles ?? [], b.perTopic, b.maxTopics, false, input.appUrl),
       ...(rec?.newsletters.length
@@ -916,10 +934,10 @@ export function renderDigest(input: DigestInput): { subject: string; html: strin
             "",
           ]
         : []),
-      ...(kind === "weekly" && reportsByProject(s).length
+      ...(reports.length
         ? [
             "AGENT REPORTS",
-            ...reportsByProject(s).flatMap(({ title, rows }) => [
+            ...reports.flatMap(({ title, rows }) => [
               `  ${title}`,
               ...rows.map((r) => `    ${r.day.slice(5)} ${r.author}  ${r.body.slice(0, b.chars)}`),
               "",
@@ -953,6 +971,8 @@ export function renderDigest(input: DigestInput): { subject: string; html: strin
             "",
           ]
         : []),
+      capNote,
+      trimNote,
     ]
       .filter((l) => l !== "")
       .join("\n");
@@ -970,14 +990,23 @@ export function renderDigest(input: DigestInput): { subject: string; html: strin
     const droppedArticles =
       s.articles.items.length - shown(s.articles.items) + Math.max(0, s.newsletters.items.length - b.newsletters);
     const droppedPRs = Math.max(0, (prs?.length ?? 0) - (prsFor(b)?.length ?? 0));
-    const dropped = [
+    const reports = reportCount ? reportsByProject(s, b.reports) : [];
+    const droppedReports = Math.max(0, reportCount - b.reports);
+    const moreInApp = [
       droppedPapers > 0 ? `${droppedPapers} paper${droppedPapers === 1 ? "" : "s"}` : "",
       droppedArticles > 0 ? `${droppedArticles} article${droppedArticles === 1 ? "" : "s"}` : "",
       droppedPRs > 0 ? `${droppedPRs} PR${droppedPRs === 1 ? "" : "s"}` : "",
     ].filter(Boolean);
-    const trimNote = dropped.length ? `trimmed to fit the mail size limit: ${dropped.join(", ")} more in the app` : "";
-    html = htmlFor(bodyFor(b), trimNote);
-    text = textFor(b);
+    const notes = [];
+    if (moreInApp.length) notes.push(`${moreInApp.join(", ")} more in the app.`);
+    if (droppedReports > 0) {
+      notes.push(
+        `${droppedReports} report${droppedReports === 1 ? "" : "s"} omitted. Ask your agent to use the MCP tool list_reports for each project.`,
+      );
+    }
+    const trimNote = notes.length ? `This email was trimmed to fit the size limit. ${notes.join(" ")}` : "";
+    html = htmlFor(bodyFor(b, reports), trimNote);
+    text = textFor(b, reports, trimNote);
     if (Buffer.byteLength(html, "utf8") + Buffer.byteLength(text, "utf8") <= MAX_BODY_BYTES) break;
   }
 
@@ -1006,6 +1035,10 @@ function localDayKey(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+function localMonthKey(d: Date): string {
+  return localDayKey(d).slice(0, 7);
+}
+
 // ISO-8601 week, so a week starting Monday 29 Dec keeps one key across the
 // year boundary instead of splitting into two partial digests.
 export function isoWeekKey(d: Date): string {
@@ -1022,16 +1055,21 @@ function startOfLocalDay(d: Date): number {
 }
 
 export type DueDigest = {
-  kind: "daily" | "weekly";
+  kind: DigestKind;
   periodKey: string;
   since: number;
   until: number;
   prevSince: number;
 };
 
-// Which digests are due right now. Returns both when a Monday morning is also
-// a daily morning; the caller claims each separately, so one already sent does
-// not suppress the other.
+export function snapshotArgs({ kind, since, until, prevSince }: DueDigest) {
+  const window = { since, until, prevSince };
+  if (kind !== "monthly") return window;
+  // The timestamp window excludes midnight on the first of the next month.
+  return { ...window, days: { from: localDayKey(new Date(since)), through: localDayKey(new Date(until - 1)) } };
+}
+
+// Each edition has its own claim, even when all three fall on the same morning.
 export function digestsDue(now: Date, sendHour: number, weeklyDow = 1): DueDigest[] {
   const due: DueDigest[] = [];
   if (now.getHours() < sendHour) return due;
@@ -1055,6 +1093,20 @@ export function digestsDue(now: Date, sendHour: number, weeklyDow = 1): DueDiges
       since: todayStart - 7 * dayLen,
       until: todayStart,
       prevSince: todayStart - 14 * dayLen,
+    });
+  }
+
+  // A sleeping worker gets a week to catch up under the same month key.
+  if (now.getDate() <= 7) {
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const start = new Date(year, month - 1, 1);
+    due.push({
+      kind: "monthly",
+      periodKey: localMonthKey(start),
+      since: start.getTime(),
+      until: new Date(year, month, 1).getTime(),
+      prevSince: new Date(year, month - 2, 1).getTime(),
     });
   }
   return due;

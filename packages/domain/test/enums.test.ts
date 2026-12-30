@@ -9,6 +9,7 @@ const VOCABULARIES = [
   "SUBSCRIPTION_SCOPES",
   "EXPERIMENT_STATUSES",
   "RESEARCH_KINDS",
+  "DIGEST_KINDS",
   "JOB_TYPES",
   "JOB_STATUSES",
   "REJECT_REASONS",
@@ -45,6 +46,7 @@ describe("vocabularies", () => {
       "job.summarized",
     ]);
     expect(domain.AGENT_RUN_STATUSES).toEqual(["pending", "running", "workflow", "done", "error"]);
+    expect(domain.DIGEST_KINDS).toEqual(["daily", "weekly", "monthly"]);
     expect(domain.JOB_TYPES).toEqual(["newsletter", "paper", "article", "pr-fix"]);
     expect(domain.REJECT_REASONS).toEqual(["wrong-fact", "not-worth-it", "wrong-place", "duplicate"]);
     expect(domain.PAPER_SOURCES).toEqual(["arxiv", "openreview", "manual", "bibtex"]);

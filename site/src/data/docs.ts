@@ -79,7 +79,7 @@ export const DOC_GROUPS: DocGroup[] = [
       {
         slug: "digest",
         title: "Digest",
-        blurb: "A daily and a weekly mail of what moved, what was cleared, and what is due.",
+        blurb: "Daily, weekly and monthly emails about your reading, projects and next steps.",
       },
       {
         slug: "everyday",

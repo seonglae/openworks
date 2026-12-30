@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { Window } from "happy-dom";
+import { describe, expect, it, vi } from "vitest";
+import { runActor, type RunActorOpts } from "../scripts/actor.mts";
+import { loadDigestSnapshot, prepareDigest } from "../scripts/digest-send.mts";
 import {
   buildMime,
   deltaLabel,
@@ -12,9 +17,13 @@ import {
   plainText,
   renderDigest,
   scoreColor,
+  snapshotArgs,
   type DigestPR,
   type DigestSnapshot,
 } from "../scripts/digest.mts";
+
+const spawn = vi.hoisted(() => vi.fn());
+vi.mock("child_process", () => ({ spawn }));
 
 // A window with something in every section, so a test can empty exactly one
 // and assert on the difference.
@@ -394,6 +403,22 @@ describe("rendering a digest", () => {
     expect(text).toContain("08-07 gemini");
   });
 
+  it("names the reported month and includes the full weekly sections in both parts", () => {
+    const snapshot = withReports();
+    snapshot.window = { since: +new Date(2026, 7, 1), until: +new Date(2026, 8, 1), hasPrev: true };
+    const { subject, html, text } = renderDigest({ kind: "monthly", snapshot, prs: [pr()] });
+    expect(subject).toBe("Openworks monthly · 2026-08 · 4 archived, 9 papers, mean 6.23");
+    for (const part of [html, text]) {
+      expect(part).toContain("MONTHLY");
+      expect(part).toContain("2026-08");
+      expect(part).toContain("Attention Is All You Need");
+      expect(part).toMatch(/agent reports/i);
+      expect(part).toContain("rebuilt the eval harness");
+      expect(part).toContain("#609");
+      expect(part).toContain("piggyback");
+    }
+  });
+
   // The daily mail covers the same day the agents ran, which the person who
   // ran them already knows.
   it("keeps the reports out of the daily mail", () => {
@@ -679,7 +704,7 @@ describe("rendering a digest", () => {
     expect(html).toContain("a sharp idea");
   });
 
-  it("labels the two cadences differently", () => {
+  it("labels the daily and weekly editions differently", () => {
     expect(renderDigest({ kind: "weekly", snapshot: snap() }).html).toContain("WEEKLY");
     expect(renderDigest({ kind: "daily", snapshot: snap() }).html).toContain("DAILY");
   });
@@ -713,8 +738,12 @@ describe("rendering a digest", () => {
   });
 
   it("says so when the window hit the read cap", () => {
-    expect(renderDigest({ kind: "weekly", snapshot: snap({ truncated: true }) }).html).toContain("capped");
-    expect(renderDigest({ kind: "weekly", snapshot: snap() }).html).not.toContain("capped");
+    const partial = renderDigest({ kind: "monthly", snapshot: snap({ truncated: true }) });
+    const full = renderDigest({ kind: "weekly", snapshot: snap() });
+    for (const part of ["html", "text"] as const) {
+      expect(partial[part]).toContain("capped");
+      expect(full[part]).not.toContain("capped");
+    }
   });
 
   it("writes a plain-text alternative that is not empty", () => {
@@ -734,19 +763,250 @@ describe("rendering a digest", () => {
     }
   });
 
-  // Every mail client honours inline styles; <style> is dropped by enough of
-  // them that hoisting into classes arrives as unformatted text.
-  it("styles the mail inline rather than through a stylesheet", () => {
-    const { html } = renderDigest({ kind: "weekly", snapshot: snap(), prs: [pr()] });
-    expect(html).not.toContain("<style>");
-    expect(html).toContain("<!doctype html>");
-    expect(html).toContain('style="');
+  it("keeps the column fluid and text readable even when a phone strips style blocks", () => {
+    const { html } = renderDigest({ kind: "weekly", snapshot: withReports(), prs: [pr()] });
+    expect(html).toMatch(/<!--\[if mso\]>.*width="640".*<!\[endif\]-->/);
+    const inline = html.replace(/<!--[\s\S]*?-->|<style>[\s\S]*?<\/style>/g, "");
+    expect(inline).toContain("<!doctype html>");
+    expect(inline).not.toMatch(/class="[^"]*\bq[0-9a-z]+/);
+    expect(inline).not.toMatch(/width="640"|[;"]width:640px/);
+    expect(inline).toContain("width:100%;max-width:640px");
+    expect(inline).toContain("table-layout:fixed");
+    expect(inline).toContain("word-break:keep-all");
+    expect(inline).toContain("overflow-wrap:anywhere");
+    expect(inline).toContain("font-size:20px");
+    expect(inline).toMatch(/font-size:21px;[^>]*>SOAP, Muon, and Beyond/);
+    expect(inline).toMatch(/font-size:18px;[^>]*>rebuilt the eval harness/);
+    for (const [, size] of inline.matchAll(/font-size:(\d+)px/g)) expect(Number(size)).toBeGreaterThanOrEqual(12);
+  });
+
+  it.each([375, 640])("fits the research phase and page margins to a %dpx screen", async (width) => {
+    const snapshot = snap();
+    snapshot.research.projects[0].phase = "x".repeat(100);
+    const { html } = renderDigest({ kind: "monthly", snapshot });
+    const page = new Window({ width });
+    try {
+      page.document.write(html);
+      const style = (selector: string) => page.getComputedStyle(page.document.querySelector(selector)!);
+      const narrow = width === 375;
+      expect(style(".dg-main").display === "block").toBe(narrow);
+      expect(style(".dg-side").display === "block").toBe(narrow);
+      expect(style(".dg-side").textAlign).toBe(narrow ? "left" : "right");
+      expect(style(".dg-wrap").paddingLeft).toBe(narrow ? "4px" : "12px");
+      expect(style(".dg-col").paddingLeft).toBe(narrow ? "16px" : "32px");
+      expect(style(".dg-col").paddingRight).toBe(narrow ? "16px" : "32px");
+      expect(style(".dg-side span").whiteSpace).not.toBe("nowrap");
+    } finally {
+      await page.happyDOM.abort();
+    }
   });
 });
 
-// Gmail stops rendering near 102KB and hides the rest behind "View entire
-// message", so an oversized digest loses whichever sections came last without
-// saying so. A real week already produced a 169KB message.
+describe("digest counts", () => {
+  const due = digestsDue(new Date(2026, 5, 1, 8), 8).find((d) => d.kind === "monthly")!;
+
+  it("makes no extra calls when the counts fit in the snapshot", async () => {
+    const convex = vi.fn().mockResolvedValue(snap());
+    await loadDigestSnapshot(due, convex);
+    expect(convex).toHaveBeenCalledExactlyOnceWith("digest:snapshot", snapshotArgs(due));
+  });
+
+  it("uses the same totals across pages for the email and the agent", async () => {
+    const snapshot = await loadDigestSnapshot(due, async (fn, args) => {
+      if (fn === "digest:snapshot") return { ...snap(), truncated: true, countsTruncated: true };
+      expect(fn).toBe("digest:countPage");
+      expect(args).toMatchObject({ since: due.since, until: due.until, prevSince: due.prevSince });
+      if (args.archived) return { total: 61, prevTotal: 37, byType: { newsletter: 61 }, errored: 0, next: null };
+      if (!args.cursor) return { total: 70, prevTotal: 0, byType: { paper: 70 }, errored: 1, next: "more" };
+      expect(args.cursor).toBe("more");
+      return { total: 21, prevTotal: 45, byType: { paper: 15, article: 4, newsletter: 2 }, errored: 2, next: null };
+    });
+    expect(snapshot.jobs).toMatchObject({ total: 91, prevTotal: 45, errored: 3 });
+    expect(snapshot.archived).toMatchObject({ total: 61, prevTotal: 37 });
+    const write = vi.fn(async (_options: RunActorOpts) => "");
+    const mail = await prepareDigest({ kind: due.kind, snapshot }, async () => "English", write);
+    expect(mail.subject).toContain("61 archived, 85 papers");
+    expect(mail.text).not.toContain("totals may be incomplete");
+    expect(mail.text).toContain("Some entries are missing");
+    expect(mail.text).toContain("SOAP, Muon, and Beyond");
+    const { prompt } = write.mock.calls[0][0];
+    expect(prompt).toContain("91 read, 3 errors, 61 archived");
+    expect(prompt).toContain("Previous period: 45 read, 37 archived.");
+    expect(prompt).not.toContain("Counts may be incomplete");
+    expect(prompt).toContain("85 papers");
+    expect(prompt).toContain("4 articles, 2 newsletters");
+  });
+
+  it.each([false, true])("warns when a later count page fails (entries capped=%s)", async (truncated) => {
+    const partial = snap({ truncated, countsTruncated: true });
+    const snapshot = await loadDigestSnapshot(due, async (fn, args) => {
+      if (fn === "digest:snapshot") return partial;
+      if (args.cursor) throw new Error("offline");
+      return { total: 21, prevTotal: 0, byType: { article: 21 }, errored: 0, next: "more" };
+    });
+    expect(snapshot).toEqual(partial);
+    const write = vi.fn(async (_options: RunActorOpts) => "");
+    const mail = await prepareDigest({ kind: due.kind, snapshot }, async () => "English", write);
+    for (const part of [mail.html, mail.text]) expect(part).toContain("Reading and archive totals may be incomplete");
+    const { prompt } = write.mock.calls[0][0];
+    expect(prompt).toContain("Counts may be incomplete");
+    expect(prompt).not.toContain("Previous period");
+  });
+
+  it("stops counting a large import and sends the capped email", async () => {
+    const partial = { ...snap(), truncated: true, countsTruncated: true };
+    const convex = vi.fn(async (fn: string, args: Record<string, unknown>) => {
+      if (fn === "digest:snapshot") return partial;
+      const page = Number(args.cursor);
+      return {
+        total: 400,
+        prevTotal: 0,
+        byType: { paper: 400 },
+        errored: 0,
+        next: page < 20 ? String(page + 1) : null,
+      };
+    });
+    expect(await loadDigestSnapshot(due, convex)).toEqual(partial);
+    expect(convex.mock.calls.length).toBeLessThanOrEqual(17);
+  });
+});
+
+describe("What to do", () => {
+  it("stops a stalled CLI and finishes the daily email without its note", async () => {
+    vi.useFakeTimers();
+    vi.stubEnv("OPENWORKS_MACHINE_ID", "test-digest");
+    try {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        kill: vi.fn(),
+      });
+      spawn.mockReturnValueOnce(child);
+      const input = { kind: "daily" as const, snapshot: snap() };
+      const pending = prepareDigest(
+        input,
+        async () => "English",
+        async (options) => (await runActor({ ...options, order: ["claude"] })).stdout,
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+      child.emit("close", null);
+      await expect(pending).resolves.toEqual(renderDigest(input));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      spawn.mockReset();
+    }
+  });
+
+  it.each([
+    ["daily", "today"],
+    ["weekly", "this week"],
+    ["monthly", "this month"],
+  ] as const)("asks for %s actions in the configured language using only the digest figures", async (kind, horizon) => {
+    const snapshot = snap();
+    snapshot.jobs.errored = 2;
+    snapshot.papers.mean = 6.23456;
+    snapshot.research.reports = [
+      { researchSlug: "routerrl", author: "agent", day: "2026-08-03", body: "private report" },
+    ];
+    const write = vi.fn(async (_options: RunActorOpts) => "Two jobs failed.\n- Check their logs.");
+    const mail = await prepareDigest(
+      { kind, snapshot, prs: [pr({ checksState: "failure" }), pr({ number: 2, author: "dependabot[bot]" })] },
+      async () => "Japanese",
+      write,
+    );
+    expect(write).toHaveBeenCalledOnce();
+    const [options] = write.mock.calls[0];
+    expect(options).toMatchObject({ mode: "agent", skipMcp: true, timeoutMs: 30_000 });
+    expect(options.order).toContain("claude");
+    expect(options.prompt).toContain("Japanese");
+    expect(options.prompt).toContain(horizon);
+    expect(options.prompt).toContain("13 read");
+    expect(options.prompt).toContain("2 errors");
+    expect(options.prompt).toContain("4 archived");
+    expect(options.prompt).toContain("11 archived");
+    expect(options.prompt).toContain("9 papers");
+    expect(options.prompt).toContain("mean 6.23");
+    expect(options.prompt).toContain("5 pending");
+    expect(options.prompt).toContain("1 with failing checks");
+    expect(options.prompt).not.toContain("0 with conflicts");
+    expect(options.prompt.includes("Project reports: 1")).toBe(kind !== "daily");
+    expect(options.prompt).not.toMatch(/6\.23456|https:|private report|RouterRL|SOAP|piggyback|acme|octocat|Convex/);
+    expect(mail.html).toContain("What to do");
+    expect(mail.text).toContain("WHAT TO DO");
+    for (const part of [mail.html, mail.text]) expect(part).toContain("Check their logs.");
+  });
+
+  it.each([false, true])("withholds comparisons without a reliable baseline (capped=%s)", async (truncated) => {
+    const snapshot = snap({ truncated });
+    snapshot.window.hasPrev = truncated;
+    snapshot.papers.mean = null;
+    snapshot.papers.scored = 0;
+    const write = vi.fn(async (_options: RunActorOpts) => "");
+    await prepareDigest({ kind: "weekly", snapshot }, async () => "English", write);
+    const { prompt } = write.mock.calls[0][0];
+    expect(prompt.includes("incomplete")).toBe(truncated);
+    expect(prompt).not.toMatch(/11 archived|29 read|mean |pull requests|null|undefined/);
+  });
+
+  it("does not ask for advice from an empty window", async () => {
+    const snapshot = snap({
+      archived: { total: 0, prevTotal: null, byType: {} },
+      jobs: { total: 0, errored: 0, prevTotal: null, byType: {} },
+      papers: { count: 0, scored: 0, mean: null, items: [] },
+      articles: { count: 0, items: [] },
+      newsletters: { count: 0, items: [] },
+      suggestions: { approved: 0, pending: 0, rejected: 0 },
+      research: { projects: [], moves: [] },
+    });
+    const write = vi.fn();
+    const mail = await prepareDigest({ kind: "daily", snapshot }, async () => "English", write);
+    expect(write).not.toHaveBeenCalled();
+    expect(mail.html).not.toContain("What to do");
+    expect(mail.html).toContain("Attention Is All You Need");
+  });
+
+  it("sends the same digest without a heading when an agent is busy, silent or fails", async () => {
+    const input = { kind: "monthly" as const, snapshot: snap() };
+    const write = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(" \n  ")
+      .mockRejectedValueOnce(new Error("offline"));
+    for (let i = 0; i < 3; i++) {
+      expect(await prepareDigest(input, async () => "English", write)).toEqual(renderDigest(input));
+    }
+    expect(write).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps a short, escaped note with grouped action lines in both alternatives", () => {
+    const analysis = [
+      "Look at **pending edits**.",
+      "- Review <draft> & notes.",
+      "• Open [the queue](https://example.com/extra).",
+      "Check the result.",
+      "- Read the next paper.",
+      "- Extra line.",
+    ].join("\n");
+    const { html, text } = renderDigest({ kind: "daily", snapshot: snap(), analysis });
+    expect(html.indexOf("What to do")).toBeLessThan(html.indexOf("Attention Is All You Need"));
+    expect(html).toContain("Review &lt;draft&gt; &amp; notes.");
+    expect(html).not.toContain("<draft>");
+    expect(html.match(/<ul\b/g)).toHaveLength(2);
+    expect(html.match(/<li\b/g)).toHaveLength(3);
+    expect(text).toContain("- Review <draft> & notes.");
+    for (const part of [html, text]) {
+      expect(part).toContain("Look at pending edits.");
+      expect(part).toContain("Open the queue.");
+      expect(part).toContain("Read the next paper.");
+      expect(part).not.toMatch(/Extra line|example\.com\/extra/);
+    }
+  });
+});
+
 describe("staying inside the mail size limit", () => {
   const heavy = () => {
     const long = "\uAC00".repeat(600);
@@ -791,6 +1051,50 @@ describe("staying inside the mail size limit", () => {
       prs: Array.from({ length: 60 }, (_, i) => pr({ number: i, author: "dependabot[bot]" })),
     });
     expect(bytes(r)).toBeLessThanOrEqual(MAX_BODY_BYTES);
+  });
+
+  it("keeps the newest reports, advice and study list in a busy monthly mail", () => {
+    const snapshot = heavy();
+    snapshot.research.reports = Array.from({ length: 200 }, (_, i) => ({
+      researchSlug: `project-${i % 8}`,
+      day: `2026-08-${String(Math.floor(i / 8) + 1).padStart(2, "0")}`,
+      author: "agent",
+      body: `Report ${i}. ${"長".repeat(480)}`,
+    }));
+    const r = renderDigest({
+      kind: "monthly",
+      snapshot,
+      prs: Array.from({ length: 60 }, (_, i) => pr({ number: i })),
+      analysis: `- Check the queue.\n- ${"長".repeat(2000)}`,
+    });
+    expect(bytes(r)).toBeLessThanOrEqual(MAX_BODY_BYTES);
+    for (const part of [r.html, r.text]) {
+      expect(part).toContain("Report 199.");
+      expect(part).not.toContain("Report 0.");
+      expect(part).toContain("Check the queue.");
+      expect(part).not.toContain("長".repeat(241));
+      expect(part).toContain("piggyback");
+      const shown = part.match(/Report \d+\./g)?.length ?? 0;
+      expect(part).toContain(`${snapshot.research.reports.length - shown} reports omitted.`);
+      expect(part).toContain("MCP tool list_reports");
+      expect(part).toMatch(/\d+ papers, \d+ articles(?:, \d+ PRs)? more in the app/);
+    }
+  });
+
+  it("points only to list_reports when a weekly email cuts just the reports", () => {
+    const snapshot = snap();
+    snapshot.research.reports = Array.from({ length: 42 }, (_, i) => ({
+      researchSlug: `project-${i % 6}`,
+      day: `2026-08-0${Math.floor(i / 6) + 1}`,
+      author: "agent",
+      body: "長".repeat(420),
+    }));
+    const { html, text } = renderDigest({ kind: "weekly", snapshot });
+    for (const part of [html, text]) {
+      expect(part).toContain("trimmed to fit");
+      expect(part).toMatch(/\d+ reports omitted\..*list_reports/);
+      expect(part).not.toContain("more in the app");
+    }
   });
 
   it("says what it dropped rather than trimming silently", () => {
@@ -857,7 +1161,9 @@ describe("hoisting repeated styles", () => {
   // rule, or a rule no element names, is a silently unstyled mail.
   const classesResolve = (html: string) => {
     const declared = new Set([...html.matchAll(/\.(q[0-9a-z]+)\{/g)].map((m) => m[1]));
-    const used = new Set([...html.matchAll(/ class="(q[0-9a-z]+)"/g)].map((m) => m[1]));
+    const used = new Set(
+      [...html.matchAll(/ class="([^"]*)"/g)].flatMap((m) => m[1].split(" ")).filter((c) => /^q[0-9a-z]+$/.test(c)),
+    );
     return [...used].every((c) => declared.has(c)) && [...declared].every((c) => used.has(c));
   };
 
@@ -871,8 +1177,18 @@ describe("hoisting repeated styles", () => {
   });
 
   it("declares each surviving class exactly once and uses each one", () => {
-    const r = renderDigest({ kind: "weekly", snapshot: snap(), prs: [pr(), pr({ number: 2 })] });
-    expect(classesResolve(r.html)).toBe(true);
+    const { html } = renderDigest({ kind: "weekly", snapshot: snap(), prs: [pr(), pr({ number: 2 })] });
+    const compact = hoistStyles(html);
+    expect(compact).toMatch(/class="dg-col q[0-9a-z]+"/);
+    expect(compact).not.toMatch(/class="[^"]*"[^>]*class=/);
+    expect(classesResolve(compact)).toBe(true);
+  });
+
+  it("keeps existing classes on either side of a repeated style", () => {
+    const style = 'style="padding:14px 32px 0 32px;color:red;"';
+    const compact = hoistStyles(`<td class="first second" ${style}>a</td><td ${style} class="third">b</td>`);
+    expect(compact).toContain('<td class="first second q0">a</td>');
+    expect(compact).toContain('<td class="third q0">b</td>');
   });
 
   it("shrinks the message, which is the only reason to do it", () => {
@@ -917,10 +1233,45 @@ describe("when a digest is due", () => {
     expect(digestsDue(at(2026, 8, 6, 9), 8)[0].periodKey).toBe("2026-08-06");
   });
 
-  // 2026-08-06 is a Thursday; 2026-08-10 is a Monday.
+  // Both dates fall after the monthly catch-up window.
   it("adds the weekly only on the configured weekday", () => {
-    expect(digestsDue(at(2026, 8, 6, 9), 8).map((d) => d.kind)).toEqual(["daily"]);
+    expect(digestsDue(at(2026, 8, 13, 9), 8).map((d) => d.kind)).toEqual(["daily"]);
     expect(digestsDue(at(2026, 8, 10, 9), 8).map((d) => d.kind)).toEqual(["daily", "weekly"]);
+  });
+
+  it("offers all three editions on a Monday the first, starting at the local delivery hour", () => {
+    expect(digestsDue(at(2026, 6, 1, 7), 8)).toEqual([]);
+    const due = digestsDue(at(2026, 6, 1, 8), 8);
+    expect(due.map((d) => d.kind)).toEqual(["daily", "weekly", "monthly"]);
+    expect(due[2]).toEqual({
+      kind: "monthly",
+      periodKey: "2026-05",
+      since: +at(2026, 5, 1, 0),
+      until: +at(2026, 6, 1, 0),
+      prevSince: +at(2026, 4, 1, 0),
+    });
+  });
+
+  it("keeps December's claim and windows unchanged through January 7 only", () => {
+    const monthly = (day: number) => digestsDue(at(2027, 1, day, 13), 8).find((d) => d.kind === "monthly");
+    expect(monthly(1)).toMatchObject({
+      periodKey: "2026-12",
+      since: +at(2026, 12, 1, 0),
+      until: +at(2027, 1, 1, 0),
+      prevSince: +at(2026, 11, 1, 0),
+    });
+    for (let day = 2; day <= 7; day++) expect(monthly(day)).toEqual(monthly(1));
+    expect(monthly(8)).toBeUndefined();
+  });
+
+  it("passes the worker's first and last local dates for a leap month", () => {
+    const due = digestsDue(at(2028, 3, 3, 10), 8).find((d) => d.kind === "monthly")!;
+    expect(snapshotArgs(due)).toEqual({
+      since: +at(2028, 2, 1, 0),
+      until: +at(2028, 3, 1, 0),
+      prevSince: +at(2028, 1, 1, 0),
+      days: { from: "2028-02-01", through: "2028-02-29" },
+    });
   });
 
   it("makes the weekly cover the seven days before today", () => {

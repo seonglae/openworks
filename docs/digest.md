@@ -1,7 +1,8 @@
 # Digest
 
-Get a daily email about your reading, projects and plans. The Monday email
-also has a separate weekly edition with project reports.
+Get a daily email about your reading, projects and plans. You also get
+a weekly edition on Mondays and a monthly edition on the 1st. Both
+include project reports.
 
 ## Turn it on
 
@@ -18,7 +19,29 @@ covers the preceding 24 hours ending at local midnight. On Monday the
 weekly edition covers the preceding seven days. A computer that wakes
 later on the same day can still send that day's mail.
 
+The monthly edition covers the previous calendar month in the worker's
+local time. If the computer is asleep on the 1st, it can catch up through
+the 7th. Each edition arrives separately. When the 1st falls on a Monday,
+you can get all three that morning.
+
 ## What you receive
+
+On a phone, the email fits the screen. On narrow screens, each project's
+phase appears below its title.
+
+**What to do** suggests next steps in the language you chose for agent
+output. The worker gives a signed-in [agent CLI](/docs/agent-clis/) the
+figures from the digest, including how much you read and archived. It
+leaves out titles, links and report text. Each provider gets 30 seconds
+to write the note. If none finishes in time, the worker sends the rest
+of the email. You also get the email without a note when there is no
+activity to summarize or the worker is busy. If you never see the note,
+check that an agent CLI is signed in on the computer that sends the email.
+
+The first reading lists suggest unarchived items from the 30 days before
+the period and anything new since it ended. The **Read** sections show
+items from the period itself. Archive an item in the app to take it off
+the recommendation list.
 
 The digest shows archived items, paper scores, reading recommendations,
 research updates, plans and vocabulary due for study. It includes open
@@ -26,10 +49,28 @@ pull requests when the [GitHub connection](/docs/pull-requests/) is
 available. Gmail hides the end of a message above about 102 KB, so the digest
 keeps itself below that. Long lists and excerpts are shortened to fit.
 
+If there are too many reports, the email keeps the most recent ones.
+To read older reports, ask your agent to use the [MCP](/docs/mcp/)
+tool `list_reports` with the project's slug as `researchSlug`. It returns
+the latest 30 reports by default. Ask for a larger `limit` to see more.
+
+**Study today** shows up to four cards. Open [Vocab](/docs/everyday/#vocab)
+to review the rest. Long study and recommendation lists do not trigger
+a read limit warning.
+
+If the email says **Some entries are missing**, check the app for
+reading and plans. Use `list_reports` for missing project reports.
+The worker checks reading and archive totals separately for a busy period.
+If the check succeeds, the agent can still compare those totals with
+the previous period.
+If it fails, the email warns you that those totals may be incomplete.
+
 ## If a message is missing
 
 Check the main worker log and the latest rows from `digest:recentSends`
-in Convex. Each daily date and weekly period has its own claim.
+in Convex. Each day, week and month has its own claim. For the monthly
+edition, look for `kind` set to `monthly` and the month covered in
+`periodKey`. For example, the email due on January 1, 2027 uses `2026-12`.
 
 - If Convex cannot be reached, the worker checks again on its next sweep.
 - A claim without `attemptedAt` or `sentAt` means preparation is still

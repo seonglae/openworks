@@ -7,6 +7,7 @@ import {
   AUTHOR_TYPES,
   CONNECTOR_AUTHS,
   CONNECTOR_STATUSES,
+  DIGEST_KINDS,
   ENTITY_TYPES,
   EXPERIMENT_STATUSES,
   JOB_STATUSES,
@@ -366,6 +367,7 @@ export default defineSchema({
     .index("by_type_createdAt", ["type", "createdAt"])
     .index("by_type_archived_createdAt", ["type", "archived", "createdAt"])
     .index("by_cardQueue", ["type", "archived", "status", "cardPending", "createdAt"])
+    .index("by_archived_archivedAt", ["archived", "archivedAt"])
     .index("by_type_archived_archivedAt", ["type", "archived", "archivedAt"])
     // Insight harvest queue (insights.listHarvestable). Every column of the
     // predicate is in the key, including `insightsHarvestedAt: undefined`, so
@@ -539,6 +541,7 @@ export default defineSchema({
     embeddedAt: v.optional(v.number()),
   })
     .index("by_plan_date_order", ["planSlug", "date", "order"])
+    .index("by_date", ["date"])
     .index("by_plan_kind", ["planSlug", "kind"])
     .index("by_embedded", ["embeddedAt"])
     .vectorIndex("by_embedding", { vectorField: "embedding", dimensions: 384 }),
@@ -647,6 +650,7 @@ export default defineSchema({
     artifactRef: v.optional(v.string()),
     actor: v.optional(v.string()),
   })
+    .index("by_at", ["at"])
     .index("by_research_at", ["researchSlug", "at"])
     .index("by_research_state", ["researchSlug", "state"]),
 
@@ -1131,8 +1135,8 @@ export default defineSchema({
     claimedBy: v.optional(v.string()),
     claimBoot: v.optional(v.string()),
     attemptedAt: v.optional(v.number()),
-    kind: v.union(v.literal("daily"), v.literal("weekly")),
-    // Local calendar day (YYYY-MM-DD) for daily, ISO week (YYYY-Www) for weekly.
+    kind: literals(DIGEST_KINDS),
+    // Local delivery day, ISO week, or the month covered (YYYY-MM) for all catch-up attempts.
     periodKey: v.string(),
     claimedAt: v.number(),
     sentAt: v.optional(v.number()),

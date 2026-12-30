@@ -34,6 +34,9 @@ export const EXPERIMENT_STATUS_DEFAULT: ExperimentStatus = "planned";
 export const RESEARCH_KINDS = ["own", "review"] as const;
 export type ResearchKind = (typeof RESEARCH_KINDS)[number];
 
+export const DIGEST_KINDS = ["daily", "weekly", "monthly"] as const;
+export type DigestKind = (typeof DIGEST_KINDS)[number];
+
 export const JOB_TYPES = ["newsletter", "paper", "article", "pr-fix"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 

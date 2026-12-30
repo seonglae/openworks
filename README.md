@@ -115,7 +115,7 @@ processes that spend your agent quota stay where your logins already are.
 | Feed                | the app's first screen, on the web and the iPhone: one summarized item at a time, with its suggested Notion edits to apply or turn down                                                     |
 | Intake              | newsletters, arXiv papers, articles and RSS distilled and scored, so the queue is triage rather than reading                                                                                |
 | Pull requests       | open PRs across your accounts and orgs in one queue                                                                                                                                         |
-| Digest              | a daily or weekly email of what moved, what was cleared, and what is due                                                                                                                    |
+| Digest              | daily, weekly and monthly emails of what moved, what was cleared, and what is due                                                                                                           |
 
 ### Intake
 
@@ -125,11 +125,13 @@ Run `pnpm cli:install` once, then [capture from any folder](docs/intake.md#captu
 
 ### The digest
 
-A daily and a weekly mail: what you archived, the papers you scored, what to read next
-out of the backlog, where each project sits in the state machine, your open PRs, and a
-few words to study. Styled inline rather than through a stylesheet, because most mail
-clients drop `<style>` blocks, and trimmed to a 72KB body, which is what fits under
-Gmail's 102KB clipping threshold once both MIME parts are base64.
+The [digest](docs/digest.md) arrives daily, with separate editions on Mondays and
+on the 1st of each month. It shows what you archived, the papers you scored, what
+to read next, where each project stands, your open PRs and a few words to study.
+An available agent can suggest next steps from the same figures.
+
+The layout fits a phone screen even when a mail client drops `<style>` blocks.
+The digest trims long lists to fit a 72 KB body so Gmail can show the whole email.
 
 ## Requirements
 
