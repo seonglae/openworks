@@ -21,7 +21,7 @@
     "@tailwindcss/typography": "^0.5.19",
     "@xyflow/react": "^12.12.1",
     "@openworks/workflow": "workspace:*",
-    "convex": "^1.42.3",
+    "convex": "^1.48.0",
     "katex": "^0.18.2",
     "lucide-react": "^0.563.0",
     "react": "^19.2.0",
@@ -40,6 +40,6 @@
     "@vitejs/plugin-react": "^5.2.0",
     "tailwindcss": "^4.1.18",
     "typescript": "~5.9.3",
-    "vite": "^8.0.16"
+    "vite": "^8.4.2"
   }
 }

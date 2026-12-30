@@ -39,17 +39,17 @@
   },
   "homepage": "https://github.com/seonglae/openworks#readme",
   "dependencies": {
-    "@anthropic-ai/claude-code": "^2.1.163",
+    "@anthropic-ai/claude-code": "^2.1.251",
     "@huggingface/transformers": "^4.2.0",
-    "@modelcontextprotocol/sdk": "^1.31.0",
+    "@modelcontextprotocol/sdk": "^1.32.0",
     "@openworks/core": "workspace:*",
     "@openworks/domain": "workspace:*",
     "@openworks/node": "workspace:*",
     "@openworks/workflow": "workspace:*",
-    "convex": "^1.32.0",
+    "convex": "^1.48.0",
     "onnxruntime-common": "1.24.3",
     "web-push": "^3.6.7",
-    "zod": "^4.4.3"
+    "zod": "^4.6.6"
   },
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",
@@ -58,12 +58,12 @@
     "@testing-library/react": "^16.3.2",
     "@types/node": "^25.7.0",
     "@types/web-push": "^3.6.4",
-    "@vitest/coverage-v8": "^4.1.11",
+    "@vitest/coverage-v8": "^4.1.12",
     "convex-test": "^0.0.54",
-    "happy-dom": "^20.11.1",
+    "happy-dom": "^21.0.4",
     "prettier": "^3.8.2",
     "tsx": "^4.21.0",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }

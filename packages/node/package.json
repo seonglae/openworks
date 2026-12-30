@@ -9,7 +9,7 @@
   "dependencies": {
     "@openworks/core": "workspace:*",
     "@openworks/domain": "workspace:*",
-    "convex": "^1.32.0"
+    "convex": "^1.48.0"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json"
