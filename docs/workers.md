@@ -9,7 +9,8 @@ pnpm agent-worker
 
 The first handles intake, chat replies, pull request fixes, workflows, local
 connectors and the [digest](/docs/digest/). It shares five slots across jobs,
-chats, diet analysis and enrichment work. The second handles
+chats, [newsletter checks](/docs/intake/#newsletters-from-gmail), diet
+analysis and enrichment work. The second handles
 [agent subscriptions](/docs/agents/) and research phase inference. A
 subscription can also start a workflow.
 

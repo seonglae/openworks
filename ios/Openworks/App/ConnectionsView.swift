@@ -58,6 +58,15 @@ final class ConnectionsModel: ObservableObject {
 
     func of(_ key: String) -> [[String: Any]] { rows.filter { ($0["type"] as? String) == key } }
 
+    var newsletterSenders: [String] {
+        (settings["newsletterIntake"] as? [[String: Any]] ?? []).compactMap { $0["sender"] as? String }
+    }
+
+    func setNewsletterSender(_ sender: String, enabled: Bool) async throws {
+        try await ConvexHTTP.mutation("settings:setNewsletterSender", args: ["sender": sender, "enabled": enabled])
+        await load()
+    }
+
     func state(_ type: ConnectorType) -> (label: String, color: Color) {
         let on = Theme.success, off = Theme.secondary
         if type.auth.contains("none") { return (UIText.t("항상 켜짐", "Always on"), on) }
@@ -199,7 +208,29 @@ struct ConnectorCard: View {
         switch type.key {
         case "notion": NotionConnect(model: model, state: model.state(type))
         case "obsidian": ObsidianConnect(model: model)
-        case "gmail": CliConnect(cli: "gws", model: model)
+        case "gmail":
+            CliConnect(cli: "gws", model: model)
+            if accessibilityScope != "output" {
+                Text(UIText.t("뉴스레터 발신자", "Newsletter sender")).themeText(.meta, design: .monospaced)
+                Field(placeholder: "editor@example.org", action: UIText.t("발신자 추가", "Add sender")) { sender in
+                    try await model.setNewsletterSender(sender, enabled: true)
+                }
+                Text(UIText.t("추가한 발신자의 새 메일 중 읽지 않은 뉴스레터만 자동으로 목록에 추가하고 읽음으로 표시해요.",
+                              "An agent checks new unread mail from each address you add. Only newsletter editions join the queue and get marked as read."))
+                    .themeText(.meta).foregroundStyle(Theme.secondary)
+                ForEach(model.newsletterSenders, id: \.self) { sender in
+                    HStack {
+                        Text(sender).themeText(.meta, design: .monospaced)
+                        Spacer()
+                        Button(UIText.t("삭제", "Remove"), role: .destructive) {
+                            Task {
+                                do { try await model.setNewsletterSender(sender, enabled: false) }
+                                catch { model.error = UIText.failure(error) }
+                            }
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
         case "github": CliConnect(cli: "gh", model: model)
         case "iphone":
             Text(UIText.t("이 iPhone의 서비스 키로 연결합니다.",

@@ -67,6 +67,8 @@ See [Auth and sharing](/docs/auth/).
 
 Open Settings to connect Gmail, GitHub, Notion or Obsidian. The worker
 checks Gmail and GitHub sign-in through the `gws` and `gh` commands.
+To [queue unread newsletters automatically](/docs/intake/#newsletters-from-gmail),
+add each sender's address under **Gmail** in **Input**.
 For Obsidian, choose a vault folder on the worker's machine. The worker
 checks for `.obsidian/` before a [workflow](/docs/workflows/) can read or write
 notes there.

@@ -78,6 +78,11 @@ what to do in your display language.
 - If you leave a reading list before its total loads, the app checks
   the count again when you return. If the count fails to load, pull
   down to try again.
+- To [queue unread newsletters automatically](/docs/intake/#newsletters-from-gmail),
+  open **Settings**, then **Where content comes in and goes**. Under
+  **Input**, tap **Gmail** to add or remove senders. The web app and
+  iPhone share this list. To choose messages yourself, open **Mailbox**
+  under **More**. You can do this without adding a sender.
 - Open a summary to read formulas in the text. Equations on a line of
   their own have more room. Headings scroll away as you read. Under
   **Prior work**, each citation has its explanation below it.

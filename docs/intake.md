@@ -9,6 +9,42 @@ a paper is recognised by itself, and several links at once make one item each.
 You can also [use a terminal](#capture-from-a-terminal), the
 [iPhone app](/docs/iphone/) or [a shortcut](/docs/iphone/#screenshots-from-a-shortcut).
 
+## Newsletters from Gmail
+
+Automatic intake is off until you add a sender.
+
+1. Run `gws auth login` on the computer running the [main worker](/docs/workers/).
+   Give it permission to read mail and mark it as read. If you run workers
+   on two computers, use the same Gmail account on both.
+2. In **Settings**, open **Gmail** under **Connections**, **Input**.
+   Choose **Check** to confirm the connection.
+3. For automatic intake, enter the email address from the newsletter's
+   **From** line, without the name. Choose **Add sender**. Repeat for each
+   address.
+
+To choose messages yourself, open **Mailbox** in **Newsletter** on the web
+or under **More** on iPhone. It shows up to 50 unread messages. With no
+senders saved, it searches Gmail for `newsletter` or `unsubscribe`. If you
+add senders, it shows only mail from those addresses, including older issues.
+Opening the list leaves messages unread. Choose **read & process** to add
+one to your queue and mark it as read.
+
+With automatic intake on, the worker checks Gmail when it starts and every
+ten minutes. It looks for unread mail that arrived after you added each
+sender. An agent uses the sender, subject and Gmail preview to decide
+whether a message is an edition.
+The worker adds each edition to **Newsletter**, then marks it as read.
+It leaves other messages, such as surveys and offers, unread.
+
+If the agent cannot decide, the worker waits an hour before trying that
+message again. Later mail from that sender waits too, even if you run
+workers on two computers. Mail from other senders can still go through.
+If an issue is missing, check the address, the Gmail connection and the
+worker log. You can also paste the newsletter text into **Add** on the web.
+
+Choose **Remove** beside an address to stop checking it. Removing the last
+address turns automatic intake off. Jobs already in your queue stay there.
+
 ## Capture from a terminal
 
 After [setup](/docs/getting-started/), run `pnpm cli:install` in the Openworks
@@ -91,7 +127,7 @@ See [Workers](/docs/workers/) for what happens if a computer goes to sleep.
 
 | Type         | Source                                              | What you get                                               |
 | ------------ | --------------------------------------------------- | ---------------------------------------------------------- |
-| `newsletter` | Link, text, screenshot or a message from Mailbox    | Summaries of individual entries and possible edits         |
+| `newsletter` | Link, text, screenshot or a message from Gmail      | Summaries of individual entries and possible edits         |
 | `paper`      | Paper link, DOI, title, pasted text or a screenshot | A summary, scores and links to related work when available |
 | `article`    | Link, text, screenshot or a feed                    | A summary, category and scores                             |
 | `insight`    | A quote, a note or a screenshot                     | Its own entry in [Insights](/docs/everyday/#insights)      |

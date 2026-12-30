@@ -59,6 +59,42 @@ function watchFeedEnd() {
 describe("app shell", () => {
   const issue = { _id: "j1", type: "newsletter", title: "Chosen issue", status: "suggested", createdAt: 1 };
 
+  it("adds and removes newsletter senders under Gmail in Settings", async () => {
+    const settings = { tabs: [], onboarding: { doneAt: 1 } };
+    convex.queries.set("settings:get", settings);
+    const view = render(<App />);
+    fireEvent.click(screen.getByTitle("Settings"));
+    fireEvent.click(screen.getAllByText("Gmail")[0]);
+    expect(screen.getByText(/Automatic intake is off/)).toBeVisible();
+    const field = screen.getByRole("textbox", { name: "Newsletter sender" });
+    const add = screen.getByRole("button", { name: "Add sender" });
+    fireEvent.change(field, { target: { value: "from:example.org" } });
+    fireEvent.click(add);
+    expect(await screen.findByText(/Enter one email address/)).toBeVisible();
+    fireEvent.change(field, { target: { value: " News@Example.org " } });
+    await act(async () => {
+      fireEvent.click(add);
+    });
+    const sender = "news@example.org";
+    expect(convex.mutate).toHaveBeenLastCalledWith({ sender, enabled: true });
+    expect(field).toHaveValue("");
+
+    convex.queries.set("settings:get", { ...settings, newsletterIntake: [{ sender, since: 100 }] });
+    view.rerender(<App />);
+    expect(screen.getByText(sender)).toBeVisible();
+    expect(screen.queryByText(/Automatic intake is off/)).toBeNull();
+    const remove = screen.getByRole("button", { name: "Remove " + sender });
+    convex.mutate.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(remove);
+    expect(await screen.findByRole("alert")).toHaveTextContent(/Could not remove/);
+    expect(screen.getByText(sender)).toBeVisible();
+    await act(async () => {
+      fireEvent.click(remove);
+    });
+    expect(convex.mutate).toHaveBeenLastCalledWith({ sender, enabled: false });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("offers every section in Settings and saves Feed and Usage in the chosen order", () => {
     const modes = [...MODES].reverse();
     let tabs = modes.map(({ key }) => ({ key, enabled: key !== "usage" }));

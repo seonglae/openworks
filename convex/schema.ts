@@ -69,6 +69,16 @@ export default defineSchema({
         lastVerifiedAt: v.optional(v.number()),
       }),
     ),
+    newsletterIntake: v.optional(
+      v.array(
+        v.object({
+          sender: v.string(),
+          since: v.number(),
+          lastId: v.optional(v.string()),
+          retry: v.optional(v.object({ id: v.string(), until: v.number() })),
+        }),
+      ),
+    ),
     // What the owner said comes in and goes out, asked first on a fresh
     // deployment; `doneAt` unset is what shows the onboarding.
     onboarding: v.optional(

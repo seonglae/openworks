@@ -5,6 +5,7 @@ import { preparePullRequest, prRoot } from "./pr-fix.mts";
 import { createWorkerQueues, createConvexRun } from "./worker-queues.mts";
 import { processJob } from "./job-worker.mts";
 import { writePaperCard } from "./paper-card.mts";
+import { createMailbox } from "./mailbox.mts";
 import { sendPeriod } from "./digest-send.mts";
 import { readOutlookEvents } from "./outlook.mts";
 import { execFile, execFileSync } from "child_process";
@@ -59,7 +60,8 @@ function freeSlots() {
     activeVocab.size -
     activeInsights.size -
     activePaperLinks.size -
-    Number(harvestRunning)
+    Number(harvestRunning) -
+    Number(mailbox.running)
   );
 }
 
@@ -1728,6 +1730,15 @@ async function handleSetup(pendingKnown = false) {
   }
 }
 
+const mailbox = createMailbox({
+  convex: convexFetch,
+  freeSlots,
+  stopping,
+  signal: background.signal,
+  wake: wakeQueues,
+});
+const { pollNewsletterIntake } = mailbox;
+
 async function handleMailbox() {
   const raw = await convexRun("mailbox:getPendingRequest", JSON.stringify(workerOwner));
   if (!raw || raw === "null") return;
@@ -1743,56 +1754,9 @@ async function handleMailbox() {
   if (!claimed || claimed === "null") return;
 
   if (req.kind === "list") {
-    const q =
-      req.query || "is:unread (from:news@alphasignal.ai OR from:dan@tldrnewsletter.com OR alphaxiv OR alphasignal)";
     try {
       const t0 = Date.now();
-      const params = JSON.stringify({ userId: "me", q, maxResults: 50 });
-      const { stdout: listOut } = await execAsync(
-        "gws",
-        ["gmail", "users", "messages", "list", "--params", params, "--format", "json"],
-        {
-          timeout: 30_000,
-          encoding: "utf8",
-        },
-      );
-      const list = JSON.parse(listOut);
-      const ids = (list.messages || []).map((m: { id: string }) => m.id) as string[];
-      // Was: one execFileSync per id sequentially — N gws spawns back-to-back
-      // ran 5–20s for 5–10 unread. Now we kick all gets off in parallel via
-      // execFile + Promise.all. gws spawn cost is the real bottleneck so any
-      // overlap helps; gmail API itself handles concurrent reads fine.
-      const getOne = (id: string) =>
-        new Promise<{ id: string; from: string; subject: string; date: string }>((resolve) => {
-          execFile(
-            "gws",
-            [
-              "gmail",
-              "users",
-              "messages",
-              "get",
-              "--params",
-              JSON.stringify({ userId: "me", id, format: "metadata" }),
-              "--format",
-              "json",
-            ],
-            { timeout: 10_000, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
-            (err, stdout) => {
-              if (err) {
-                resolve({ id, from: "", subject: `(fetch failed: ${err.message.slice(0, 60)})`, date: "" });
-                return;
-              }
-              try {
-                const md = JSON.parse(stdout) as { payload?: { headers?: { name: string; value: string }[] } };
-                const hdrs = Object.fromEntries((md.payload?.headers ?? []).map((h) => [h.name, h.value]));
-                resolve({ id, from: hdrs.From ?? "", subject: hdrs.Subject ?? "", date: hdrs.Date ?? "" });
-              } catch (e) {
-                resolve({ id, from: "", subject: `(parse failed: ${(e as Error).message?.slice(0, 60)})`, date: "" });
-              }
-            },
-          );
-        });
-      const entries = await Promise.all(ids.map(getOne));
+      const entries = await mailbox.list(req.query);
       await convexRun(
         "mailbox:completeRequest",
         JSON.stringify({ id: req._id, ...workerOwner, status: "done", result: JSON.stringify(entries) }),
@@ -1807,20 +1771,7 @@ async function handleMailbox() {
     }
   } else if (req.kind === "markRead" && req.emailId) {
     try {
-      await execAsync(
-        "gws",
-        [
-          "gmail",
-          "users",
-          "messages",
-          "batchModify",
-          "--json",
-          JSON.stringify({ ids: [req.emailId], removeLabelIds: ["UNREAD"] }),
-          "--params",
-          JSON.stringify({ userId: "me" }),
-        ],
-        { timeout: 15_000, encoding: "utf8" },
-      );
+      await mailbox.markRead(req.emailId);
       await convexRun("mailbox:completeRequest", JSON.stringify({ id: req._id, ...workerOwner, status: "done" }));
       console.log(`[mailbox] markRead ${req.emailId}`);
     } catch (e) {
@@ -2483,6 +2434,7 @@ async function sweep() {
   runWatches();
   void runWatch(pollStuck);
   void runWatch(pollDigest);
+  void runWatch(pollNewsletterIntake);
 }
 
 console.log(`[worker] provider=${PROVIDER}, max ${MAX_WORKERS}, machine=${MACHINE_ID}`);
@@ -2534,7 +2486,10 @@ if (watcher.live) {
   runWatches();
   setInterval(runWatches, POLL_INTERVAL);
 }
-if (announced) void runWatch(pollStuck);
+if (announced) {
+  void runWatch(pollStuck);
+  void runWatch(pollNewsletterIntake);
+}
 setInterval(() => void sweep(), SWEEP_INTERVAL);
 
 function shutdown(signal: NodeJS.Signals) {
@@ -2550,7 +2505,8 @@ function shutdown(signal: NodeJS.Signals) {
       !activeVocab.size &&
       !activePaperLinks.size &&
       !activeInsights.size &&
-      !harvestRunning
+      !harvestRunning &&
+      !mailbox.running
     )
       process.exit(0);
   }, 250);

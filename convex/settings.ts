@@ -2,7 +2,7 @@
 // deployment per user. UI calls `get` to render; mutations upsert the
 // single "default" row.
 
-import { asUiLanguage } from "@openworks/domain";
+import { afterNewsletterCursor, asUiLanguage, normalizeNewsletterSender } from "@openworks/domain";
 import { v } from "convex/values";
 import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
@@ -86,7 +86,13 @@ export const get = query({
     await requireOwner(ctx, args.serviceKey);
     const row = await getOrInit(ctx);
     if (row) {
-      return { ...row, language: row.language ?? "en", uiLanguage: asUiLanguage(row.uiLanguage), ...tabSettings(row) };
+      return {
+        ...row,
+        language: row.language ?? "en",
+        uiLanguage: asUiLanguage(row.uiLanguage),
+        newsletterIntake: row.newsletterIntake ?? [],
+        ...tabSettings(row),
+      };
     }
     // Inline default so the UI never sees null while it waits for first write.
     // Carries the same optional integration keys as the stored row: without
@@ -102,6 +108,7 @@ export const get = query({
       updatedAt: 0,
       github: undefined,
       google: undefined,
+      newsletterIntake: [],
       onboarding: undefined,
     };
   },
@@ -238,6 +245,52 @@ export const setGoogle = mutation({
       slug: DEFAULT_SLUG,
       tabs: defaultTabs(),
       ...patch,
+    });
+  },
+});
+
+// Edit one address at a time so a settings screen cannot overwrite progress
+// made by a worker or a change from another device.
+export const setNewsletterSender = mutation({
+  args: { sender: v.string(), enabled: v.boolean(), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const sender = normalizeNewsletterSender(args.sender);
+    if (!sender) throw new Error("Enter one email address without a display name.");
+    const row = await getOrInit(ctx);
+    const current = row?.newsletterIntake ?? [];
+    if (current.some((entry) => entry.sender === sender) === args.enabled) return;
+    const now = Date.now();
+    const newsletterIntake = args.enabled
+      ? [...current, { sender, since: now }]
+      : current.filter((entry) => entry.sender !== sender);
+    const patch = { newsletterIntake, updatedAt: now };
+    if (row) await ctx.db.patch(row._id, patch);
+    else await ctx.db.insert("appSettings", { slug: DEFAULT_SLUG, tabs: defaultTabs(), ...patch });
+  },
+});
+
+export const advanceNewsletterIntake = mutation({
+  args: {
+    sender: v.string(),
+    since: v.number(),
+    id: v.string(),
+    defer: v.optional(v.boolean()),
+    serviceKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const row = await getOrInit(ctx);
+    const cursor = row?.newsletterIntake?.find((entry) => entry.sender === args.sender);
+    if (!row?.newsletterIntake || !cursor || !afterNewsletterCursor(cursor, args.since, args.id)) return;
+    const now = Date.now();
+    // Share a failed check across restarts and computers without skipping it.
+    const next = args.defer
+      ? { ...cursor, retry: { id: args.id, until: now + 60 * 60_000 } }
+      : { sender: args.sender, since: args.since, lastId: args.id };
+    await ctx.db.patch(row._id, {
+      newsletterIntake: row.newsletterIntake.map((entry) => (entry === cursor ? next : entry)),
+      updatedAt: now,
     });
   },
 });

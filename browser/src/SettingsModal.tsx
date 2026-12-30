@@ -83,7 +83,8 @@ const TAB_META: Record<TabKey, TabMeta> = {
       { label: "Agent CLI", detail: "codex, antigravity or claude on PATH. One is enough." },
       {
         label: "Mailbox fetch (optional)",
-        detail: "gws CLI authed to your Gmail to pull unread newsletters straight into the queue.",
+        detail:
+          "Sign in to Gmail with gws to use Mailbox. For automatic intake, add senders under Connections → Input → Gmail.",
       },
       { label: "Notion (optional)", detail: "Connect Notion under Connections for the suggestion-drop step." },
     ],

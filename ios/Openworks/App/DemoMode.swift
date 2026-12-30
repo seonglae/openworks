@@ -182,6 +182,14 @@ private final class DemoFixtures {
         case "settings:get": return settings
         case "settings:setUiLanguage": settings["uiLanguage"] = args["uiLanguage"]; return NSNull()
         case "settings:setLanguage": settings["language"] = args["language"]; return NSNull()
+        case "settings:setNewsletterSender":
+            guard let sender = (args["sender"] as? String)?.lowercased(), sender.contains("@"),
+                  let enabled = args["enabled"] as? Bool else { throw ConvexError.shape }
+            var senders = settings["newsletterIntake"] as? [[String: Any]] ?? []
+            senders.removeAll { ($0["sender"] as? String) == sender }
+            if enabled { senders.append(["sender": sender, "since": now]) }
+            settings["newsletterIntake"] = senders
+            return NSNull()
         case "settings:setIphoneTab":
             guard let key = args["key"] as? String, AppTabsCatalog.modes.contains(key),
                   let enabled = args["enabled"] as? Bool else { throw ConvexError.shape }

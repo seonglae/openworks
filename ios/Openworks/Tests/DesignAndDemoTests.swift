@@ -423,6 +423,17 @@ final class DesignAndDemoTests: XCTestCase {
         }
     }
 
+    func testNewsletterSendersInGmailSettings() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = ConnectionsModel()
+        await model.load()
+        XCTAssertTrue(model.newsletterSenders.isEmpty)
+        try await model.setNewsletterSender("Daily@example.org", enabled: true)
+        XCTAssertEqual(model.newsletterSenders, ["daily@example.org"])
+        try await model.setNewsletterSender("daily@example.org", enabled: false)
+        XCTAssertTrue(model.newsletterSenders.isEmpty)
+    }
+
     func testPhoneTabSwitchesSurviveReloadAndLeaveWebTabsAlone() async throws {
         guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
         let shell = Shell()

@@ -1,7 +1,13 @@
 import { useAction, useMutation, useQuery } from "convex/react";
 import { Check, Loader2, Plug, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { connectorsFor, type ConnectorDirection, type ConnectorType, type UiLanguage } from "@openworks/domain";
+import {
+  connectorsFor,
+  normalizeNewsletterSender,
+  type ConnectorDirection,
+  type ConnectorType,
+  type UiLanguage,
+} from "@openworks/domain";
 import { api } from "../../convex/_generated/api";
 import { ConnectorIcon } from "./ConnectorIcons";
 
@@ -24,6 +30,14 @@ const WORDS = {
     check: "확인",
     install: "설치",
     ghLogin: "GitHub 로그인",
+    sender: "뉴스레터 발신자",
+    addSender: "발신자 추가",
+    removeSender: "삭제",
+    intakeOff: "자동 수집이 꺼져 있어요.",
+    intakeHint:
+      "추가한 발신자에게서 새로 온 메일 중 읽지 않은 메일을 에이전트가 확인해요. 뉴스레터만 목록에 추가하고 읽음으로 표시해요.",
+    invalidSender: "이름 없이 이메일 주소 하나만 입력하세요.",
+    removeFailed: "발신자를 삭제하지 못했어요. 다시 시도하세요.",
     alwaysOn: "항상 켜짐",
     connected: "연결됨",
     connectOnly: "연결됨 · 읽기/쓰기 준비 중",
@@ -51,6 +65,14 @@ const WORDS = {
     check: "Check",
     install: "Install",
     ghLogin: "Sign in to GitHub",
+    sender: "Newsletter sender",
+    addSender: "Add sender",
+    removeSender: "Remove",
+    intakeOff: "Automatic intake is off.",
+    intakeHint:
+      "An agent checks new unread mail from each address you add. Only newsletter editions join the queue and get marked as read.",
+    invalidSender: "Enter one email address without a display name.",
+    removeFailed: "Could not remove this sender. Try again.",
     alwaysOn: "Always on",
     connected: "Connected",
     connectOnly: "Connected · read and write coming",
@@ -83,11 +105,13 @@ const button =
   "mono text-[11px] rounded-full px-2.5 py-1 border border-ink/15 text-ink-2 hover:text-ink hover:border-ink/30 disabled:text-ink-4 flex items-center gap-1";
 
 function Field({
+  label,
   placeholder,
   action,
   onSubmit,
   secret,
 }: {
+  label?: string;
   placeholder: string;
   action: string;
   onSubmit: (value: string) => Promise<unknown>;
@@ -113,6 +137,7 @@ function Field({
     <div className="space-y-1">
       <div className="flex items-center gap-2">
         <input
+          aria-label={label}
           type={secret ? "password" : "text"}
           value={value}
           placeholder={placeholder}
@@ -219,6 +244,49 @@ function ObsidianConnect({ lang }: { lang: UiLanguage }) {
       <Labelled label="Vault folder" hint={t.vaultHint}>
         <Field placeholder="~/Documents/Vault" action={t.connect} onSubmit={(vaultPath) => add({ vaultPath })} />
       </Labelled>
+    </div>
+  );
+}
+
+function NewsletterSenders({ lang }: { lang: UiLanguage }) {
+  const t = WORDS[lang];
+  const settings = useQuery(api.settings.get, {});
+  const save = useMutation(api.settings.setNewsletterSender);
+  const [failed, setFailed] = useState(false);
+  if (!settings) return null;
+  const senders = settings.newsletterIntake ?? [];
+  const add = async (input: string) => {
+    setFailed(false);
+    const sender = normalizeNewsletterSender(input);
+    if (!sender) throw new Error(t.invalidSender);
+    await save({ sender, enabled: true });
+  };
+  const remove = async (sender: string) => {
+    setFailed(false);
+    try {
+      await save({ sender, enabled: false });
+    } catch {
+      setFailed(true);
+    }
+  };
+  return (
+    <div className="space-y-2 pt-2">
+      <Labelled label={t.sender} hint={senders.length ? t.intakeHint : t.intakeOff + " " + t.intakeHint}>
+        <Field label={t.sender} placeholder="editor@example.org" action={t.addSender} onSubmit={add} />
+      </Labelled>
+      {senders.map(({ sender }) => (
+        <div key={sender} className="flex items-center justify-between gap-2">
+          <span className="mono text-[12px] text-ink-2 break-all">{sender}</span>
+          <button className={button} onClick={() => void remove(sender)} aria-label={t.removeSender + " " + sender}>
+            <Trash2 size={11} /> {t.removeSender}
+          </button>
+        </div>
+      ))}
+      {failed && (
+        <div role="alert" className="text-[12px] text-red-600 dark:text-red-400">
+          {t.removeFailed}
+        </div>
+      )}
     </div>
   );
 }
@@ -330,11 +398,13 @@ export function ConnectorCard({
   type,
   lang,
   returnTo,
+  direction,
   open: initiallyOpen = false,
 }: {
   type: ConnectorType;
   lang: UiLanguage;
   returnTo: string;
+  direction?: ConnectorDirection;
   open?: boolean;
 }) {
   const [open, setOpen] = useState(initiallyOpen);
@@ -345,7 +415,10 @@ export function ConnectorCard({
     ) : type.key === "obsidian" ? (
       <ObsidianConnect lang={lang} />
     ) : type.key === "gmail" ? (
-      <CliConnect cli="gws" lang={lang} />
+      <>
+        <CliConnect cli="gws" lang={lang} />
+        {direction !== "output" && <NewsletterSenders lang={lang} />}
+      </>
     ) : type.key === "github" ? (
       <CliConnect cli="gh" lang={lang} />
     ) : type.key === "iphone" ? (
@@ -377,7 +450,7 @@ export function ConnectionsSection({ lang }: { lang: UiLanguage }) {
     <div className="space-y-2">
       <div className="mono text-[11px] uppercase tracking-wider text-ink-4">{title}</div>
       {connectorsFor(direction).map((t) => (
-        <ConnectorCard key={`${direction}:${t.key}`} type={t} lang={lang} returnTo={returnTo} />
+        <ConnectorCard key={`${direction}:${t.key}`} type={t} lang={lang} returnTo={returnTo} direction={direction} />
       ))}
     </div>
   );
