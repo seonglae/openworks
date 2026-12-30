@@ -61,14 +61,17 @@ enum UIText {
         }
     }
 
+    static func hiddenTabs(in settings: [String: Any]) -> Set<String> {
+        Set(settings["iphoneHiddenTabs"] as? [String] ?? [])
+    }
+
     static func shellState() async -> (hidden: Set<String>, onboarding: Bool)? {
         guard let s = try? await ConvexHTTP.query("settings:get", args: [:]) as? [String: Any] else { return nil }
         await MainActor.run {
             if let lang = s["uiLanguage"] as? String { UserDefaults.standard.set(lang, forKey: storageKey) }
         }
-        let hidden = (s["tabs"] as? [[String: Any]] ?? []).filter { ($0["enabled"] as? Bool) == false }.compactMap { $0["key"] as? String }
         let open = (s["onboarding"] as? [String: Any])?["doneAt"] == nil
-        return (Set(hidden), open)
+        return (hiddenTabs(in: s), open)
     }
 
     static func push(_ lang: String) async {

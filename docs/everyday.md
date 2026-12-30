@@ -110,7 +110,11 @@ stays `pending`, check the main worker. Hover over an entry to delete it.
 
 See web visits, time by tab, daily totals in UTC and moves between tabs.
 The app records them in your own deployment and sends them nowhere else.
-You cannot hide this tab in the web app yet. Choose **7d**, **30d** (default) or **90d**. Visible browser time can
+To hide **Usage** or show it again, use the **Usage** switch in **Settings**.
+The [iPhone app](/docs/iphone/#find-your-work) has its own switch.
+Hiding the tab does not stop recording.
+
+Choose **7d**, **30d** (default) or **90d**. Visible browser time can
 count even when you are idle. If you only used the app locally, choose
 **without dev** to include local sessions in the overview. This switch
 does not filter the moves chart. The overview counts up to 2,000 recent

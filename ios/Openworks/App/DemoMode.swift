@@ -88,6 +88,7 @@ private final class DemoFixtures {
         }
         settings = ["language": "en", "uiLanguage": UIText.lang,
                     "tabs": AppTabsCatalog.modes.map { ["key": $0, "enabled": true] as [String: Any] },
+                    "iphoneHiddenTabs": [String](),
                     "onboarding": ["doneAt": now, "inputs": ["links"], "outputs": ["notion"]],
                     "github": ["loggedIn": false], "google": ["loggedIn": false]]
         connectors = [["_id": "sample-notion", "type": "notion", "name": "Study notebook", "auth": "token", "status": "connected", "config": ["rootPageId": "sample-page"]]]
@@ -173,7 +174,13 @@ private final class DemoFixtures {
         case "settings:get": return settings
         case "settings:setUiLanguage": settings["uiLanguage"] = args["uiLanguage"]; return NSNull()
         case "settings:setLanguage": settings["language"] = args["language"]; return NSNull()
-        case "settings:setTabs": settings["tabs"] = args["tabs"]; return NSNull()
+        case "settings:setIphoneTab":
+            guard let key = args["key"] as? String, AppTabsCatalog.modes.contains(key),
+                  let enabled = args["enabled"] as? Bool else { throw ConvexError.shape }
+            var hidden = UIText.hiddenTabs(in: settings)
+            if enabled { hidden.remove(key) } else { hidden.insert(key) }
+            settings["iphoneHiddenTabs"] = Array(hidden)
+            return NSNull()
         case "settings:saveOnboarding": settings["onboarding"] = args; return NSNull()
         case "settings:reopenOnboarding": return NSNull()
         case "jobs:count": return filteredJobs(args).count

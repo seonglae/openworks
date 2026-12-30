@@ -109,6 +109,38 @@ final class DesignAndDemoTests: XCTestCase {
         XCTAssertNil(pushDestination(["url": "/?item="]).item)
     }
 
+    func testPhoneTabSwitchesSurviveReloadAndLeaveWebTabsAlone() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let shell = Shell()
+        let before = try await ConvexHTTP.query("settings:get") as! [String: Any]
+        let webTabs = try XCTUnwrap(before["tabs"] as? NSArray)
+        try await shell.setTab("usage", enabled: false)
+        try await shell.setTab("feed", enabled: false)
+        XCTAssertEqual(shell.hiddenTabs, ["feed", "usage"])
+        let reloaded = await UIText.shellState()
+        XCTAssertEqual(reloaded?.hidden, shell.hiddenTabs)
+        let after = try await ConvexHTTP.query("settings:get") as! [String: Any]
+        XCTAssertEqual(after["tabs"] as? NSArray, webTabs)
+
+        try await shell.setTab("feed", enabled: true)
+        let restored = await UIText.shellState()
+        XCTAssertEqual(restored?.hidden, ["usage"])
+        try await shell.setTab("usage", enabled: true)
+        XCTAssertTrue(shell.hiddenTabs.isEmpty)
+    }
+
+    func testFailedTabSaveRestoresTheSwitch() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let shell = Shell()
+        do {
+            try await shell.setTab("unknown", enabled: false)
+            XCTFail("Unexpected tab accepted")
+        } catch {
+            XCTAssertTrue(shell.hiddenTabs.isEmpty)
+            XCTAssertTrue(shell.savingTabs.isEmpty)
+        }
+    }
+
     func testNotificationRevealClearsStaleFilterAndUnhidesList() {
         let shell = Shell()
         shell.apply(kind: "paper", band: 8...10)

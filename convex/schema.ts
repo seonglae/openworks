@@ -40,15 +40,14 @@ export default defineSchema({
     // The app's own labels ("ko" | "en"), apart from the language agents
     // write in. Defaults to "en".
     uiLanguage: v.optional(v.string()),
-    // Ordered list of mode tabs. UI renders MODES filtered + reordered by
-    // this. Unknown keys are ignored (forward-compat). Tabs added by future
-    // versions but missing from this row are appended at the end disabled.
+    // The web lets the owner reorder tabs. The iPhone has a fixed order.
     tabs: v.array(
       v.object({
         key: v.string(),
         enabled: v.boolean(),
       }),
     ),
+    iphoneHiddenTabs: v.optional(v.array(v.string())),
     // Setup status / form values per integration. All optional and free-form
     // at this stage — Phase 2+ fills these in.
     github: v.optional(

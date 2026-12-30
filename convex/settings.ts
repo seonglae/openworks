@@ -4,6 +4,7 @@
 
 import { asUiLanguage } from "@openworks/domain";
 import { v } from "convex/values";
+import type { Doc } from "./_generated/dataModel";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { requireOwner } from "./auth";
 
@@ -21,13 +22,25 @@ const TAB_KEYS = [
   "vocab",
   "insights",
   "workflows",
+  "usage",
 ] as const;
 type TabKey = (typeof TAB_KEYS)[number];
+const IPHONE_TAB_KEYS = new Set<string>(TAB_KEYS.filter((key) => key !== "workflows"));
 
 // Canonical default tab set (all tabs enabled). Any code path that seeds an
 // appSettings row must use this so new tabs never get dropped on first write.
 export function defaultTabs(): { key: TabKey; enabled: boolean }[] {
   return TAB_KEYS.map((key) => ({ key, enabled: true }));
+}
+
+function tabSettings(row: Doc<"appSettings">) {
+  const missing = new Set<string>(TAB_KEYS);
+  const tabs = row.tabs.filter(({ key }) => missing.delete(key));
+  // Feed and Usage were visible even on deployments without saved switches.
+  for (const key of missing) tabs.push({ key, enabled: key === "feed" || key === "usage" });
+  const iphoneHiddenTabs =
+    row.iphoneHiddenTabs ?? tabs.filter((tab) => !tab.enabled && IPHONE_TAB_KEYS.has(tab.key)).map((tab) => tab.key);
+  return { tabs, iphoneHiddenTabs };
 }
 
 // Typed ctx rather than `{ db: any }`: this row's shape is what `get` returns,
@@ -73,15 +86,7 @@ export const get = query({
     await requireOwner(ctx, args.serviceKey);
     const row = await getOrInit(ctx);
     if (row) {
-      // Forward-compat: append any new tab keys that aren't in the stored row
-      // yet (disabled by default so new versions don't surprise existing
-      // users) and drop unknown keys silently.
-      const known = new Set(row.tabs.map((t) => t.key));
-      const merged = [
-        ...row.tabs.filter((t) => (TAB_KEYS as readonly string[]).includes(t.key)),
-        ...TAB_KEYS.filter((k) => !known.has(k)).map((k) => ({ key: k, enabled: k === "feed" })),
-      ];
-      return { ...row, language: row.language ?? "en", uiLanguage: asUiLanguage(row.uiLanguage), tabs: merged };
+      return { ...row, language: row.language ?? "en", uiLanguage: asUiLanguage(row.uiLanguage), ...tabSettings(row) };
     }
     // Inline default so the UI never sees null while it waits for first write.
     // Carries the same optional integration keys as the stored row: without
@@ -93,6 +98,7 @@ export const get = query({
       language: "en",
       uiLanguage: "en" as const,
       tabs: defaultTabs(),
+      iphoneHiddenTabs: [],
       updatedAt: 0,
       github: undefined,
       google: undefined,
@@ -149,14 +155,36 @@ export const setTabs = mutation({
     const sanitized = args.tabs.filter((t) => (TAB_KEYS as readonly string[]).includes(t.key));
     const existing = await getOrInit(ctx);
     if (existing) {
-      await ctx.db.patch(existing._id, { tabs: sanitized, updatedAt: Date.now() });
+      // Freeze the old shared choices before the first web edit replaces them.
+      const phone =
+        existing.iphoneHiddenTabs === undefined ? { iphoneHiddenTabs: tabSettings(existing).iphoneHiddenTabs } : {};
+      await ctx.db.patch(existing._id, { tabs: sanitized, ...phone, updatedAt: Date.now() });
       return existing._id;
     }
     return await ctx.db.insert("appSettings", {
       slug: DEFAULT_SLUG,
       tabs: sanitized.length > 0 ? sanitized : defaultTabs(),
+      iphoneHiddenTabs: [],
       updatedAt: Date.now(),
     });
+  },
+});
+
+export const setIphoneTab = mutation({
+  args: { key: v.string(), enabled: v.boolean(), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    if (!IPHONE_TAB_KEYS.has(args.key)) throw new Error("Unknown iPhone tab");
+    const existing = await getOrInit(ctx);
+    const hidden = new Set(existing ? tabSettings(existing).iphoneHiddenTabs : []);
+    if (args.enabled) hidden.delete(args.key);
+    else hidden.add(args.key);
+    const patch = { iphoneHiddenTabs: [...hidden], updatedAt: Date.now() };
+    if (existing) {
+      await ctx.db.patch(existing._id, patch);
+      return existing._id;
+    }
+    return await ctx.db.insert("appSettings", { slug: DEFAULT_SLUG, tabs: defaultTabs(), ...patch });
   },
 });
 

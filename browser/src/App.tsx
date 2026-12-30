@@ -489,10 +489,14 @@ export default function App() {
     // new tabs (e.g. Diet) appear automatically without a settings migration.
     const known = new Set(appSettings.tabs.map((t) => t.key));
     const fresh = modes.filter((m) => !known.has(m.key));
-    // If user disabled every tab, fall back to the full list so they can
-    // still re-enable from Settings — empty nav would leave them stranded.
-    return enabled.length > 0 ? [...enabled, ...fresh] : modes;
+    return [...enabled, ...fresh];
   }, [appSettings, uiLang]);
+
+  const goHome = () => {
+    setSidebarOpen(false);
+    if (visibleModes.length) setMode(visibleModes[0].key);
+    else setShowSettings(true);
+  };
 
   // Render order: optimistic override while a reorder is in flight, otherwise
   // the server order. Maps override keys through the current enabled set so a
@@ -788,10 +792,7 @@ export default function App() {
         modes={displayModes}
         onCapture={() => setCapture({})}
         onSearch={() => setPaletteOpen(true)}
-        onHome={() => {
-          setMode(visibleModes[0]?.key ?? "newsletter");
-          setSidebarOpen(false);
-        }}
+        onHome={goHome}
         footer={
           <>
             <button
@@ -853,6 +854,15 @@ export default function App() {
               onActiveIdChange={setActiveDrawingId}
               backHref={buildURL(viewState({ drawingId: null, showDraw: true }))}
             />
+          ) : !visibleModes.length && !openItem && !focusResearch && !focusExpr && !focusPR && mode !== "authors" ? (
+            <div className="py-16 text-center">
+              <p className="serif text-xl text-ink-3">
+                {uiLang === "ko" ? "모든 탭이 숨겨져 있어요." : "All tabs are hidden."}
+              </p>
+              <button className="mt-3 text-sm text-rust" onClick={() => setShowSettings(true)}>
+                {uiLang === "ko" ? "설정에서 탭 선택" : "Choose tabs in Settings"}
+              </button>
+            </div>
           ) : mode === "feed" ? (
             <FeedView
               onOpen={(tab, item) => {
@@ -1005,7 +1015,7 @@ export default function App() {
         </div>
       </div>
       <TabBar
-        onHome={() => setMode(visibleModes[0]?.key ?? "newsletter")}
+        onHome={goHome}
         onSearch={() => setPaletteOpen(true)}
         onCapture={() => setCapture({})}
         onDraw={() => nav({ showDraw: !showDraw, drawingId: null })}

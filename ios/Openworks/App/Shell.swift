@@ -26,6 +26,21 @@ final class Shell: ObservableObject {
         return true
     }
     @Published var hiddenTabs: Set<String> = []
+    @Published private(set) var savingTabs: Set<String> = []
+
+    func setTab(_ key: String, enabled: Bool) async throws {
+        guard savingTabs.insert(key).inserted else { return }
+        defer { savingTabs.remove(key) }
+        let wasHidden = hiddenTabs.contains(key)
+        if enabled { hiddenTabs.remove(key) } else { hiddenTabs.insert(key) }
+        do {
+            try await ConvexHTTP.mutation("settings:setIphoneTab", args: ["key": key, "enabled": enabled])
+        } catch {
+            if wasHidden { hiddenTabs.insert(key) } else { hiddenTabs.remove(key) }
+            throw error
+        }
+    }
+
     @Published private(set) var bands: [String: ClosedRange<Double>] = [:]
 
     func band(_ kind: String) -> ClosedRange<Double>? { bands[kind] }

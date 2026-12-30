@@ -46,10 +46,11 @@ struct SettingsView: View {
                 Section(UIText.t("탭", "Tabs")) {
                     ForEach(AppTabsCatalog.modes, id: \.self) { key in
                         Toggle(UIText.tab(key), isOn: Binding(get: { !shell.hiddenTabs.contains(key) }, set: { enabled in
-                            if enabled { shell.hiddenTabs.remove(key) } else { shell.hiddenTabs.insert(key) }
-                            let tabs = AppTabsCatalog.modes.map { ["key": $0, "enabled": !shell.hiddenTabs.contains($0)] as [String: Any] }
-                            Task { await save("settings:setTabs", args: ["tabs": tabs]) }
-                        })).tint(Theme.ink).loadingPlaceholder(!loaded)
+                            Task {
+                                do { try await shell.setTab(key, enabled: enabled); error = nil }
+                                catch { self.error = error.localizedDescription }
+                            }
+                        })).tint(Theme.ink).disabled(shell.savingTabs.contains(key)).loadingPlaceholder(!loaded)
                     }
                 }
                 Section(UIText.t("알림", "Notifications")) {
@@ -80,7 +81,7 @@ struct SettingsView: View {
         do {
             guard let settings = try await ConvexHTTP.query("settings:get") as? [String: Any] else { throw ConvexError.shape }
             agentLanguage = settings["language"] as? String ?? "en"
-            shell.hiddenTabs = Set((settings["tabs"] as? [[String: Any]] ?? []).filter { $0["enabled"] as? Bool == false }.compactMap { $0["key"] as? String })
+            shell.hiddenTabs = UIText.hiddenTabs(in: settings)
             error = nil
         } catch { self.error = error.localizedDescription }
         loaded = true

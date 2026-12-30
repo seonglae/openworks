@@ -9,9 +9,11 @@ import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import { asUiLanguage } from "@openworks/domain";
 import { ConnectionsSection } from "./Connections";
+import type { Mode } from "./shared/types";
 import {
   X,
   GripVertical,
+  Layers,
   Newspaper,
   BookOpen,
   ScrollText,
@@ -22,6 +24,7 @@ import {
   Languages,
   Quote,
   Workflow,
+  Activity,
   Info,
   Settings as SettingsIcon,
   Check,
@@ -51,8 +54,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
-type TabKey =
-  "newsletter" | "paper" | "article" | "pr" | "research" | "plan" | "diet" | "vocab" | "insights" | "workflows";
+type TabKey = Exclude<Mode, "authors">;
 
 type TabMeta = {
   key: TabKey;
@@ -65,6 +67,13 @@ type TabMeta = {
 // Static metadata. Worker-side install / verify status lands in a later phase
 // and will be merged in via a separate query.
 const TAB_META: Record<TabKey, TabMeta> = {
+  feed: {
+    key: "feed",
+    label: "Feed",
+    icon: Layers,
+    blurb: "Read short summaries and review suggested edits in one place.",
+    requirements: [{ label: "Content", detail: "Add a newsletter, paper, article or insight to get started." }],
+  },
   newsletter: {
     key: "newsletter",
     label: "Newsletter",
@@ -169,20 +178,16 @@ const TAB_META: Record<TabKey, TabMeta> = {
       { label: "Notion", detail: "Connect it under Connections; required to place a quote block into a page." },
     ],
   },
+  usage: {
+    key: "usage",
+    label: "Usage",
+    icon: Activity,
+    blurb: "See web visits, time spent in each tab and moves between tabs.",
+    requirements: [{ label: "None", detail: "The app records visits even when you hide this tab." }],
+  },
 };
 
-const ALL_KEYS: TabKey[] = [
-  "newsletter",
-  "paper",
-  "article",
-  "pr",
-  "research",
-  "plan",
-  "diet",
-  "vocab",
-  "insights",
-  "workflows",
-];
+const ALL_KEYS = Object.keys(TAB_META) as TabKey[];
 
 type TabStatus =
   | { kind: "ready"; label?: string }
@@ -271,6 +276,7 @@ function SortableRow({
       <button
         onClick={onToggle}
         className={`relative w-9 h-5 rounded-full transition-colors ${enabled ? "bg-rust" : "bg-rule"}`}
+        aria-label={`Show ${tab.label} tab`}
         aria-pressed={enabled}
         title={enabled ? "Disable" : "Enable"}
       >
@@ -619,45 +625,36 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       .filter((t) => (ALL_KEYS as string[]).includes(t.key))
       .map((t) => ({ key: t.key as TabKey, enabled: t.enabled }));
     for (const k of ALL_KEYS) {
-      if (!known.has(k)) ordered.push({ key: k, enabled: false });
+      if (!known.has(k)) ordered.push({ key: k, enabled: true });
     }
     return ordered;
   }, [settings]);
 
-  // Optimistic order applied synchronously on drag end so dnd-kit settles in
-  // place instead of snapping back for the frame before the Convex write
-  // round-trips. Cleared once the server order matches.
-  const [orderOverride, setOrderOverride] = useState<TabKey[] | null>(null);
-  const displayTabs = useMemo(() => {
-    if (!orderOverride) return orderedTabs;
-    const byKey = new Map(orderedTabs.map((t) => [t.key, t] as const));
-    const ordered = orderOverride
-      .map((k) => byKey.get(k))
-      .filter((t): t is { key: TabKey; enabled: boolean } => Boolean(t));
-    const extra = orderedTabs.filter((t) => !orderOverride.includes(t.key));
-    return ordered.length > 0 ? [...ordered, ...extra] : orderedTabs;
-  }, [orderOverride, orderedTabs]);
-  useEffect(() => {
-    if (!orderOverride) return;
-    if (orderedTabs.map((t) => t.key).join(",") === orderOverride.join(",")) {
-      setOrderOverride(null);
+  // Each save replaces the whole list. Keep the latest edit visible so a
+  // second switch or drag includes it even before Convex answers the first.
+  const [pendingTabs, setPendingTabs] = useState<typeof orderedTabs | "failed" | null>(null);
+  const displayTabs = Array.isArray(pendingTabs) ? pendingTabs : orderedTabs;
+  const saveTabs = async (tabs: typeof orderedTabs) => {
+    setPendingTabs(tabs);
+    try {
+      await setTabs({ tabs });
+      setPendingTabs((current) => (current === tabs ? null : current));
+    } catch {
+      setPendingTabs((current) => (current === tabs ? "failed" : current));
     }
-  }, [orderedTabs, orderOverride]);
+  };
 
   const handleDragEnd = async (e: DragEndEvent) => {
     if (!settings || !e.over || e.active.id === e.over.id) return;
     const oldIndex = displayTabs.findIndex((t) => t.key === e.active.id);
     const newIndex = displayTabs.findIndex((t) => t.key === e.over!.id);
     if (oldIndex < 0 || newIndex < 0) return;
-    const next = arrayMove(displayTabs, oldIndex, newIndex);
-    setOrderOverride(next.map((t) => t.key));
-    await setTabs({ tabs: next });
+    await saveTabs(arrayMove(displayTabs, oldIndex, newIndex));
   };
 
   const handleToggle = async (key: TabKey) => {
     if (!settings) return;
-    const next = displayTabs.map((t) => (t.key === key ? { ...t, enabled: !t.enabled } : t));
-    await setTabs({ tabs: next });
+    await saveTabs(displayTabs.map((t) => (t.key === key ? { ...t, enabled: !t.enabled } : t)));
   };
 
   return (
@@ -670,7 +667,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           <div className="flex items-center gap-2">
             <SettingsIcon size={14} className="text-ink-3" />
             <span className="serif text-base text-ink">Settings</span>
-            <span className="mono text-[11px] text-ink-4">tabs · drag to reorder</span>
+            <span className="mono text-[11px] text-ink-4">web tabs · drag to reorder</span>
           </div>
           <button onClick={onClose} className="text-ink-3 hover:text-ink-2" aria-label="Close settings">
             <X size={14} />
@@ -751,6 +748,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           )}
         </div>
         <div className="mono text-[11px] text-ink-4 px-4 py-2 border-t border-ink/10">
+          {pendingTabs === "failed" && (
+            <p role="alert" className="text-red-500">
+              Could not save tabs. Try again.
+            </p>
+          )}
           Self-hosted. One Convex deployment = one user. Settings sync across browsers on this deployment.
         </div>
       </div>

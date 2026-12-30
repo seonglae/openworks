@@ -4,7 +4,12 @@ The web app opens on **Feed** by default. Scroll down to read one item at
 a time, newest first by creation date. The browser requests batches of
 12 as you scroll. If a batch has nothing to show, the browser checks for
 older items automatically. You can keep reading the items already loaded
-as new summaries arrive. You cannot hide this tab in the web app yet.
+as new summaries arrive.
+
+To hide **Feed** or show it again, use the **Feed** switch in **Settings**.
+With Feed off, the web app opens the first visible tab. If you hide them
+all, select **Choose tabs in Settings**. The [iPhone app](/docs/iphone/#find-your-work)
+has its own switches.
 
 ## Read an item
 

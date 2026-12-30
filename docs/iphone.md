@@ -71,8 +71,12 @@ visible tabs plus **Dashboard**, **Mailbox**, **Drawings**, **Search** and
 - Use **Drawings** to view thumbnails, rename or delete drawings. Create
   drawings and manage [workflows](/docs/workflows/) on the web.
 - In **Settings**, choose English or Korean under **Display language**.
-  Set **Agents write in** separately. The **Tabs** switches update shared
-  settings. After switching tabs on or off, check the order on the web too.
+  Set **Agents write in** separately. Under **Tabs**, switch any tab on or
+  off for the iPhone. You can choose different tabs on the web and drag
+  them into your preferred order there. If you hide every tab on the
+  phone, open **More**, then **Settings** to bring them back.
+  If a switch flips back, check **Server connection**. Make sure the
+  iPhone app and your [Convex deployment](/docs/deploy/) are up to date.
 
 ## Notifications
 

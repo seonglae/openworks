@@ -10,6 +10,7 @@ private let AGENT_LANGUAGES = [("en", "English"), ("ko", "한국어"), ("ja", "�
 
 struct OnboardingView: View {
     @Environment(\.appearanceTokens) private var theme
+    @EnvironmentObject private var shell: Shell
     let onDone: () -> Void
     @StateObject private var connections = ConnectionsModel()
     @AppStorage(UIText.storageKey) private var uiLanguage = "ko"
@@ -17,7 +18,6 @@ struct OnboardingView: View {
     @State private var inputs: [String] = ["links"]
     @State private var outputs: [String] = []
     @State private var agentLanguage = "en"
-    @State private var tabs: [[String: Any]] = []
     @State private var finishing = false
     @State private var error: String?
 
@@ -30,7 +30,7 @@ struct OnboardingView: View {
         case "input": (t("무엇이 들어오나요?", "What comes in?"), t("Input · 읽고 모으는 곳을 고르세요", "Pick where you read and collect from"))
         case "output": (t("어디로 내보내나요?", "Where does it go?"), t("Output · 정리한 것이 쌓일 곳을 고르세요", "Pick where what you work through should land"))
         case "connect": (t("연결하기", "Connect"), t("고른 곳마다 한 번씩 연결합니다. 나중에 설정에서 해도 됩니다", "Once for each place you picked. Settings can do it later too"))
-        case "hobby": (t("취미", "Hobbies"), t("취미 섬에 둘 것을 고르세요", "What to keep on the hobby island"))
+        case "hobby": (t("취미", "Hobbies"), t("iPhone에서 볼 탭을 고르세요", "Choose which of these tabs to show on your iPhone"))
         default: (t("시작하기", "Get started"), "")
         }
     }
@@ -120,8 +120,13 @@ struct OnboardingView: View {
             }
         case "hobby":
             ForEach(HOBBY_TABS, id: \.key) { tab in
-                let on = (tabs.first { ($0["key"] as? String) == tab.key }?["enabled"] as? Bool) ?? false
-                choice(on: on, icon: AnyView(tile(tab.icon)), title: t(tab.ko, tab.en)) { toggle(tab.key) }
+                let on = !shell.hiddenTabs.contains(tab.key)
+                choice(on: on, icon: AnyView(tile(tab.icon)), title: t(tab.ko, tab.en)) {
+                    Task {
+                        do { try await shell.setTab(tab.key, enabled: !on); error = nil }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }.disabled(shell.savingTabs.contains(tab.key))
             }
         default: EmptyView()
         }
@@ -164,7 +169,7 @@ struct OnboardingView: View {
             outputs = saved["outputs"] as? [String] ?? []
         }
         agentLanguage = (settings["language"] as? String) ?? "en"
-        tabs = settings["tabs"] as? [[String: Any]] ?? AppTabsCatalog.modes.map { ["key": $0, "enabled": true] as [String: Any] }
+        if connections.error == nil { shell.hiddenTabs = UIText.hiddenTabs(in: settings) }
     }
 
     private func save(done: Bool = false) async throws {
@@ -177,19 +182,6 @@ struct OnboardingView: View {
         step = next
         Task {
             do { try await save(); error = nil } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    private func toggle(_ key: String) {
-        tabs = tabs.map { tab in
-            guard (tab["key"] as? String) == key else { return tab }
-            var copy = tab
-            copy["enabled"] = !((tab["enabled"] as? Bool) ?? false)
-            return copy
-        }
-        let payload = tabs.map { ["key": $0["key"] as? String ?? "", "enabled": $0["enabled"] as? Bool ?? false] }
-        Task {
-            do { _ = try await ConvexHTTP.mutation("settings:setTabs", args: ["tabs": payload]) } catch { self.error = error.localizedDescription }
         }
     }
 

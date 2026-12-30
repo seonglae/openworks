@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import App from "../src/App";
+import { MODES } from "../src/shared/modes";
 
 const convex = vi.hoisted(() => ({
   queries: new Map<string, unknown>(),
@@ -57,6 +58,59 @@ function watchFeedEnd() {
 
 describe("app shell", () => {
   const issue = { _id: "j1", type: "newsletter", title: "Chosen issue", status: "suggested", createdAt: 1 };
+
+  it("offers every section in Settings and saves Feed and Usage in the chosen order", () => {
+    const modes = [...MODES].reverse();
+    let tabs = modes.map(({ key }) => ({ key, enabled: key !== "usage" }));
+    convex.queries.set("settings:get", { tabs, iphoneHiddenTabs: ["feed"], onboarding: { doneAt: 1 } });
+    render(<App />);
+    fireEvent.click(screen.getByTitle("Settings"));
+    expect(screen.getAllByRole("button", { name: /^Reorder / }).map((b) => b.getAttribute("aria-label"))).toEqual(
+      modes.map(({ label }) => `Reorder ${label}`),
+    );
+    expect(screen.getAllByRole("button", { name: /^Show .+ tab$/ })).toHaveLength(modes.length);
+    // The second click can precede the server's answer to the first.
+    for (const key of ["feed", "usage"]) {
+      const label = modes.find((m) => m.key === key)!.label;
+      const toggle = screen.getByRole("button", { name: `Show ${label} tab` });
+      expect(toggle).toHaveAttribute("aria-pressed", String(key === "feed"));
+      fireEvent.click(toggle);
+      tabs = tabs.map((tab) => (tab.key === key ? { ...tab, enabled: !tab.enabled } : tab));
+      expect(convex.mutate).toHaveBeenLastCalledWith({ tabs });
+    }
+  });
+
+  it("keeps all tabs hidden until one is enabled again in Settings", () => {
+    const tabs = MODES.map(({ key }) => ({ key, enabled: false }));
+    const settings = { tabs, onboarding: { doneAt: 1 } };
+    convex.queries.set("settings:get", settings);
+    const view = render(<App />);
+    const sections = within(screen.getByRole("navigation", { name: "Sections" }));
+    expect(sections.queryAllByRole("link")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Choose tabs in Settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Usage tab" }));
+    const next = tabs.map(({ key }) => ({ key, enabled: key === "usage" }));
+    expect(convex.mutate).toHaveBeenLastCalledWith({ tabs: next });
+    convex.queries.set("settings:get", { ...settings, tabs: next });
+    view.rerender(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "Close settings" }));
+    expect(sections.getAllByRole("link")).toHaveLength(1);
+    expect(sections.getByRole("link", { name: "Usage" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("returns to the saved switches if a tab change fails", async () => {
+    const tabs = MODES.map(({ key }) => ({ key, enabled: true }));
+    convex.queries.set("settings:get", { tabs, onboarding: { doneAt: 1 } });
+    render(<App />);
+    fireEvent.click(screen.getByTitle("Settings"));
+    const toggle = screen.getByRole("button", { name: "Show Feed tab" });
+    convex.mutate.mockRejectedValueOnce(new Error("Save failed"));
+    fireEvent.click(toggle);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not save tabs");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+  });
 
   it("uses the display language independently of the agent output language", () => {
     window.history.replaceState(null, "", "/?tab=newsletter&item=j1");
