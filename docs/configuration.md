@@ -77,7 +77,26 @@ For Notion, paste an internal integration token in Settings or create a
 public integration for sign-in. Set its redirect URI to
 `https://<your deployment>.convex.site/oauth/notion/callback`. Set
 `NOTION_OAUTH_CLIENT_ID` and `NOTION_OAUTH_CLIENT_SECRET` on the deployment.
-Convex uses `NOTION_TOKEN` when no workspace is connected.
+Convex uses `NOTION_TOKEN` when no workspace is connected. If you use
+that token, open **Settings** on the web. Under **Connections**, expand
+**Notion** and choose **Use NOTION_TOKEN** to manage the connection.
+
+To protect a page, expand **Notion** in **Settings** after connecting.
+Under **Excluded pages**, paste the full `https://` URL or page ID and
+choose **Exclude**. Openworks can still read the page. It skips new
+edit suggestions and blocks writes from saved edits, Insights and
+workflows. Exclude each subpage separately.
+
+Excluding a database stops Vocab and workflows from creating pages in
+it. Openworks can still edit the pages inside. Exclude each one you
+want to protect. If you copy the address while a page is open in a
+database preview, the exclusion applies to that page. Close the preview
+to copy the database URL.
+
+**Disconnect** clears the saved token, root page and database settings.
+Your exclusions still apply if Convex uses `NOTION_TOKEN` or you connect
+again. To remove an exclusion, connect and choose **Allow writes**
+beside the entry.
 
 ## Machine-local
 

@@ -1,9 +1,9 @@
 import { v } from "convex/values";
-import { action, internalMutation, type ActionCtx } from "./_generated/server";
+import { action, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
-import { notionToken } from "./connectors";
+import { notionPageId, notionToken, parseNotionPageId } from "./connectors";
 
 // Notion accepts a page/database id either hyphenated or bare, but its REST
 // paths want it bare. Stripping it inline was written out at every call site.
@@ -13,14 +13,37 @@ const NOTION_API = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
 
 type NotionBlock = Record<string, unknown> & { type: string };
+type PageBlock = NotionBlock & { id: string };
 type RichText = Record<string, unknown>;
 
 const TEXT_LIMIT = 2000; // Notion refuses a longer text object
-// Inline math is $…$ hugging its body and not opening on a digit, so a
-// sentence with two prices in it stays text.
-const INLINE =
-  /(?<!\\)\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|<link-preview\b[^>]*\bsource="([^"]+)"[^>]*\/>|\*\*([^*]+)\*\*|`([^`]+)`|~~([^~]+)~~|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?])|(?<![\\$])\$(?![\s\d$])([^$\n]+?)(?<!\s)\$(?!\$)/g;
+const LINK_OPEN = /(?<!\\)\[([^\]]*)\]\(/;
+const INLINE = [
+  LINK_OPEN,
+  /<link-preview\b[^>]*\bsource="([^"]+)"[^>]*\/>/,
+  /\*\*([^*]+)\*\*/,
+  /`([^`]+)`/,
+  /~~([^~]+)~~/,
+  /(https?:\/\/[^\s<>()]+[^\s<>().,;:!?])/,
+  // Keep two prices in a sentence from turning into an equation.
+  /(?<![\\$])\$(?![\s\d$])([^$\n]+?)(?<!\s)\$(?!\$)/,
+]
+  .map((pattern) => pattern.source)
+  .join("|");
 const unescape = (s: string) => s.replace(/\\([\\`*_{}[\]()#+\-.!|<>$~])/g, "$1");
+
+// A closing parenthesis can belong to the destination itself.
+function markdownLink(text: string, open = LINK_OPEN.exec(text)) {
+  if (!open) return;
+  const start = open.index + open[0].length;
+  let depth = 1;
+  for (let i = start; i < text.length && !/\s/.test(text[i]); i++) {
+    if (text[i] === "\\") i++;
+    else if (text[i] === "(") depth++;
+    else if (text[i] === ")" && --depth === 0)
+      return { url: unescape(text.slice(start, i)), start: open.index, end: i + 1 };
+  }
+}
 
 function textRuns(content: string, url?: string, annotations?: Record<string, boolean>): RichText[] {
   const runs: RichText[] = [];
@@ -37,17 +60,22 @@ function textRuns(content: string, url?: string, annotations?: Record<string, bo
 function inlineRichText(line: string): RichText[] {
   const out: RichText[] = [];
   let last = 0;
-  for (const m of line.matchAll(INLINE)) {
+  const pattern = new RegExp(INLINE, "g");
+  for (let m; (m = pattern.exec(line));) {
+    const [, linkText, preview, bold, code, strike, bare, math] = m;
+    const link = linkText !== undefined ? markdownLink(line, m) : undefined;
+    if (linkText !== undefined && (!link || !/^https?:\/\//.test(link.url))) continue;
     if (m.index > last) out.push(...textRuns(unescape(line.slice(last, m.index))));
-    const [, linkText, linkUrl, preview, bold, code, strike, bare, math] = m;
-    if (linkUrl) out.push(...textRuns(unescape(linkText), linkUrl));
-    else if (preview) out.push(...textRuns(preview, preview));
+    if (link) {
+      out.push(...textRuns(unescape(linkText) || link.url, link.url));
+      pattern.lastIndex = link.end;
+    } else if (preview) out.push(...textRuns(preview, preview));
     else if (bold) out.push(...textRuns(unescape(bold), undefined, { bold: true }));
     else if (code) out.push(...textRuns(code, undefined, { code: true }));
     else if (strike) out.push(...textRuns(unescape(strike), undefined, { strikethrough: true }));
     else if (bare) out.push(...textRuns(bare, bare));
     else if (math) out.push({ type: "equation", equation: { expression: math.trim() } });
-    last = m.index + m[0].length;
+    last = pattern.lastIndex;
   }
   if (last < line.length) out.push(...textRuns(unescape(line.slice(last))));
   return out;
@@ -56,8 +84,9 @@ function inlineRichText(line: string): RichText[] {
 const block = (type: string, body: Record<string, unknown>): NotionBlock => ({ object: "block", type, [type]: body });
 
 function standaloneUrl(text: string): string | undefined {
+  const link = markdownLink(text);
+  if (link?.start === 0 && link.end === text.length && /^https?:\/\//.test(link.url)) return link.url;
   const m =
-    text.match(/^(?<!\\)\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/) ??
     text.match(/^<(?:bookmark|link-preview|embed)\b[^>]*\bsource="([^"]+)"[^>]*\/?>$/) ??
     text.match(/^(https?:\/\/\S+)$/);
   return m?.[1];
@@ -133,7 +162,7 @@ function markdownToBlocks(content: string, opts: { quoteColor?: string } = {}): 
 }
 
 async function fetchAllBlocks(token: string, pageId: string) {
-  const all: { id: string; type: string; [k: string]: unknown }[] = [];
+  const all: PageBlock[] = [];
   let cursor: string | undefined;
   for (let i = 0; i < 20; i++) {
     const params = cursor ? `?page_size=100&start_cursor=${cursor}` : "?page_size=100";
@@ -145,115 +174,191 @@ async function fetchAllBlocks(token: string, pageId: string) {
   return all;
 }
 
-async function notionFetch(token: string, path: string, method = "GET", body?: unknown) {
-  const res = await fetch(`${NOTION_API}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Notion-Version": NOTION_VERSION,
-      "Content-Type": "application/json",
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  if (!res.ok) {
+async function notionFetch(
+  access: string | (() => Promise<string>),
+  path: string,
+  method = "GET",
+  body?: unknown,
+  version = NOTION_VERSION,
+) {
+  const payload = body ? JSON.stringify(body) : undefined;
+  for (let attempt = 0; ; attempt++) {
+    // A page may have been excluded while we read its blocks or waited to retry.
+    const token = typeof access === "string" ? access : await access();
+    const res = await fetch(`${NOTION_API}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Notion-Version": version,
+        "Content-Type": "application/json",
+      },
+      body: payload,
+    });
+    if (res.ok) return res.json();
     const text = await res.text();
-    throw new Error(`Notion API ${res.status}: ${text}`);
+    // Replaying a write after a lost response could add the same blocks twice.
+    if (res.status !== 429 || attempt >= 4) throw new Error(`Notion API ${res.status}: ${text}`);
+    const seconds = Number(res.headers.get("Retry-After") ?? NaN);
+    const delay = Number.isFinite(seconds) && seconds >= 0 ? seconds : attempt + 1;
+    await new Promise((resolve) => setTimeout(resolve, delay * 1000));
   }
-  return res.json();
 }
 
-// A suggestion's contextBefore is markdown, rendered by fetchPageAsMarkdown,
-// but the anchor has to be found among live Notion blocks. Those are two
-// representations of the same content and they do not coincide: a bookmark
-// renders as `[Link](url)` yet carries no rich_text at all, a linked paragraph
-// renders as `[text](href)` against a block whose text is only `text`, and list
-// items gain a marker. Comparing the raw forms matched headings and plain
-// paragraphs and nothing else, so every other shape fell through to no `after`,
-// which makes Notion append at the end of the page. Both sides are reduced to a
-// common surface instead.
+// Page context can come from the Markdown reader or from a Notion tool.
+// Match links by destination, even when the visible label is just "Link".
+const compact = (text: string) => text.replace(/\s+/g, " ").trim();
 
-// Structural markers carry no identity, so they must never become the anchor.
-const MARKER_ONLY = /^\[[^\]()]*\]$/;
-const MD_LINK = /\[[^\]]*\]\(([^)\s]+)\)/;
+function markerType(value: string) {
+  if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(value)) return "divider";
+  if (value === "[Database]" || /^<database\b/.test(value)) return "child_database";
+  if (value === "[Breadcrumb]") return "breadcrumb";
+  return value.match(/\balt="(breadcrumb|divider|table_of_contents)"/)?.[1];
+}
 
 export function anchorNeedle(line: string): string {
-  const trimmed = line.trim();
-  if (!trimmed || /^-{3,}$/.test(trimmed) || MARKER_ONLY.test(trimmed)) return "";
-  // A URL survives both representations intact, and for a bookmark it is the
-  // only identifying content there is: the rendered label is the word "Link".
-  const link = trimmed.match(MD_LINK);
-  if (link) return link[1];
-  return trimmed
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/^[-*+]\s+/, "")
-    .replace(/^\d+\.\s+/, "")
-    .trim();
-}
-
-// What a block offers for anchoring: everything visible plus every URL it
-// carries. Deliberately not extractBlockText, which feeds insight harvesting
-// and must stay visible-text-only.
-export function blockSearchText(block: Record<string, unknown>): string {
-  const type = block.type as string;
-  const content = block[type] as Record<string, unknown> | undefined;
-  if (!content) return "";
-  const parts: string[] = [];
-  const richText = content.rich_text as { plain_text?: string; href?: string | null }[] | undefined;
-  for (const t of richText ?? []) {
-    if (t.plain_text) parts.push(t.plain_text);
-    if (t.href) parts.push(t.href);
+  const value = line.trim().replace(COLOR_SUFFIX, "");
+  const database = value.match(/^<database\b[^>]*\burl="([^"]+)"/)?.[1];
+  if (database) {
+    const id = parseNotionPageId(database);
+    if (id && /^[a-f\d]{32}$/i.test(id)) return id.toLowerCase();
   }
-  // bookmark / embed / link_preview keep their target in `url` and have no
-  // rich_text, which is exactly why they used to be invisible here.
-  if (typeof content.url === "string") parts.push(content.url);
-  const caption = content.caption as { plain_text?: string }[] | undefined;
-  for (const c of caption ?? []) if (c.plain_text) parts.push(c.plain_text);
-  return parts.join(" ");
+  if (!value || /^\[[^\]()]*\]$/.test(value) || markerType(value) || /^<(?:p|empty-block)\s*\/>$/.test(value))
+    return "";
+  const source = value.match(/<[^>]*\bsource="([^"]+)"/)?.[1];
+  if (source) return unescape(source);
+  const link = markdownLink(value);
+  if (link) return link.url;
+
+  const fragment = value.match(/<unknown\b[^>]*\burl="[^"]*#([a-f\d-]+)"/i)?.[1];
+  if (fragment) return bareId(fragment).toLowerCase();
+
+  return compact(value.replace(/^(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|>\s*)/, ""));
 }
 
-// Pure half, so the position this resolves to can be tested without Notion:
-// position is the whole point of the anchor, and returning undefined here is
-// not a soft failure, it silently appends at the end of the page.
+function plainAnchorText(text: string) {
+  const body = text
+    .replace(/<[^>]+>/g, "")
+    .replace(/(?<!\w)(\*{1,2}|_{1,2}|~~|`)(.+?)\1(?!\w)/g, "$2")
+    .replace(/^\$\$(.+)\$\$$/, "$1")
+    .replace(/(?<!\\)\$(?![\s\d])([^$]+?)\$/g, "$1");
+  return compact(unescape(body));
+}
+
+// Keep URLs out of extractBlockText, which also supplies the text of imported insights.
+export function blockSearchText(block: Record<string, unknown>): string {
+  const content = block[block.type as string] as Record<string, unknown> | undefined;
+  if (!content) return "";
+  type Run = { plain_text?: string; href?: string | null };
+  const parts: string[] = [];
+  for (const runs of [content.rich_text, content.caption] as (Run[] | undefined)[]) {
+    if (!runs) continue;
+    parts.push(runs.map((r) => r.plain_text).join(""));
+    for (const r of runs) if (r.href) parts.push(r.href);
+  }
+  if (typeof content.url === "string") parts.push(content.url);
+  if (typeof content.expression === "string") parts.push(content.expression);
+  return compact(parts.join(" "));
+}
+
+type ContextLine = { needle: string; markers: string[] };
+
+const emptyParagraph = (block: Record<string, unknown>) =>
+  block.type === "paragraph" && !block.has_children && !blockSearchText(block);
+
+// A divider or an unnamed database only identifies a block relative to
+// the passage immediately above it.
+function contextLines(text?: string) {
+  const lines: ContextLine[] = [];
+  for (const line of text?.split("\n") ?? []) {
+    const needle = anchorNeedle(line);
+    if (needle) lines.push({ needle, markers: [] });
+    else {
+      const type = markerType(line.trim().replace(COLOR_SUFFIX, ""));
+      if (type) lines.at(-1)?.markers.push(type);
+    }
+  }
+  return lines;
+}
+
+function matchContext(blocks: readonly Record<string, unknown>[], before: ContextLine[], after: ContextLine[]) {
+  if (!before.length && !after.length) return;
+  const texts = blocks.map(blockSearchText);
+  const contains = (text: string, value: string) => text === value || (value.length >= 3 && text.includes(value));
+  // Our reader emits literal text. Only fall back to removing formatting
+  // on both sides if the page doesn't contain the line as written.
+  const fallback = new Map<string, string>();
+  for (const { needle } of [...before, ...after]) {
+    if (!texts.some((text) => contains(text, needle))) fallback.set(needle, plainAnchorText(needle));
+  }
+  const plainTexts = fallback.size ? texts.map(plainAnchorText) : [];
+  const matches = (i: number, needle: string) => {
+    const id = blocks[i].id;
+    if (typeof id === "string" && /^[a-f\d]{32}$/i.test(needle))
+      return bareId(id).toLowerCase() === needle.toLowerCase();
+    if (/^https?:\/\/\S+$/.test(needle)) return texts[i].split(" ").includes(needle);
+    const plain = fallback.get(needle);
+    return plain ? contains(plainTexts[i], plain) : contains(texts[i], needle);
+  };
+
+  // Repeated passages can belong to different sections. Give nearby lines
+  // more weight and keep the first occurrence when the evidence is tied.
+  const radius = 6;
+  const nearby = (index: number, lines: ContextLine[], direction: number) => {
+    let score = 0;
+    for (let d = 1; d <= radius; d++) {
+      const i = index + direction * d;
+      if (!blocks[i]) break;
+      if (lines.some((line) => matches(i, line.needle))) score += radius + 1 - d;
+    }
+    return score;
+  };
+
+  for (const [k, { needle, markers }] of [...before, ...after].entries()) {
+    const preceding = k < before.length;
+    const above = preceding ? before.slice(k + 1) : before;
+    const below = preceding ? after : after.slice(k - before.length + 1);
+    let best = -1;
+    let bestScore = -1;
+    for (let i = 0; i < blocks.length; i++) {
+      if (!matches(i, needle)) continue;
+      let score = nearby(i, above, -1);
+      let anchor = i;
+      if (preceding) {
+        for (const type of markers) {
+          // The Markdown reader omits blank paragraphs between blocks.
+          let next = anchor + 1;
+          while (blocks[next] && emptyParagraph(blocks[next])) next++;
+          if (blocks[next]?.type !== type) break;
+          anchor = next;
+          score += radius;
+        }
+      }
+      score += nearby(anchor, below, 1);
+      if (score > bestScore) {
+        best = anchor;
+        bestScore = score;
+      }
+    }
+    if (best >= 0) return { index: best, preceding, closest: k === 0 };
+  }
+}
+
+// -1 means the edit goes before the first block. No match leaves the caller
+// free to look inside a toggle or fall back to the end of the page's content.
 export function resolveAnchorIndex(
   blocks: readonly Record<string, unknown>[],
   contextBefore?: string,
+  contextAfter?: string,
 ): number | undefined {
-  if (!contextBefore) return undefined;
-
-  const lines = contextBefore.split("\n").filter((l) => l.trim());
-  if (lines.length === 0) return undefined;
-
-  // Walk back to the last line that carries identity; trailing structural
-  // markers anchor nothing.
-  let anchorLineIdx = -1;
-  let needle = "";
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const candidate = anchorNeedle(lines[i]);
-    if (candidate) {
-      anchorLineIdx = i;
-      needle = candidate;
-      break;
-    }
-  }
-  if (anchorLineIdx === -1) return undefined;
-
-  // Count how many block-type markers follow the anchor line
-  const skipAfter = lines.length - 1 - anchorLineIdx;
-
-  for (let i = 0; i < blocks.length; i++) {
-    if (blockSearchText(blocks[i]).includes(needle)) {
-      // Skip forward past the trailing blocks (bookmarks etc.)
-      return Math.min(i + skipAfter, blocks.length - 1);
-    }
-  }
-  return undefined;
+  const match = matchContext(blocks, contextLines(contextBefore).reverse(), contextLines(contextAfter));
+  if (match) return match.preceding ? match.index : match.index - 1;
 }
 
-async function findInsertionBlock(token: string, pageId: string, contextBefore?: string): Promise<string | undefined> {
-  if (!contextBefore) return undefined;
-  const blocks = await fetchAllBlocks(token, pageId);
-  const idx = resolveAnchorIndex(blocks, contextBefore);
-  return idx === undefined ? undefined : (blocks[idx].id as string);
+function closesPage(block: PageBlock) {
+  return (
+    emptyParagraph(block) ||
+    (!block.has_children && ["divider", "breadcrumb", "table_of_contents"].includes(block.type))
+  );
 }
 
 function extractBlockText(block: Record<string, unknown>): string {
@@ -271,25 +376,12 @@ export const executeNotionInsert = action({
     pageId: v.string(),
     content: v.string(),
     contextBefore: v.optional(v.string()),
+    contextAfter: v.optional(v.string()),
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const token = await notionToken(ctx);
-
-    const cleanPageId = bareId(args.pageId);
-    const blocks = markdownToBlocks(args.content);
-
-    const afterBlockId = await findInsertionBlock(token, cleanPageId, args.contextBefore);
-
-    await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
-      children: blocks,
-      ...(afterBlockId ? { after: afterBlockId } : {}),
-    });
-
-    await ctx.runMutation(internal.notion.markExecuted, {
-      suggestionId: args.suggestionId,
-    });
+    await applySuggestion(ctx, args.suggestionId, args);
   },
 });
 
@@ -300,8 +392,9 @@ export const exportVocab = action({
   args: { databaseId: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const token = await notionToken(ctx);
-    const dbId = bareId(args.databaseId);
+    const dbId = notionPageId(args.databaseId);
+    const authorize = () => notionToken(ctx, dbId);
+    const token = await authorize();
 
     const db = await notionFetch(token, `/databases/${dbId}`);
     const props = db.properties as Record<string, { type: string }>;
@@ -322,7 +415,7 @@ export const exportVocab = action({
       const children = [r.jp, r.reading, r.meaning, r.example]
         .filter((x): x is string => Boolean(x))
         .map((s) => para(s));
-      await notionFetch(token, `/pages`, "POST", {
+      await notionFetch(authorize, `/pages`, "POST", {
         parent: { database_id: dbId },
         properties: { [titleProp]: { title: [{ text: { content: r.en } }] } },
         children,
@@ -409,44 +502,44 @@ export const approveAndExecute = action({
   args: { suggestionId: v.id("suggestions"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ url: string } | null> => {
     await requireOwner(ctx, args.serviceKey);
-    const suggestion = await ctx.runQuery(internal.suggestions.internalGetById, { suggestionId: args.suggestionId });
-    if (!suggestion) throw new Error("Suggestion not found");
-    const written = await writeSuggestion(ctx, await notionToken(ctx), suggestion);
-    // Close the job out only after every suggestion on it has been
-    // resolved (executed or rejected). No-op while others are still
-    // pending/approved.
-    await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, {
-      jobId: suggestion.jobId,
-    });
-    return written;
+    return applySuggestion(ctx, args.suggestionId);
   },
 });
+
+type Edit = Pick<Doc<"suggestions">, "pageId" | "content" | "contextBefore" | "contextAfter">;
+
+async function applySuggestion(ctx: ActionCtx, suggestionId: Id<"suggestions">, edit?: Edit) {
+  const suggestion = await ctx.runQuery(internal.suggestions.internalGetById, { suggestionId });
+  if (!suggestion) throw new Error("Suggestion not found");
+  const written = await writeSuggestion(ctx, suggestionId, edit ?? suggestion);
+  await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, { jobId: suggestion.jobId });
+  return written;
+}
 
 // Null when somebody else has decided the edit or is writing it right now.
 async function writeSuggestion(
   ctx: ActionCtx,
-  token: string,
-  suggestion: Doc<"suggestions">,
+  suggestionId: Id<"suggestions">,
+  edit: Edit,
 ): Promise<{ url: string } | null> {
-  const suggestionId = suggestion._id;
-  if (!(await ctx.runMutation(internal.suggestions.claimWrite, { suggestionId }))) return null;
+  const claim = await ctx.runMutation(internal.suggestions.claimWrite, { suggestionId });
+  if (claim === null) return null;
+  let approvedAt = claim;
   const setStatus = (status: "pending" | "executed") =>
-    ctx.runMutation(internal.suggestions.internalSetStatus, { suggestionId, status });
-  const pageId = bareId(suggestion.pageId);
-  let inserted: { results?: { id: string }[] };
+    ctx.runMutation(internal.suggestions.internalSetStatus, { suggestionId, approvedAt, status });
+  let url: string;
   try {
-    const after = await findInsertionBlock(token, pageId, suggestion.contextBefore);
-    inserted = await notionFetch(token, `/blocks/${pageId}/children`, "PATCH", {
-      children: markdownToBlocks(suggestion.content),
-      ...(after ? { after } : {}),
+    url = await insertMarkdown(ctx, edit, async () => {
+      const renewed = await ctx.runMutation(internal.suggestions.claimWrite, { suggestionId, renew: approvedAt });
+      if (renewed === null) throw new Error("Edit was taken over");
+      approvedAt = renewed;
     });
   } catch (error) {
     // Back to where it can be decided again. No client offers any other state.
-    await setStatus("pending");
+    if (!(await setStatus("pending"))) return null;
     throw error;
   }
-  await setStatus("executed");
-  return { url: notionUrl(pageId, inserted.results?.[0]?.id) };
+  return (await setStatus("executed")) ? { url } : null;
 }
 
 export const approveAllAndExecute = action({
@@ -454,11 +547,10 @@ export const approveAllAndExecute = action({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const pending = await ctx.runQuery(internal.suggestions.internalGetPendingByJob, { jobId: args.jobId });
-    const token = await notionToken(ctx);
     const failures: string[] = [];
     for (const suggestion of pending) {
       try {
-        await writeSuggestion(ctx, token, suggestion);
+        await writeSuggestion(ctx, suggestion._id, suggestion);
       } catch (e) {
         failures.push(`${suggestion.pageName}: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -508,32 +600,25 @@ export const importInsightsFromNotion = action({
   },
 });
 
-// Place an enriched insight into its chosen Notion page as a quote
-// block (+ attribution paragraph). Mirrors approveAndExecute: build blocks from
-// the stored markdown, anchor via contextBefore, append, mark the row placed.
+// Both clients treat a successful response as confirmation that the quote landed.
 export const placeInsight = action({
   args: { insightId: v.id("insights"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ url: string }> => {
     await requireOwner(ctx, args.serviceKey);
-    const insight = await ctx.runQuery(internal.insights.internalGetById, { id: args.insightId });
-    if (!insight) throw new Error("Insight not found");
-    if (!insight.notionPageId || !insight.notionContent) {
-      throw new Error("Insight has no Notion target to place");
+    const claim = { id: args.insightId, token: crypto.randomUUID() };
+    const edit = await ctx.runMutation(internal.insights.claimPlacement, claim);
+    const finish = (placed: boolean) => ctx.runMutation(internal.insights.finishPlacement, { ...claim, placed });
+    let url: string;
+    try {
+      url = await insertMarkdown(ctx, edit, async () => {
+        await ctx.runMutation(internal.insights.renewPlacement, claim);
+      });
+    } catch (error) {
+      await finish(false);
+      throw error;
     }
-
-    const token = await notionToken(ctx);
-
-    const cleanPageId = bareId(insight.notionPageId);
-    const blocks = markdownToBlocks(insight.notionContent);
-    const afterBlockId = await findInsertionBlock(token, cleanPageId, insight.notionContextBefore);
-
-    const inserted = await notionFetch(token, `/blocks/${cleanPageId}/children`, "PATCH", {
-      children: blocks,
-      ...(afterBlockId ? { after: afterBlockId } : {}),
-    });
-
-    await ctx.runMutation(internal.insights.internalMarkPlaced, { id: args.insightId });
-    return { url: notionUrl(cleanPageId, inserted.results?.[0]?.id) };
+    if (!(await finish(true))) throw new Error("The insight changed during the write. Check the page in Notion.");
+    return { url };
   },
 });
 
@@ -612,19 +697,19 @@ export const fetchPageBlocks = action({
 const OPAQUE = new Set(["child_page", "child_database", "table", "synced_block"]);
 
 // Blocks under a toggle, a list item or a column, in page order.
-async function nestedBlocks(token: string, pageId: string) {
-  const out: { block: { id: string; type: string; [k: string]: unknown }; parent: string }[] = [];
+async function nestedBlocks(token: string, pageId: string, top?: PageBlock[]) {
+  const out: { block: PageBlock; parent: string }[] = [];
   let budget = 40;
-  const walk = async (parent: string, depth: number) => {
-    for (const b of await fetchAllBlocks(token, parent)) {
+  const walk = async (parent: string, depth: number, blocks: PageBlock[]) => {
+    for (const b of blocks) {
       out.push({ block: b, parent });
       if (b.has_children && depth < 3 && budget > 0 && !OPAQUE.has(b.type)) {
         budget--;
-        await walk(b.id, depth + 1);
+        await walk(b.id, depth + 1, await fetchAllBlocks(token, b.id));
       }
     }
   };
-  await walk(pageId, 0);
+  await walk(pageId, 0, top ?? (await fetchAllBlocks(token, pageId)));
   return out;
 }
 
@@ -658,28 +743,83 @@ async function sameTitlePage(token: string, title: string): Promise<{ id: string
   return hit ? { id: hit.id, url: hit.url } : null;
 }
 
-async function createPage(token: string, databaseId: string, title: string, markdown: string): Promise<string> {
+// A rate limit can keep a write waiting past the end of its claim.
+function writeAccess(ctx: ActionCtx, pageId: string, checkClaim: () => Promise<void>) {
+  return async () => {
+    await checkClaim();
+    return notionToken(ctx, pageId);
+  };
+}
+
+async function createPage(
+  ctx: ActionCtx,
+  databaseId: string,
+  title: string,
+  markdown: string,
+  checkClaim: () => Promise<void>,
+): Promise<string> {
+  const token = await notionToken(ctx, databaseId);
   const existing = await sameTitlePage(token, title);
   if (existing) throw new Error(`A page titled "${title}" already exists: ${existing.url}`);
-  const db = await notionFetch(token, `/databases/${bareId(databaseId)}`);
+  const db = await notionFetch(token, `/databases/${databaseId}`);
   const titleProp = Object.entries(db.properties as Record<string, { type: string }>).find(
     ([, p]) => p.type === "title",
   )?.[0];
   if (!titleProp) throw new Error("database has no title property");
-  const page = await notionFetch(token, "/pages", "POST", {
-    parent: { database_id: bareId(databaseId) },
+  const page = await notionFetch(writeAccess(ctx, databaseId, checkClaim), "/pages", "POST", {
+    parent: { database_id: databaseId },
     properties: { [titleProp]: { title: [{ type: "text", text: { content: title } }] } },
     children: markdownToBlocks(markdown),
   });
   return page.id as string;
 }
 
-async function insertMarkdown(token: string, pageId: string, markdown: string) {
-  const blocks = await fetchAllBlocks(token, pageId);
-  await notionFetch(token, `/blocks/${pageId}/children`, "PATCH", {
-    children: markdownToBlocks(markdown),
-    after: blocks.at(-1)?.id,
-  });
+async function insertionPoint(token: string, pageId: string, edit: Edit) {
+  let parent = pageId;
+  let siblings = await fetchAllBlocks(token, pageId);
+  const before = contextLines(edit.contextBefore).reverse();
+  const after = contextLines(edit.contextAfter);
+  let match = matchContext(siblings, before, after);
+  if (!match?.closest && (before.length || after.length) && siblings.some((b) => b.has_children)) {
+    const all = await nestedBlocks(token, pageId, siblings);
+    match = matchContext(
+      all.map((entry) => entry.block),
+      before,
+      after,
+    );
+    if (match) {
+      // Notion's "after" must name a child of the parent we write to.
+      // A flattened list's previous block might be in another column.
+      const anchor = all[match.index];
+      parent = anchor.parent;
+      siblings = all.filter((entry) => entry.parent === parent).map((entry) => entry.block);
+      match.index = siblings.indexOf(anchor.block);
+    }
+  }
+  let end = siblings.length - 1;
+  while (end >= 0 && closesPage(siblings[end])) end--;
+  const index = match ? Math.min(match.index - (match.preceding ? 0 : 1), end) : end;
+  return { parent, anchor: siblings[index]?.id, first: index < 0 && siblings.length > 0 };
+}
+
+async function insertMarkdown(ctx: ActionCtx, edit: Edit, checkClaim: () => Promise<void>): Promise<string> {
+  const pageId = notionPageId(edit.pageId);
+  const token = await notionToken(ctx, pageId);
+  const { parent, anchor, first } = await insertionPoint(token, pageId, edit);
+
+  // The older API only supports "after". Use the start position to keep
+  // a page's original footer intact when there is no preceding block.
+  const position = first ? { position: { type: "start" } } : { after: anchor };
+  const result: { results?: { id: string }[] } = await notionFetch(
+    writeAccess(ctx, pageId, checkClaim),
+    `/blocks/${parent}/children`,
+    "PATCH",
+    { children: markdownToBlocks(edit.content), ...position },
+    first ? "2026-03-11" : NOTION_VERSION,
+  );
+  // An append response can also contain the block we inserted after.
+  const blockId = result.results?.find((block) => block.id !== anchor)?.id;
+  return notionUrl(pageId, blockId);
 }
 
 function blocksAsMarkdown(blocks: Record<string, unknown>[]) {
@@ -718,51 +858,26 @@ export const fetchPageAsMarkdown = action({
   },
 });
 
-// A receipt can feed another page parameter. Only the id may enter an API path
-// or the Settings exclusion check, never a URL's query or block fragment.
-function workflowPageId(page: string) {
-  const value = page.trim();
-  const id = bareId(
-    value.startsWith("https://") ? (new URL(value).pathname.match(/([a-f\d]{32})\/?$/i)?.[1] ?? "") : value,
-  );
-  if (!/^[a-z\d]+$/i.test(id)) throw new Error("Expected a Notion page ID or URL");
-  return id;
-}
-
 export async function runWorkflowNotion(
   ctx: ActionCtx,
   operation: string,
   params: Record<string, string>,
+  checkClaim: () => Promise<void>,
 ): Promise<string> {
-  const { databaseId, excludePages } = await ctx.runQuery(internal.connectors.notionConfig, {});
-  const token = await notionToken(ctx);
-  const assertWritable = (id: string) => {
-    const blocked = excludePages?.find((p) => bareId(p.id).toLowerCase() === id.toLowerCase());
-    if (blocked) throw new Error(`${blocked.name} is excluded from Notion writes`);
-  };
+  const { databaseId } = await ctx.runQuery(internal.connectors.notionConfig, {});
   if (operation === "createPage") {
     if (!databaseId) throw new Error("Configure a Notion database in Settings");
-    const id = workflowPageId(databaseId);
-    assertWritable(id);
-    return notionUrl(await createPage(token, id, params.title, params.markdown));
+    return notionUrl(await createPage(ctx, notionPageId(databaseId), params.title, params.markdown, checkClaim));
   }
-  const id = workflowPageId(params.page);
+  const id = notionPageId(params.page);
   if (operation === "readPage") {
-    const blocks = await nestedBlocks(token, id);
+    const blocks = await nestedBlocks(await notionToken(ctx), id);
     return blocksAsMarkdown(blocks.map(({ block }) => block)).trimEnd();
   }
   if (operation !== "append") throw new Error(`Unknown Notion operation: ${operation}`);
-  assertWritable(id);
-  await insertMarkdown(token, id, params.markdown);
+  await insertMarkdown(ctx, { pageId: id, content: params.markdown }, checkClaim);
   return notionUrl(id);
 }
-
-export const markExecuted = internalMutation({
-  args: { suggestionId: v.id("suggestions") },
-  handler: async (ctx, args) => {
-    await ctx.db.patch(args.suggestionId, { status: "executed", rejectReason: undefined });
-  },
-});
 
 export const getDatabaseDetails = action({
   args: { dbIds: v.array(v.string()), serviceKey: v.optional(v.string()) },

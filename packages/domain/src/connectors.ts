@@ -12,7 +12,7 @@ export type ConnectorDirection = (typeof CONNECTOR_DIRECTIONS)[number];
 export const CONNECTOR_AUTHS = ["oauth", "token", "env", "path", "cli", "app", "none"] as const;
 export type ConnectorAuth = (typeof CONNECTOR_AUTHS)[number];
 
-export const CONNECTOR_STATUSES = ["connected", "checking", "error"] as const;
+export const CONNECTOR_STATUSES = ["connected", "checking", "error", "disconnected"] as const;
 export type ConnectorStatus = (typeof CONNECTOR_STATUSES)[number];
 
 type Text = { ko: string; en: string };

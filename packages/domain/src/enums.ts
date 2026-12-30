@@ -81,7 +81,7 @@ export type RejectReason = (typeof REJECT_REASONS)[number];
 // An edit is `approved` only while it is being written. One that is still there
 // after this long was left behind, by a write that died or by a client that
 // only marked it, and is as open as a pending one.
-const EDIT_WRITE_MS = 2 * 60_000;
+export const EDIT_WRITE_MS = 2 * 60_000;
 export function isOpenEdit(edit: { status: string; approvedAt?: number }, now = Date.now()): boolean {
   if (edit.status === "approved") return now - (edit.approvedAt ?? 0) > EDIT_WRITE_MS;
   return edit.status === "pending";

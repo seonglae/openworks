@@ -63,6 +63,65 @@ async function setStatus(t: T, id: Id<"suggestions">, status: SuggestionStatus) 
 }
 
 describe("queuing a batch of Notion suggestions", () => {
+  it("leaves excluded destinations out of a batch while keeping the rest", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    await t.mutation(internal.connectors.saveNotion, {
+      name: "Notes",
+      auth: "token",
+      secret: { accessToken: "token" },
+    });
+    await t.mutation(api.connectors.setNotionConfig, {
+      ...auth,
+      excludePages: [
+        { id: "PAGE1", name: "Drafts" },
+        { id: "01234567-89ab-cdef-0123-456789abcdef", name: "Journal" },
+      ],
+    });
+    await t.mutation(api.suggestions.addBatch, {
+      ...auth,
+      jobId,
+      suggestions: [
+        suggestion(0),
+        suggestion(1),
+        suggestion(2, { pageId: "https://www.notion.so/Journal-0123456789ABCDEF0123456789ABCDEF?view=1#block" }),
+        suggestion(3, {
+          pageId: "https://notion.so/team/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?v=1&p=0123456789abcdef0123456789abcdef&pm=s",
+        }),
+      ],
+    });
+    expect((await t.query(api.suggestions.listByJob, { ...auth, jobId })).map((s) => s.pageId)).toEqual(["page-0"]);
+    expect((await readJob(t, jobId))?.status).toBe("suggested");
+  });
+
+  it("keeps a malformed destination local to its edit when exclusions are set", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    await t.mutation(internal.connectors.saveNotion, {
+      name: "Notes",
+      auth: "token",
+      secret: { accessToken: "token" },
+    });
+    const page = "0123456789abcdef0123456789abcdef";
+    await t.mutation(api.connectors.setNotionExclusion, { ...auth, page, excluded: true });
+    const invalid = ["", "http://notion.so/bad", "notion.so/bad", "https://"];
+    await t.mutation(api.suggestions.addBatch, {
+      ...auth,
+      jobId,
+      suggestions: [
+        suggestion(0),
+        ...invalid.map((pageId, i) => suggestion(i + 1, { pageId })),
+        suggestion(5, { pageId: page }),
+        suggestion(6),
+      ],
+    });
+    const rows = await t.query(api.suggestions.listByJob, { ...auth, jobId });
+    expect(rows.map((s) => s.pageId)).toEqual(["page-0", ...invalid, "page-6"]);
+    expect((await readJob(t, jobId))?.status).toBe("suggested");
+    await expect(t.action(api.notion.approveAndExecute, { ...auth, suggestionId: rows[1]._id })).rejects.toThrow(/ID/);
+    expect((await statuses(t, jobId)).every((s) => s === "pending")).toBe(true);
+  });
+
   it("stores every row as pending and moves the job into triage", async () => {
     const t = withConvex();
     const jobId = await seedJob(t);

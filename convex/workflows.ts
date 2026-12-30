@@ -23,6 +23,7 @@ import type { Doc, Id } from "./_generated/dataModel";
 import {
   internalAction,
   internalMutation,
+  internalQuery,
   mutation,
   query,
   type MutationCtx,
@@ -566,6 +567,14 @@ export const claimCloudStep = internalMutation({
   },
 });
 
+export const cloudStepRunning = internalQuery({
+  args: cloudStep,
+  handler: async (ctx, { stepId }) => {
+    const step = await ctx.db.get(stepId);
+    return step?.status === "running" && (await ctx.db.get(step.runId))?.status === "running";
+  },
+});
+
 export const recordCloudStep = internalMutation({
   args: {
     ...cloudStep,
@@ -611,7 +620,10 @@ export const runCloudStep = internalAction({
           result: { memo: { project, title, body } },
         });
       } else if (op.connector === "notion") {
-        const output = await runWorkflowNotion(ctx, op.operation, params);
+        const output = await runWorkflowNotion(ctx, op.operation, params, async () => {
+          if (!(await ctx.runQuery(internal.workflows.cloudStepRunning, { stepId })))
+            throw new Error("Workflow step is no longer running");
+        });
         await ctx.runMutation(internal.workflows.recordCloudStep, { stepId, result: { output } });
       } else {
         throw new Error(`Unknown cloud operation: ${op.connector}.${op.operation}`);

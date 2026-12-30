@@ -71,6 +71,12 @@ Before you choose **Place**, compare the preview with the saved quote.
 Openworks can replace a long dash with a comma or colon in the Notion
 copy while keeping the dash in Insights.
 
+On the web, you can place another quote while the first says
+**Placing…**. If **Place** times out, Openworks may still be waiting
+for Notion. Check the page and refresh Insights. Choosing **Place**
+again during the wait won't add a second copy. Dismissing the insight
+stops the next retry. It cannot undo a request already sent to Notion.
+
 Set `NOTION_INSIGHTS_ROOT` on the worker to tell the agent which page
 to search under.
 
@@ -98,6 +104,8 @@ with child databases. Choose **import**. The importer reads up to 3,000 nonempty
 and skips duplicates. For export, enter a database ID beside **Notion DB**
 and choose **export to Notion**. This saves the database setting and
 creates a page per expression. Repeating the export can create duplicates.
+If the database is [excluded in Settings](/docs/configuration/#connectors),
+choose another database or allow writes before exporting.
 
 ## Diet
 

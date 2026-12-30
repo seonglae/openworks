@@ -49,17 +49,58 @@ export const devices = query({
   },
 });
 
-const notionRow = (ctx: Pick<QueryCtx, "db">) =>
+export const notionRow = (ctx: Pick<QueryCtx, "db">) =>
   ctx.db
     .query("connectors")
     .withIndex("by_type", (q) => q.eq("type", "notion"))
     .first();
 
+// In a database preview the path names the database and p names the open
+// page. A broken preview link must never fall back to the database.
+export function parseNotionPageId(page: string) {
+  const value = page.trim();
+  if (/^https:\/\//i.test(value)) {
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      return;
+    }
+    const peek = url.searchParams.get("p");
+    const id = peek === null ? url.pathname.replace(/-/g, "").match(/([a-f\d]{32})\/?$/i)?.[1] : peek.replace(/-/g, "");
+    if (id && /^[a-f\d]{32}$/i.test(id)) return id;
+  } else {
+    const id = value.replace(/-/g, "");
+    if (/^[a-z\d]+$/i.test(id)) return id;
+  }
+}
+
+export function notionPageId(page: string) {
+  const id = parseNotionPageId(page);
+  if (!id) throw new Error("Expected a Notion page ID or URL");
+  return id;
+}
+
+export function excludedNotionPage(row: Doc<"connectors"> | null, page: string) {
+  const exclusions = row?.config?.excludePages;
+  if (!exclusions?.length) return;
+  // A malformed suggestion fails when applied, without losing its whole batch.
+  const key = parseNotionPageId(page)?.toLowerCase();
+  if (key) return exclusions.find((p) => parseNotionPageId(p.id)?.toLowerCase() === key);
+}
+
 // The Notion token every Notion action uses: the connected workspace's, or the
 // deployment's NOTION_TOKEN when Notion was set up that way.
 export const notionSecret = internalQuery({
-  args: {},
-  handler: async (ctx): Promise<string | null> => (await notionRow(ctx))?.secret?.accessToken ?? null,
+  args: { writeTo: v.optional(v.string()) },
+  handler: async (ctx, { writeTo }): Promise<string | null> => {
+    const row = await notionRow(ctx);
+    if (writeTo !== undefined) {
+      const blocked = excludedNotionPage(row, writeTo);
+      if (blocked) throw new Error(`${blocked.name} is excluded from Notion writes in Settings`);
+    }
+    return row?.secret?.accessToken ?? null;
+  },
 });
 
 // Workflow I/O requires a current connection even on installations with an
@@ -73,8 +114,8 @@ export const notionConfig = internalQuery({
   },
 });
 
-export async function notionToken(ctx: ActionCtx): Promise<string> {
-  const token = (await ctx.runQuery(internal.connectors.notionSecret, {})) ?? process.env.NOTION_TOKEN;
+export async function notionToken(ctx: ActionCtx, writeTo?: string): Promise<string> {
+  const token = (await ctx.runQuery(internal.connectors.notionSecret, { writeTo })) ?? process.env.NOTION_TOKEN;
   if (!token) throw new Error("Notion is not connected: connect it in Settings");
   return token;
 }
@@ -99,14 +140,26 @@ export const saveNotion = internalMutation({
   },
 });
 
-// A deployment that set NOTION_TOKEN before connectors existed reads as a
-// connected Notion, so its database and root page have a row to live on.
+export const hasEnvNotion = query({
+  args: { serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    return Boolean(process.env.NOTION_TOKEN);
+  },
+});
+
 export const adoptEnvNotion = mutation({
   args: { serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    if (!process.env.NOTION_TOKEN || (await notionRow(ctx))) return null;
+    if (!process.env.NOTION_TOKEN) return null;
+    const existing = await notionRow(ctx);
+    if (existing && existing.status !== "disconnected") return null;
     const now = Date.now();
+    if (existing) {
+      await ctx.db.patch(existing._id, { auth: "env", status: "connected", updatedAt: now });
+      return existing._id;
+    }
     return await ctx.db.insert("connectors", {
       type: "notion",
       name: "Notion",
@@ -225,9 +278,35 @@ export const setNotionConfig = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const row = await notionRow(ctx);
-    if (!row) throw new Error("Connect Notion first");
+    if (row?.status !== "connected") throw new Error("Connect Notion first");
     const { serviceKey: _serviceKey, ...fields } = args;
     await ctx.db.patch(row._id, { config: { ...row.config, ...fields }, updatedAt: Date.now() });
+  },
+});
+
+// Change one entry against the current list so a second open Settings tab
+// cannot accidentally remove a page that was just excluded.
+export const setNotionExclusion = mutation({
+  args: { page: v.string(), excluded: v.boolean(), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const row = await notionRow(ctx);
+    if (row?.status !== "connected") throw new Error("Connect Notion first");
+    const page = args.page.trim();
+    const id = notionPageId(page).toLowerCase();
+    const pages = row.config?.excludePages ?? [];
+    const existing = excludedNotionPage(row, id);
+    if (args.excluded === Boolean(existing)) return;
+    let excludePages;
+    if (args.excluded) {
+      if (!/^[a-f\d]{32}$/.test(id)) throw new Error("Paste a Notion page or database URL or ID");
+      const slug = page.match(/\/([^/?#]+)-([a-f\d]{32})\/?(?:[?#].*)?$/i);
+      const name = slug && slug[2].toLowerCase() === id ? decodeURIComponent(slug[1]).replace(/-/g, " ") : id;
+      excludePages = [...pages, { id, name }];
+    } else {
+      excludePages = pages.filter((p) => parseNotionPageId(p.id)?.toLowerCase() !== id);
+    }
+    await ctx.db.patch(row._id, { config: { ...row.config, excludePages }, updatedAt: Date.now() });
   },
 });
 
@@ -303,7 +382,21 @@ export const remove = mutation({
   args: { id: v.id("connectors"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    if ((await ctx.db.get(args.id))?.type === "obsidian")
+    const row = await ctx.db.get(args.id);
+    if (row?.type === "notion" && row.config?.excludePages?.length) {
+      // The deployment token can still write while the workspace is disconnected.
+      await ctx.db.replace(row._id, {
+        type: "notion",
+        name: "Notion",
+        auth: "none",
+        status: "disconnected",
+        config: { excludePages: row.config.excludePages },
+        createdAt: row.createdAt,
+        updatedAt: Date.now(),
+      });
+      return;
+    }
+    if (row?.type === "obsidian")
       await ctx.scheduler.runAfter(0, internal.workflows.vaultDisconnected, { connectorId: args.id });
     await ctx.db.delete(args.id);
   },

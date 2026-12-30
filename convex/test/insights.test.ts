@@ -579,26 +579,51 @@ describe("harvesting insights from finished jobs", () => {
 });
 
 describe("placement from the notion action", () => {
-  it("reads back the row the placement action was given", async () => {
+  const target = { status: "suggested", notionPageId: "page-1", notionContent: "> Note" } as const;
+
+  it("claims the quote and its surrounding context together", async () => {
     const t = withConvex();
-    const id = await seedInsight(t, { text: "to be placed", notionPageId: "page-1" });
-    const row = await t.query(internal.insights.internalGetById, { id });
-    expect(row).toMatchObject({ text: "to be placed", notionPageId: "page-1" });
+    const id = await seedInsight(t, { ...target, notionContextBefore: "Intro", notionContextAfter: "End" });
+    expect(await t.mutation(internal.insights.claimPlacement, { id, token: "first" })).toEqual({
+      pageId: "page-1",
+      content: "> Note",
+      contextBefore: "Intro",
+      contextAfter: "End",
+    });
   });
 
-  it("reads back nothing when the insight was deleted before the action ran", async () => {
+  it("cannot claim an insight deleted before the action ran", async () => {
     const t = withConvex();
     const id = await seedInsight(t);
     await t.mutation(api.insights.remove, { ...auth, id });
-    expect(await t.query(internal.insights.internalGetById, { id })).toBeNull();
+    await expect(t.mutation(internal.insights.claimPlacement, { id, token: "first" })).rejects.toThrow(/not found/);
   });
 
   it("stamps the placement time when the quote lands in notion", async () => {
     const t = withConvex();
-    const id = await seedInsight(t, { status: "suggested" });
-    await t.mutation(internal.insights.internalMarkPlaced, { id });
+    const id = await seedInsight(t, target);
+    const claim = { id, token: "first" };
+    await t.mutation(internal.insights.claimPlacement, claim);
+    await t.mutation(internal.insights.finishPlacement, { ...claim, placed: true });
     const row = await readInsight(t, id);
     expect(row?.status).toBe("placed");
     expect(row?.placedAt).toBeGreaterThan(0);
+    expect(row).not.toHaveProperty("placementClaim");
+  });
+
+  it("discards the old placement when a new target is suggested for the same insight", async () => {
+    const t = withConvex();
+    const id = await seedInsight(t, target);
+    const old = { id, token: "first" };
+    await t.mutation(internal.insights.claimPlacement, old);
+    await t.mutation(api.insights.completeEnrich, { ...auth, id, notionPageId: "page-2", notionContent: "> Revised" });
+    await expect(t.mutation(internal.insights.renewPlacement, old)).rejects.toThrow(/no longer active/);
+    const next = { id, token: "second" };
+    expect(await t.mutation(internal.insights.claimPlacement, next)).toMatchObject({
+      pageId: "page-2",
+      content: "> Revised",
+    });
+    expect(await t.mutation(internal.insights.finishPlacement, { ...old, placed: true })).toBe(false);
+    expect(await t.mutation(internal.insights.finishPlacement, { ...next, placed: true })).toBe(true);
   });
 });

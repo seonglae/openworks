@@ -64,7 +64,7 @@ export function InsightsView() {
     "bg-paper-warm/40 border border-rule-light rounded px-2 py-1.5 text-[12px] text-ink focus:border-rust outline-none";
 
   const [raw, setRaw] = useState("");
-  const [busy, setBusy] = useState<string | null>(null);
+  const [placing, setPlacing] = useState<Set<Id<"insights">>>(new Set());
   const [msg, setMsg] = useState<string | null>(null);
   const [notionPage, setNotionPage] = useState("");
   const [openIds, setOpenIds] = useState<Set<string>>(new Set());
@@ -118,14 +118,18 @@ export function InsightsView() {
   };
 
   const doPlace = async (id: Id<"insights">) => {
-    setBusy(id);
+    setPlacing((prev) => new Set(prev).add(id));
     try {
       await openNotion(() => placeInsight({ insightId: id }));
       setMsg(t("placed"));
     } catch (e) {
       setMsg(`${t("notionFailed")} ${String((e as Error).message).slice(0, 80)}`);
     } finally {
-      setBusy(null);
+      setPlacing((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -229,6 +233,7 @@ export function InsightsView() {
       <div className="flex flex-col divide-y divide-rule-light">
         {rows.map((it) => {
           const open = openIds.has(it._id);
+          const busy = placing.has(it._id);
           return (
             <div key={it._id} className={open ? undefined : OFFSCREEN_SKIP}>
               <button onClick={() => toggleOpen(it._id)} className="w-full flex items-start gap-2 text-left py-2.5">
@@ -301,13 +306,13 @@ export function InsightsView() {
                         <div className="flex flex-wrap gap-2 mt-2">
                           <button
                             onClick={() => doPlace(it._id)}
-                            disabled={busy === it._id}
+                            disabled={busy}
                             className="droplet px-3 py-1 mono text-[11px] tracking-wider text-rust disabled:opacity-40"
                           >
-                            {t(busy === it._id ? "placing" : "place")}
+                            {t(busy ? "placing" : "place")}
                           </button>
                           <RejectReasonPicker
-                            disabled={busy === it._id}
+                            disabled={busy}
                             onReject={(reason) => dismiss(it._id, reason)}
                             className="px-2 py-1.5 mono text-[11px] tracking-wider text-ink-4 hover:text-rust"
                           >

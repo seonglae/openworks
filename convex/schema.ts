@@ -1310,6 +1310,7 @@ export default defineSchema({
     ),
     rejectReason: v.optional(rejectReason),
     error: v.optional(v.string()),
+    placementClaim: v.optional(v.object({ token: v.string(), renewedAt: v.number() })),
     placedAt: v.optional(v.number()),
     createdAt: v.number(),
   })

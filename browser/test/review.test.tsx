@@ -165,6 +165,32 @@ describe("Insights decisions", () => {
     expect(tab.opener).toBeNull();
     expect(tab.location.href).toBe("https://www.notion.so/page#block");
   });
+
+  it("keeps Place disabled for a quote while another placement finishes", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    let finish!: (value: { url: string }) => void;
+    convex.act.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    convex.data.set("insights:listPaged", [
+      { _id: "i1", text: "First", status: "suggested", notionPageId: "p1", notionContent: "> First" },
+      { _id: "i2", text: "Second", status: "suggested", notionPageId: "p2", notionContent: "> Second" },
+    ]);
+    render(<InsightsView />);
+    click("First");
+    click("Second");
+    const [first, second] = screen.getAllByRole("button", { name: "Place" });
+    fireEvent.click(first);
+    fireEvent.click(second);
+    await screen.findByText("Placed in Notion");
+    expect(second).toBeEnabled();
+    expect(first).toBeDisabled();
+    expect(first).toHaveTextContent("Placing");
+    finish({ url: "https://www.notion.so/p1#block" });
+    await waitFor(() => expect(first).toBeEnabled());
+  });
 });
 
 describe("the server's Feed card", () => {

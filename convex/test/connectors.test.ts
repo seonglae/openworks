@@ -46,6 +46,80 @@ describe("connectors", () => {
     expect(rows.map((r) => r.name)).toEqual(["New"]);
   });
 
+  it("offers the deployment token without exposing it and keeps exclusions when adopting it again", async () => {
+    const t = withConvex();
+    await expect(t.query(api.connectors.hasEnvNotion, auth)).resolves.toBe(false);
+    process.env.NOTION_TOKEN = "env-token";
+    await expect(t.query(api.connectors.hasEnvNotion, {})).rejects.toThrow(/auth required/);
+    await expect(t.query(api.connectors.hasEnvNotion, auth)).resolves.toBe(true);
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
+    const page = "0123456789abcdef0123456789abcdef";
+    await t.mutation(api.connectors.setNotionExclusion, { ...auth, page, excluded: true });
+    await t.mutation(internal.connectors.saveNotion, { name: "Notes", auth: "oauth", secret });
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, databaseId: "vocab", rootPageId: "root" });
+    const [workspace] = await t.query(api.connectors.list, auth);
+    await t.mutation(api.connectors.remove, { ...auth, id: workspace._id });
+    await expect(t.query(internal.connectors.notionSecret, {})).resolves.toBeNull();
+    await expect(t.query(internal.connectors.notionConfig, {})).rejects.toThrow(/not connected/);
+    await expect(t.mutation(api.connectors.setNotionConfig, { ...auth, excludePages: [] })).rejects.toThrow(/Connect/);
+    await expect(t.mutation(api.connectors.setNotionExclusion, { ...auth, page, excluded: false })).rejects.toThrow(
+      /Connect/,
+    );
+    await expect(t.query(internal.connectors.notionSecret, { writeTo: page })).rejects.toThrow(/excluded/);
+
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
+    const rows = await t.query(api.connectors.list, auth);
+    expect(rows).toMatchObject([{ status: "connected", auth: "env", hasSecret: false }]);
+    expect(await t.query(internal.connectors.notionConfig, {})).toEqual({ excludePages: [{ id: page, name: page }] });
+  });
+
+  it("keeps exclusions across a disconnect and a new sign-in without a deployment token", async () => {
+    const t = withConvex();
+    await t.mutation(internal.connectors.saveNotion, { name: "Notes", auth: "token", secret });
+    const page = "0123456789abcdef0123456789abcdef";
+    await t.mutation(api.connectors.setNotionExclusion, { ...auth, page, excluded: true });
+    const [workspace] = await t.query(api.connectors.list, auth);
+    await t.mutation(api.connectors.remove, { ...auth, id: workspace._id });
+    await expect(t.query(internal.connectors.notionSecret, {})).resolves.toBeNull();
+    await t.mutation(internal.connectors.saveNotion, { name: "Notes", auth: "oauth", secret });
+    await expect(t.query(internal.connectors.notionSecret, { writeTo: page })).rejects.toThrow(/excluded/);
+    await t.mutation(api.connectors.setNotionExclusion, { ...auth, page, excluded: false });
+    await expect(t.query(internal.connectors.notionSecret, { writeTo: page })).resolves.toBe(secret.accessToken);
+  });
+
+  it("adds or removes one Notion destination at a time and keeps the other settings", async () => {
+    const t = withConvex();
+    await t.mutation(internal.connectors.saveNotion, { name: "Workspace", auth: "token", secret });
+    const other = { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Drafts" };
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, databaseId: "vocab", excludePages: [other] });
+    const change = (page: string, excluded = true) =>
+      t.mutation(api.connectors.setNotionExclusion, { ...auth, page, excluded });
+    const config = () => t.query(internal.connectors.notionConfig, {});
+    const id = "0123456789abcdef0123456789abcdef";
+    await change(`https://www.notion.so/Reading-list-${id}?v=1#${other.id}`);
+    await change("01234567-89AB-CDEF-0123-456789ABCDEF");
+    expect(await config()).toEqual({ databaseId: "vocab", excludePages: [other, { id, name: "Reading list" }] });
+    await expect(change("invalid")).rejects.toThrow(/ID/);
+    await change(id, false);
+    expect(await config()).toEqual({ databaseId: "vocab", excludePages: [other] });
+  });
+
+  it("excludes the page open in a database preview and leaves the database writable", async () => {
+    const t = withConvex();
+    await t.mutation(internal.connectors.saveNotion, { name: "Workspace", auth: "token", secret });
+    const database = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const id = "0123456789abcdef0123456789abcdef";
+    const url = `https://notion.so/team/Journal-${database}?v=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb&p=`;
+    const exclude = (page: string) => t.mutation(api.connectors.setNotionExclusion, { ...auth, page, excluded: true });
+    await exclude(`${url}${id}&pm=s`);
+    await exclude(`${url}01234567-89AB-CDEF-0123-456789ABCDEF&pm=c#block`);
+    expect((await t.query(internal.connectors.notionConfig, {})).excludePages).toEqual([{ id, name: id }]);
+    await expect(t.query(internal.connectors.notionSecret, { writeTo: id })).rejects.toThrow(/excluded/);
+    await expect(t.query(internal.connectors.notionSecret, { writeTo: database })).resolves.toBe(secret.accessToken);
+    await expect(exclude(url)).rejects.toThrow(/ID/);
+    await expect(exclude(`${url}invalid`)).rejects.toThrow(/ID/);
+  });
+
   it("checks a pasted token with Notion before keeping it", async () => {
     vi.stubGlobal(
       "fetch",

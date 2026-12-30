@@ -4,6 +4,7 @@ import { mutation, query, internalQuery, internalMutation } from "./_generated/s
 import { internal } from "./_generated/api";
 import type { Doc } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
+import { excludedNotionPage, notionRow } from "./connectors";
 import { fanOutJobSummarized } from "./agentTriggers";
 import { isOpenEdit } from "@openworks/domain";
 import { rejectReason } from "./validators.ts";
@@ -42,7 +43,9 @@ export const addBatch = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    const notion = await notionRow(ctx);
     for (const s of args.suggestions) {
+      if (excludedNotionPage(notion, s.pageId)) continue;
       await ctx.db.insert("suggestions", {
         jobId: args.jobId,
         status: "pending",
@@ -174,25 +177,35 @@ export const internalGetPendingByJob = internalQuery({
   },
 });
 
-// Takes an edit for writing, or answers false when it is decided or being
-// written already, so pressing twice adds the text once.
+function holdsWrite(s: Doc<"suggestions"> | null, approvedAt: number) {
+  return s?.status === "approved" && s.approvedAt === approvedAt;
+}
+
+// A rate limit can outlast a claim. Before sending a request, renew the
+// same claim only if another attempt hasn't taken over in the meantime.
 export const claimWrite = internalMutation({
-  args: { suggestionId: v.id("suggestions") },
+  args: { suggestionId: v.id("suggestions"), renew: v.optional(v.number()) },
   handler: async (ctx, args) => {
     const s = await ctx.db.get(args.suggestionId);
-    if (!s || !isOpenEdit(s)) return false;
-    await ctx.db.patch(s._id, { status: "approved", approvedAt: Date.now(), rejectReason: undefined });
-    return true;
+    if (!s) return null;
+    if (args.renew === undefined ? !isOpenEdit(s) : !holdsWrite(s, args.renew)) return null;
+    const approvedAt = Date.now();
+    await ctx.db.patch(s._id, { status: "approved", approvedAt, rejectReason: undefined });
+    return approvedAt;
   },
 });
 
 export const internalSetStatus = internalMutation({
   args: {
     suggestionId: v.id("suggestions"),
+    approvedAt: v.optional(v.number()),
     status: v.union(v.literal("pending"), v.literal("approved"), v.literal("rejected"), v.literal("executed")),
   },
   handler: async (ctx, args) => {
+    if (args.approvedAt !== undefined && !holdsWrite(await ctx.db.get(args.suggestionId), args.approvedAt))
+      return false;
     await ctx.db.patch(args.suggestionId, { status: args.status, rejectReason: undefined, approvedAt: undefined });
+    return true;
   },
 });
 
@@ -226,11 +239,7 @@ export const getMissingContext = query({
     const results = [];
     const all = await ctx.db.query("suggestions").take(500);
     for (const s of all) {
-      // Truthiness, not absence: the consumer of these fields
-      // (notion.ts findInsertionBlock) bails on any falsy contextBefore, so ""
-      // anchors nothing and the row still needs a backfill. Agents do emit ""
-      // instead of notion-fetching, and excluding those rows would send the
-      // insert to the bottom of the Notion page.
+      // Agents can leave empty strings on both sides. Neither names a block.
       if (!s.contextBefore && !s.contextAfter) {
         results.push({
           _id: s._id,

@@ -3,20 +3,27 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const convex = vi.hoisted(() => ({
   calls: [] as [string, unknown][],
+  connectors: [] as unknown[],
+  envNotion: false,
   settings: {} as Record<string, unknown>,
 }));
 vi.mock("convex/react", async () => {
   const { getFunctionName } = await import("convex/server");
   const name = (ref: unknown) => getFunctionName(ref as never);
   return {
-    useQuery: (ref: unknown) =>
-      name(ref) === "settings:get" ? convex.settings : name(ref) === "connectors:list" ? [] : null,
+    useQuery: (ref: unknown) => {
+      if (name(ref) === "settings:get") return convex.settings;
+      if (name(ref) === "connectors:list") return convex.connectors;
+      if (name(ref) === "connectors:hasEnvNotion") return convex.envNotion;
+      return null;
+    },
     useMutation: (ref: unknown) => async (args: unknown) => void convex.calls.push([name(ref), args]),
     useAction: () => async () => null,
   };
 });
 
 import { Onboarding } from "../src/Onboarding";
+import { ConnectionsSection } from "../src/Connections";
 
 const fresh = () => ({
   _id: null,
@@ -35,7 +42,48 @@ const click = async (text: string) => {
 
 afterEach(() => {
   convex.calls = [];
+  convex.connectors = [];
+  convex.envNotion = false;
   window.history.replaceState(null, "", "/");
+});
+
+it("lets Settings use the deployment token to manage exclusions without pasting it", async () => {
+  const { rerender } = render(<ConnectionsSection lang="en" />);
+  fireEvent.click(screen.getAllByText("Notion")[0]);
+  expect(screen.queryByText("Use NOTION_TOKEN")).toBeNull();
+  convex.envNotion = true;
+  rerender(<ConnectionsSection lang="en" />);
+  await click("Use NOTION_TOKEN");
+  expect(convex.calls).toEqual([["connectors:adoptEnvNotion", {}]]);
+  convex.connectors = [{ type: "notion", status: "connected", auth: "env", name: "Notion" }];
+  rerender(<ConnectionsSection lang="en" />);
+  expect(screen.getByText("Excluded pages")).toBeVisible();
+  expect(screen.queryByText("Use NOTION_TOKEN")).toBeNull();
+});
+
+it("lets a connected workspace exclude a page and allow writes again in Settings", async () => {
+  const id = "0123456789abcdef0123456789abcdef";
+  convex.connectors = [
+    { type: "notion", status: "connected", name: "Notes", config: { excludePages: [{ id, name: "Journal" }] } },
+  ];
+  render(<ConnectionsSection lang="en" />);
+  fireEvent.click(screen.getAllByText("Notion")[0]);
+  expect(screen.getByText("Journal")).toBeVisible();
+  const page = "https://www.notion.so/Reading-123456789abcdef0123456789abcdef0";
+  fireEvent.change(screen.getByPlaceholderText("Page or database URL or ID"), { target: { value: page } });
+  await click("Exclude");
+  expect(convex.calls.at(-1)).toEqual(["connectors:setNotionExclusion", { page, excluded: true }]);
+  await click("Allow writes");
+  expect(convex.calls.at(-1)).toEqual(["connectors:setNotionExclusion", { page: id, excluded: false }]);
+});
+
+it("explains which Notion pages need their own exclusion in both languages", () => {
+  convex.connectors = [{ type: "notion", status: "connected", name: "Notes" }];
+  const { rerender } = render(<ConnectionsSection lang="en" />);
+  fireEvent.click(screen.getAllByText("Notion")[0]);
+  expect(screen.getByText(/database.*existing pages and subpages separately/i)).toBeVisible();
+  rerender(<ConnectionsSection lang="ko" />);
+  expect(screen.getByText(/데이터베이스.*하위 페이지는 따로 제외/)).toBeVisible();
 });
 
 describe("the first-run onboarding", () => {

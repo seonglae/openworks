@@ -70,7 +70,9 @@ Project memos need no connector. Fill in every field for the operation.
 | Obsidian  | `sink`   | `writeNote`  | Path, Markdown and `replace` or `append` | Relative path |
 | Openworks | `sink`   | `memo`       | Project slug, title and body             | New memo ID   |
 
-Notion and memo steps run on Convex. Notion writes respect page exclusions.
+Notion and memo steps run on Convex. Notion writes respect
+[page exclusions](/docs/configuration/#connectors). The `append` step
+adds the text above any closing divider or breadcrumb.
 For `createPage`, set the database ID in **Vocab**. On iPhone, use **Save**
 under **Notion**. The [web export](/docs/everyday/#vocab) also saves the ID
 and exports your expressions. To set only the ID from Convex, use
@@ -113,7 +115,9 @@ for a nested workflow. For a room, use **Copy room ID** and run
   a worker can repeat the step with the same input. Check for duplicate
   writes before retrying yourself.
 - Use **Cancel run** to stop a stalled run and its active children.
-  Cancellation cannot undo writes already made.
+  If Notion asks Openworks to wait, cancelling the run stops the next
+  attempt to append text or create a page. Cancellation cannot undo a
+  write already sent. Check the page before running the workflow again.
 
 ## From an agent, or in a file
 

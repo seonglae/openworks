@@ -1,8 +1,9 @@
 import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { mutation, query, internalQuery, internalMutation } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import { EDIT_WRITE_MS } from "@openworks/domain";
+import { mutation, query, internalMutation } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { rejectReason } from "./validators.ts";
 
@@ -211,7 +212,7 @@ export const remove = mutation({
 // That includes the provider credited for the enrichment and the placement
 // stamp, because a row back at status "new" showing "enriched by gemini" or a
 // placedAt from the old text is a lie; both are rewritten by the next
-// completeEnrich / internalMarkPlaced, as is `source`.
+// completeEnrich / finishPlacement, as is `source`.
 // `sourceUrl` is deliberately kept: addHarvested's insert is the only writer of
 // it in the whole repo, so clearing it destroys the harvested quote's link to
 // its article forever. `origin` / `originJobId` survive for the same reason.
@@ -224,6 +225,7 @@ export const updateText = mutation({
       status: "new",
       source: undefined,
       provider: undefined,
+      placementClaim: undefined,
       placedAt: undefined,
       rejectReason: undefined,
       interpretation: undefined,
@@ -247,6 +249,7 @@ export const setStatus = mutation({
     await requireOwner(ctx, args.serviceKey);
     await ctx.db.patch(args.id, {
       status: args.status,
+      placementClaim: undefined,
       rejectReason: args.status === "dismissed" ? args.reason : undefined,
     });
   },
@@ -307,7 +310,12 @@ export const completeEnrich = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const { id, serviceKey: _sk, text, ...fields } = args;
-    const patch: Record<string, unknown> = { ...fields, status: "suggested", rejectReason: undefined };
+    const patch: Record<string, unknown> = {
+      ...fields,
+      status: "suggested",
+      placementClaim: undefined,
+      rejectReason: undefined,
+    };
     for (const field of ["interpretation", "evaluation", "tags", "notionContent", "notionReason", "source"] as const) {
       if (fields[field] !== undefined) patch[field] = plain(fields[field]);
     }
@@ -327,7 +335,12 @@ export const setError = mutation({
   args: { id: v.id("insights"), error: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.id, { status: "error", error: args.error.slice(0, 500), rejectReason: undefined });
+    await ctx.db.patch(args.id, {
+      status: "error",
+      error: args.error.slice(0, 500),
+      placementClaim: undefined,
+      rejectReason: undefined,
+    });
   },
 });
 
@@ -415,16 +428,50 @@ export const markHarvested = mutation({
 
 // --- internal (used by notion.placeInsight) ---
 
-export const internalGetById = internalQuery({
-  args: { id: v.id("insights") },
-  handler: async (ctx, args) => {
-    return await ctx.db.get(args.id);
+const placement = { id: v.id("insights"), token: v.string() };
+
+function holdsPlacement(row: Doc<"insights"> | null, token: string) {
+  return row?.status === "suggested" && row.placementClaim?.token === token;
+}
+
+// Keep the insight dismissible while Notion makes us wait. Read the target
+// in the same transaction so an older attempt cannot claim a revised quote.
+export const claimPlacement = internalMutation({
+  args: placement,
+  handler: async (ctx, { id, token }) => {
+    const row = await ctx.db.get(id);
+    if (!row) throw new Error("Insight not found");
+    if (row.status !== "suggested") throw new Error("Insight is no longer suggested");
+    if (!row.notionPageId || !row.notionContent) throw new Error("Insight has no Notion target to place");
+    const now = Date.now();
+    if (row.placementClaim && now - row.placementClaim.renewedAt <= EDIT_WRITE_MS)
+      throw new Error("This insight is already being placed");
+    await ctx.db.patch(id, { placementClaim: { token, renewedAt: now } });
+    return {
+      pageId: row.notionPageId,
+      content: row.notionContent,
+      contextBefore: row.notionContextBefore,
+      contextAfter: row.notionContextAfter,
+    };
   },
 });
 
-export const internalMarkPlaced = internalMutation({
-  args: { id: v.id("insights") },
-  handler: async (ctx, args) => {
-    await ctx.db.patch(args.id, { status: "placed", placedAt: Date.now(), rejectReason: undefined });
+export const renewPlacement = internalMutation({
+  args: placement,
+  handler: async (ctx, { id, token }) => {
+    if (!holdsPlacement(await ctx.db.get(id), token)) throw new Error("This placement is no longer active");
+    await ctx.db.patch(id, { placementClaim: { token, renewedAt: Date.now() } });
+  },
+});
+
+export const finishPlacement = internalMutation({
+  args: { ...placement, placed: v.boolean() },
+  handler: async (ctx, { id, token, placed }) => {
+    if (!holdsPlacement(await ctx.db.get(id), token)) return false;
+    await ctx.db.patch(id, {
+      placementClaim: undefined,
+      ...(placed && { status: "placed" as const, placedAt: Date.now(), rejectReason: undefined }),
+    });
+    return true;
   },
 });

@@ -912,7 +912,14 @@ describe("workflow connectors", () => {
     http
       .mockResolvedValueOnce(Response.json({ results: [heading], has_more: true, next_cursor: "next" }))
       .mockResolvedValueOnce(Response.json({ results: [body] }))
-      .mockResolvedValueOnce(Response.json({ results: [{ id: "last", ...body }] }))
+      .mockResolvedValueOnce(
+        Response.json({
+          results: [
+            { id: "last", ...body },
+            { id: "footer", type: "divider" },
+          ],
+        }),
+      )
       .mockResolvedValueOnce(Response.json({ results: [{ id: "added" }] }));
     const run = await queue(t, workflow([source, append]));
     expect(await run.ready()).toBeNull();
@@ -969,6 +976,31 @@ describe("workflow connectors", () => {
       properties: { Topic: { title: [{ text: { content: "Ink" } }] } },
     });
   });
+
+  it.each([{ ...append, params: { page: "dest", markdown: "New note" } }, create])(
+    "retries a rate-limited Notion $operation only while the run is active",
+    async (node) => {
+      const t = withConvex();
+      await notion(t);
+      await t.mutation(api.connectors.setNotionConfig, { ...auth, databaseId: "db" });
+      http.mockResolvedValueOnce(Response.json({ results: [] }));
+      if (node.operation === "createPage")
+        http.mockResolvedValueOnce(Response.json({ properties: { Topic: { type: "title" } } }));
+      http.mockImplementation(async () => new Response("Busy", { status: 429, headers: { "Retry-After": "3" } }));
+      const writes = () => http.mock.calls.filter(([url, init]) => init.method === "PATCH" || url.endsWith("/pages"));
+
+      const run = await queue(t, workflow([node]));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(writes()).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(writes()).toHaveLength(2);
+      expect(writes()[1]).toEqual(writes()[0]);
+      expect(await t.mutation(workflows.cancelRun, { ...auth, runId: run.runId })).toBe(true);
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(writes()).toHaveLength(2);
+      expect(await run.read()).toMatchObject({ status: "stopped", steps: [{ status: "cancelled" }] });
+    },
+  );
 
   it("honours exclusions, cancellation and the engine's failure policies for cloud operations", async () => {
     const t = withConvex();

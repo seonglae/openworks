@@ -215,14 +215,25 @@ edit. Check the preview, especially for quotes. Notion receives the
 punctuation you see there.
 
 Choose **Apply** in the Feed, **Approve** on the item or **Place** in Insights.
-Openworks inserts the proposed text after the matching passage. If it cannot
-find that passage, it adds the text at the end of the page. A new tab opens
-the page at the first new block when Notion supplies its address. If your
-browser blocks the tab, select **Open in Notion**.
+Openworks turns Markdown into Notion headings, lists, links and equations.
+It inserts the edit after the matching passage, even inside a list or
+toggle. If the passage ends with a database or a divider between
+sections, the edit goes below it. If the passage is gone, Openworks
+looks for the text that follows the edit and inserts above it. If
+neither matches, the edit goes after the last block of content. Any
+closing divider or breadcrumb stays below it.
+A new tab opens the page at the first new block when Notion supplies its
+address. If your browser blocks the tab, select **Open in Notion**.
 **Approve All** applies the pending edits on that item. Check each page
 using the links on the item.
 
-If an edit fails, the item says why and the edit stays there to try again.
+If Notion asks Openworks to slow down, Openworks waits and retries the
+request up to four times. If an edit fails, the item says why and the
+edit stays there to try again. **Approve All** skips edits that succeeded.
+If an edit has an invalid page ID, you can reject it and apply the
+other edits on the item.
+If the page is [excluded in Settings](/docs/configuration/#connectors),
+reject the edit or allow writes to that page before trying again.
 Check the Notion connection and the page permissions first. If the connection
 broke in the middle, look at the page too, since the text may already be there.
 
