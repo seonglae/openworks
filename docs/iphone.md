@@ -117,8 +117,8 @@ secret.
 Send an HTTPS POST to `/screenshot` on the deployment's `.convex.site`
 address. Send the raw image bytes with the image's `Content-Type` and
 `Authorization: Bearer <ingest secret>`. Use a different `X-Screenshot-Id`
-for each image. Reusing it returns the same job ID, but the server still
-stores the new upload.
+for each image. If the upload times out, retry with the same ID. Openworks
+returns the original job ID and keeps only the first image.
 
 The response contains `jobId`. Look for the new item in **Articles**.
 For HTTP 503 check the ingest secret on Convex. For 401 check the bearer

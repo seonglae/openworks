@@ -11,9 +11,9 @@ import {
   unclaimed,
   type ClaimOwners,
 } from "./lib/claimLease.ts";
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { mutation, query, internalQuery, type MutationCtx } from "./_generated/server";
+import { mutation, query, internalQuery, internalMutation, type MutationCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
@@ -50,46 +50,66 @@ export const getContent = query({
   },
 });
 
+const createArgs = v.object({
+  url: v.string(),
+  content: v.optional(v.string()),
+  title: v.optional(v.string()),
+  type: v.optional(JOB_TYPE),
+  status: v.optional(JOB_STATUS),
+  emailId: v.optional(v.string()),
+  imageId: v.optional(v.id("_storage")),
+  imageIds: v.optional(v.array(v.id("_storage"))),
+  createdAt: v.optional(v.number()),
+  serviceKey: v.optional(v.string()),
+});
+
+async function createJob(ctx: MutationCtx, args: Infer<typeof createArgs>) {
+  await requireOwner(ctx, args.serviceKey);
+  if (args.emailId) {
+    const existing = await ctx.db
+      .query("jobs")
+      .withIndex("by_emailId", (q) => q.eq("emailId", args.emailId))
+      .first();
+    if (existing) return { jobId: existing._id, imageId: existing.imageId };
+  }
+  // Keep imageId = first attachment for the single-image worker path / old UI.
+  const imageIds = args.imageIds && args.imageIds.length > 0 ? args.imageIds : undefined;
+  const firstImage = args.imageId ?? imageIds?.[0];
+  const jobId = await ctx.db.insert("jobs", {
+    url: args.url,
+    ...(args.content ? { content: args.content } : {}),
+    ...(args.title ? { title: args.title } : {}),
+    ...(firstImage ? { imageId: firstImage } : {}),
+    ...(imageIds ? { imageIds } : {}),
+    type: args.type ?? "newsletter",
+    archived: false,
+    status: args.status ?? "pending",
+    emailId: args.emailId,
+    createdAt: args.createdAt ?? Date.now(),
+  });
+  if (args.status)
+    await fanOutJobSummarized(ctx, { _id: jobId, type: args.type, title: args.title, url: args.url }, args.status);
+  return { jobId, imageId: firstImage };
+}
+
 export const create = mutation({
-  args: {
-    url: v.string(),
-    content: v.optional(v.string()),
-    title: v.optional(v.string()),
-    type: v.optional(JOB_TYPE),
-    status: v.optional(JOB_STATUS),
-    emailId: v.optional(v.string()),
-    imageId: v.optional(v.id("_storage")),
-    imageIds: v.optional(v.array(v.id("_storage"))),
-    createdAt: v.optional(v.number()),
-    serviceKey: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    await requireOwner(ctx, args.serviceKey);
-    if (args.emailId) {
-      const existing = await ctx.db
-        .query("jobs")
-        .withIndex("by_emailId", (q) => q.eq("emailId", args.emailId))
-        .first();
-      if (existing) return existing._id;
-    }
-    // Keep imageId = first attachment for the single-image worker path / old UI.
-    const imageIds = args.imageIds && args.imageIds.length > 0 ? args.imageIds : undefined;
-    const firstImage = args.imageId ?? imageIds?.[0];
-    const jobId = await ctx.db.insert("jobs", {
-      url: args.url,
-      ...(args.content ? { content: args.content } : {}),
-      ...(args.title ? { title: args.title } : {}),
-      ...(firstImage ? { imageId: firstImage } : {}),
-      ...(imageIds ? { imageIds } : {}),
-      type: args.type ?? "newsletter",
-      archived: false,
-      status: args.status ?? "pending",
-      emailId: args.emailId,
-      createdAt: args.createdAt ?? Date.now(),
+  args: createArgs,
+  handler: async (ctx, args) => (await createJob(ctx, args)).jobId,
+});
+
+export const createScreenshot = internalMutation({
+  args: { imageId: v.id("_storage"), screenshotId: v.optional(v.string()), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, { imageId, screenshotId, serviceKey }) => {
+    const job = await createJob(ctx, {
+      url: "",
+      type: "article",
+      imageId,
+      emailId: screenshotId ? `screenshot:${screenshotId}` : undefined,
+      serviceKey,
     });
-    if (args.status)
-      await fanOutJobSummarized(ctx, { _id: jobId, type: args.type, title: args.title, url: args.url }, args.status);
-    return jobId;
+    // Only the HTTP endpoint supplies a fresh upload that no other job can use.
+    if (job.imageId !== imageId) await ctx.storage.delete(imageId);
+    return job.jobId;
   },
 });
 

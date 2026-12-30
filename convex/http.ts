@@ -1,6 +1,6 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
-import { api, internal } from "./_generated/api";
+import { internal } from "./_generated/api";
 import { exchangeNotionCode } from "./connectors";
 
 // Single ingest endpoint for mobile clients: a share sheet, a photo-roll sync,
@@ -34,20 +34,11 @@ const ingestScreenshot = httpAction(async (ctx, request) => {
     return new Response("empty body", { status: 400 });
   }
 
-  const storageId = await ctx.storage.store(new Blob([blob], { type: contentType }));
-
-  // Optional client-supplied dedup key (e.g. the iOS PHAsset localIdentifier)
-  // so the on-open sync can replay without creating duplicate jobs.
-  const dedupId = request.headers.get("x-screenshot-id") ?? undefined;
-
-  // This httpAction authed via the bearer secret, not a Clerk session, so the
-  // inner mutation gets no owner identity — pass the service key through.
-  const jobId = await ctx.runMutation(api.jobs.create, {
-    url: "",
-    type: "article",
-    imageId: storageId,
+  const imageId = await ctx.storage.store(new Blob([blob], { type: contentType }));
+  const jobId = await ctx.runMutation(internal.jobs.createScreenshot, {
+    imageId,
+    screenshotId: request.headers.get("x-screenshot-id") || undefined,
     serviceKey: process.env.OPENWORKS_SERVICE_KEY,
-    ...(dedupId ? { emailId: `screenshot:${dedupId}` } : {}),
   });
 
   return Response.json({ jobId });
