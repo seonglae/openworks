@@ -5,6 +5,7 @@ import { MODES } from "../src/shared/modes";
 
 const convex = vi.hoisted(() => ({
   queries: new Map<string, unknown>(),
+  args: new Map<string, unknown>(),
   mutate: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("convex/react", async () => {
@@ -13,17 +14,22 @@ vi.mock("convex/react", async () => {
     useQuery: (ref: never, args: "skip" | { type?: string; cursor?: string }) => {
       if (args === "skip") return undefined;
       const name = getFunctionName(ref);
+      convex.args.set(name, args);
       if (name === "feed:list" && args?.cursor) return convex.queries.get(`feed:list:${args.cursor}`);
       if (name === "jobs:searchWithContent" && args.type !== "newsletter") return [];
       return convex.queries.get(name);
     },
     useMutation: () => convex.mutate,
     useAction: () => convex.mutate,
-    usePaginatedQuery: (ref: never) => ({
-      results: convex.queries.get(getFunctionName(ref)) ?? [],
-      status: "Exhausted",
-      loadMore: () => {},
-    }),
+    usePaginatedQuery: (ref: never, args: unknown) => {
+      const name = getFunctionName(ref);
+      convex.args.set(name, args);
+      return {
+        results: args === "skip" ? [] : (convex.queries.get(name) ?? []),
+        status: args === "skip" ? "LoadingFirstPage" : "Exhausted",
+        loadMore: () => {},
+      };
+    },
   };
 });
 vi.mock("../src/shared/usage", () => ({ useUsageTracker: () => {} }));
@@ -33,8 +39,9 @@ beforeEach(() => {
   localStorage.clear();
   window.history.replaceState(null, "", "/");
   convex.queries.clear();
+  convex.args.clear();
   convex.queries.set("drawings:list", []);
-  convex.queries.set("jobs:count", 0);
+  convex.queries.set("flow:counts", { total: 0, counts: {}, providers: {} });
   convex.queries.set("jobs:newsletterStats", { count: 0, done: 0, elements: 0, byDate: [], bySource: {} });
 });
 
@@ -93,6 +100,144 @@ describe("app shell", () => {
     });
     expect(convex.mutate).toHaveBeenLastCalledWith({ sender, enabled: false });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("filters all charts, the selected range and the paged list by multiple agents and restores links", () => {
+    const link = "/?tab=paper&score=6.5-8&agent=claude,claude";
+    window.history.replaceState(null, "", link);
+    convex.queries.set("flow:counts", { total: 2345, counts: {}, providers: { codex: 45, gemini: 400, claude: 1900 } });
+    convex.queries.set("jobs:listByScore", [{ ...issue, type: "paper" }]);
+    convex.queries.set("jobs:listByDate", []);
+    convex.queries.set("summaries:scoreStats", {
+      paper: { count: 4, min: 4, max: 8, sum: 26, buckets: { "4.0": 1, "7.0": 2, "8.0": 1 } },
+    });
+    convex.queries.set("jobs:jobDateStats", {
+      created: [
+        { date: "2026-04-11", count: 2 },
+        { date: "2026-04-12", count: 3 },
+      ],
+      published: [],
+    });
+    render(<App />);
+    const params = () => new URLSearchParams(window.location.search);
+    expect(screen.getByTestId("jobs.total")).toHaveTextContent("Total · 1");
+    expect(screen.getByText("Chosen issue")).toBeVisible();
+    expect(convex.args.get("jobs:listByScore")).toMatchObject({ providers: ["claude"], minScore: 6.5, maxScore: 8 });
+    const group = within(screen.getByRole("group", { name: /filter by agent/i }));
+    expect(group.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "claude1,900",
+      "gemini400",
+      "codex45",
+      "✕",
+    ]);
+    fireEvent.click(group.getByRole("button", { name: /codex/ }));
+    expect(params().get("agent")).toBe("claude,codex");
+    expect(params().get("score")).toBe("6.5-8");
+    for (const key of ["flow:counts", "jobs:jobDateStats", "summaries:scoreStats", "jobs:listByScore"])
+      expect(convex.args.get(key)).toMatchObject({ providers: ["claude", "codex"] });
+    fireEvent.click(screen.getByText("2026-04-11: 2").parentElement!);
+    expect(params().has("score")).toBe(false);
+    expect(convex.args.get("jobs:listByDate")).toMatchObject({ providers: ["claude", "codex"], dateKey: "2026-04-11" });
+    expect(screen.getByTestId("jobs.total")).toHaveTextContent("Total · 0");
+    const svg = screen.getByLabelText("score distribution");
+    svg.setPointerCapture = vi.fn();
+    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 500, 90));
+    fireEvent.pointerDown(svg, { clientX: 400, pointerId: 1 });
+    fireEvent.pointerUp(svg, { clientX: 400, pointerId: 1 });
+    expect(params().has("date")).toBe(false);
+    expect(params().get("score")).toBe("7.5");
+    expect(convex.args.get("jobs:listByScore")).toEqual({
+      type: "paper",
+      archived: false,
+      providers: ["claude", "codex"],
+      minScore: 7.5,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Archived" }));
+    expect(params().has("score")).toBe(false);
+    expect(convex.args.get("jobs:list")).toEqual({ type: "paper", archived: true, providers: ["claude", "codex"] });
+    expect(screen.getByTestId("jobs.total")).toHaveTextContent("Archived · 2,345");
+    fireEvent.click(group.getByRole("button", { name: /claude/ }));
+    expect(params().get("agent")).toBe("codex");
+    const nav = within(screen.getByRole("navigation", { name: "Sections" }));
+    const article = nav.getByRole("link", { name: "Article" });
+    expect(article.getAttribute("href")).not.toContain("agent=");
+    fireEvent.click(article);
+    expect(params().has("agent")).toBe(false);
+    window.history.replaceState(null, "", link);
+    act(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(convex.args.get("jobs:listByScore")).toMatchObject({ providers: ["claude"], minScore: 6.5, maxScore: 8 });
+  });
+
+  it("can clear both filters when a selection has too few scores to draw the curve", () => {
+    window.history.replaceState(null, "", "/?tab=article&agent=claude&score=9");
+    convex.queries.set("jobs:listByScore", []);
+    render(<App />);
+    expect(screen.queryByLabelText("score distribution")).toBeNull();
+    expect(screen.getByRole("button", { name: /claude 0/ })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Clear chart filter" }));
+    expect(convex.args.get("jobs:list")).toMatchObject({ providers: ["claude"] });
+    fireEvent.click(screen.getByRole("button", { name: "Show every agent" }));
+    expect(convex.args.get("jobs:list")).toEqual({ type: "article", archived: false });
+    expect(window.location.search).toBe("?tab=article");
+  });
+
+  it("drops stale filters if a linked paper has moved to a different list", () => {
+    window.history.replaceState(null, "", "/?tab=paper&agent=codex&score=7&item=j1");
+    convex.queries.set("jobs:getById", issue);
+    convex.queries.set("jobs:list", [issue, { ...issue, _id: "j2", title: "Another issue" }]);
+    render(<App />);
+    expect(screen.getByText("Another issue")).toBeVisible();
+    expect(screen.getByRole("button", { name: /Chosen issue/ })).toHaveAttribute("aria-expanded", "true");
+    expect(convex.args.get("jobs:list")).toEqual({ type: "newsletter", archived: false });
+    expect(window.location.search).toBe("?tab=newsletter&item=j1");
+  });
+
+  it("keeps agent selection on a newsletter source or date and while searching", () => {
+    window.history.replaceState(null, "", "/?tab=newsletter&agent=codex&source=tldr&q=trees");
+    convex.queries.set("jobs:searchWithContent", [issue]);
+    convex.queries.set("jobs:listByDate", []);
+    convex.queries.set("jobs:newsletterStats", {
+      count: 2,
+      elements: 2,
+      bySource: { tldr: 2 },
+      byDate: ["2026-05-01", "2026-05-02"].map((date) => ({ date, total: 1, elements: 1, srcElements: { tldr: 1 } })),
+    });
+    render(<App />);
+    expect(convex.args.get("jobs:searchWithContent")).toMatchObject({ providers: ["codex"], query: "trees" });
+    expect(screen.getByTestId("jobs.total")).toHaveTextContent("Results · 1");
+    fireEvent.change(screen.getByPlaceholderText("Filter... (/)"), { target: { value: "" } });
+    expect(convex.args.get("jobs:newsletterStats")).toMatchObject({ providers: ["codex"] });
+    expect(convex.args.get("jobs:listByDate")).toMatchObject({ providers: ["codex"], source: "tldr" });
+    fireEvent.click(screen.getByText(/2026-05-01: 1 letters/).parentElement!);
+    expect(window.location.search).not.toContain("source=");
+    expect(convex.args.get("jobs:listByDate")).toMatchObject({
+      providers: ["codex"],
+      dateKey: "2026-05-01",
+      basis: "issue",
+    });
+    fireEvent.click(screen.getByRole("button", { name: /TLDR 2/ }));
+    expect(window.location.search).not.toContain("date=");
+    expect(window.location.search).toContain("source=tldr");
+  });
+
+  it("combines Insights status and agent filters without losing a selected empty status", () => {
+    window.history.replaceState(null, "", "/?tab=insights");
+    const providers = { claude: 2, gemini: 1 };
+    convex.queries.set("flow:counts", { total: 2004, counts: { new: 2003, placed: 1 }, providers });
+    render(<App />);
+    expect(screen.getByRole("button", { name: "all 2,004" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "placed 1" }));
+    convex.queries.set("flow:counts", { total: 2, counts: { new: 2 }, providers });
+    fireEvent.click(screen.getByRole("button", { name: /claude 2/ }));
+    expect(screen.getByRole("button", { name: "placed 0" })).toHaveAttribute("aria-pressed", "true");
+    expect(convex.args.get("flow:counts")).toEqual({ kind: "insight", providers: ["claude"] });
+    expect(convex.args.get("insights:listPaged")).toEqual({ status: "placed", providers: ["claude"] });
+    fireEvent.click(screen.getByRole("button", { name: /gemini 1/ }));
+    expect(convex.args.get("insights:listPaged")).toEqual({ status: "placed", providers: ["claude", "gemini"] });
+    fireEvent.click(screen.getByRole("button", { name: "Show every agent" }));
+    expect(convex.args.get("insights:listPaged")).toEqual({ status: "placed" });
   });
 
   it("offers every section in Settings and saves Feed and Usage in the chosen order", () => {

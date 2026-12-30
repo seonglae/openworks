@@ -1,3 +1,4 @@
+import { insertJob } from "./lib/contentCounts";
 import { v } from "convex/values";
 import { action, internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -202,7 +203,7 @@ export const listEnabled = internalQuery({
 export const ingestItem = internalMutation({
   args: { link: v.string(), title: v.string(), source: v.optional(v.string()) },
   handler: async (ctx, args) => {
-    await ctx.db.insert("jobs", {
+    await insertJob(ctx, {
       url: args.link,
       title: args.title,
       ...(args.source ? { source: args.source } : {}),

@@ -63,6 +63,11 @@ Paste text and choose **+ add insight**. Separate multiple entries with
 blank lines. For a screenshot, paste it or choose **+ image**. The worker
 can also extract insights from completed, unarchived newsletters and papers.
 
+On the web, choose one or more agent names to see insights they worked
+on. The status counts update for those agents across the whole list.
+Choose a status to narrow the list further. If nothing matches, choose
+**all** to clear the status and **✕** to clear the agents.
+
 Expand an entry to read its interpretation, evaluation, tags and any
 source the agent recognized. Check the wording before using a quote.
 The agent can make small corrections. For an error, choose **Retry**.

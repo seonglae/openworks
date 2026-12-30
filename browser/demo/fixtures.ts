@@ -2,6 +2,7 @@ import { feedCard } from "@openworks/domain";
 import { apply, start, type JsonValue } from "@openworks/workflow";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
 import type { ConnectorView } from "../../convex/connectors";
+import { dateCounts, issueCounts, matchesDate, matchesScore, scoreCounts } from "../../convex/jobRows";
 import type { FeedItem } from "../../convex/feed";
 import { MODES } from "../src/shared/modes";
 import { paperReview, readingListPage } from "./workflow";
@@ -19,7 +20,6 @@ const iso = (days: number) => new Date(ago(days)).toISOString().slice(0, 10);
 
 type Job = Doc<"jobs"> & {
   keywords?: string[];
-  scores?: { overall: number };
 };
 
 const job = (id: string, over: Partial<Job>): Job => ({
@@ -120,7 +120,8 @@ const jobs: Job[] = [
       createdAt: ago(i * 0.4),
       _creationTime: ago(i * 0.4),
       keywords,
-      scores: { overall },
+      summaryScores: [overall],
+      provider: i % 2 ? "codex" : "claude",
       tldr,
     }),
   ),
@@ -130,11 +131,14 @@ const jobs: Job[] = [
     url: "https://example.com/reproducible-builds",
     createdAt: ago(0.2),
     _creationTime: ago(0.2),
-    scores: { overall: 7.8 },
+    summaryScores: [7.8],
+    provider: "gemini",
   }),
   job("n0", {
     type: "newsletter",
     title: "Weekly roundup, issue 214",
+    provider: "codex",
+    summaryCount: 4,
     url: "https://example.com/newsletter/214",
     createdAt: ago(0.6),
     _creationTime: ago(0.6),
@@ -142,6 +146,8 @@ const jobs: Job[] = [
   job("n1", {
     type: "newsletter",
     title: "Weekly roundup, issue 213",
+    provider: "claude",
+    summaryCount: 3,
     url: "https://example.com/newsletter/213",
     createdAt: ago(1.6),
     _creationTime: ago(1.6),
@@ -308,40 +314,18 @@ const review = [
   project("conference-cycle", "Conference cycle reviews", "rebuttal_audit", "review", 3.2),
 ];
 
-const scoreBuckets = (rows: number[]) => {
-  const buckets: Record<string, number> = {};
-  for (const v of rows) {
-    const bin = (Math.floor(v * 2) / 2).toFixed(1);
-    buckets[bin] = (buckets[bin] ?? 0) + 1;
-  }
-  const sum = rows.reduce((a, b) => a + b, 0);
-  return { count: rows.length, min: Math.min(...rows), max: Math.max(...rows), sum, buckets };
-};
+type Scope = { type?: string; archived?: boolean; providers?: string[] };
 
-const paperScores = [9.4, 8.8, 8.1, 7.6, 7.2, 6.4, 5.1, 7.0, 6.8, 8.3, 7.9, 5.6, 6.1, 7.4, 8.6];
-const articleScores = [7.8, 6.2, 5.4, 7.1, 6.9];
-
-const dateSeries = (counts: number[]) => counts.map((count, i) => ({ date: iso(counts.length - 1 - i), count }));
-
-// One row per issue-date: [tldr, alphasignal, alphaxiv, paste] item counts.
-// `elements` is their sum, which is the bar's height, and `total` counts the
-// issues that landed that day rather than the items in them.
-const NL_SOURCES = ["tldr", "alphasignal", "alphaxiv", "paste"] as const;
-const newsletterDays = (rows: number[][]) =>
-  rows.map((row, i) => {
-    const srcElements: Record<string, number> = {};
-    row.forEach((n, s) => {
-      if (n > 0) srcElements[NL_SOURCES[s]] = n;
-    });
-    const total = Object.keys(srcElements).length;
-    return {
-      date: iso(rows.length - 1 - i),
-      total,
-      done: total,
-      elements: row.reduce((a, b) => a + b, 0),
-      srcElements,
-    };
-  });
+function readingList({ type, archived = false, providers }: Scope) {
+  return jobs
+    .filter(
+      (job) =>
+        job.type === type &&
+        !!job.archived === archived &&
+        (!providers?.length || providers.includes(job.provider ?? "")),
+    )
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
 
 export const queries: Record<string, unknown> = {
   "feed:list": { items: feedItems },
@@ -376,7 +360,13 @@ export const queries: Record<string, unknown> = {
       updatedAt: ago(1),
     },
   ] satisfies Doc<"agentSubscriptions">[],
-  "jobs:count": 11,
+  "flow:counts": ({ kind, archived, providers }: Scope & { kind: string }) => {
+    const perAgent: Record<string, number> = {};
+    for (const job of readingList({ type: kind, archived })) {
+      if (job.provider) perAgent[job.provider] = (perAgent[job.provider] ?? 0) + 1;
+    }
+    return { total: readingList({ type: kind, archived, providers }).length, providers: perAgent, counts: {} };
+  },
   "settings:get": {
     tabs: MODES.map(({ key }) => ({ key, enabled: true })),
     onboarding: { inputs: ["links", "gmail", "github"], outputs: ["notion"], doneAt: 1 },
@@ -394,32 +384,18 @@ export const queries: Record<string, unknown> = {
       updatedAt: ago(6),
     },
   ] satisfies ConnectorView[],
-  "summaries:scoreStats": { paper: scoreBuckets(paperScores), article: scoreBuckets(articleScores) },
-  "jobs:jobDateStats": {
-    created: dateSeries([2, 5, 3, 8, 6, 4, 7, 9, 5, 3, 6, 8, 4, 7]),
-    published: dateSeries([1, 4, 2, 6, 5, 3, 6, 7, 4, 2, 5, 6, 3, 5]),
-  },
-  // Shaped as NlStats, not as it reads: the old value had `total` where the
-  // component wants `count` and no `byDate` at all, so NewsletterDistribution
-  // threw on `stats.byDate.length` and took the whole demo down with it. The
-  // source keys are the ones NL_SRC_ORDER stacks and colours; anything else
-  // falls through to the grey "other" band.
-  "jobs:newsletterStats": {
-    count: 41,
-    done: 38,
-    elements: 214,
-    bySource: { tldr: 18, alphasignal: 12, alphaxiv: 7, paste: 4 },
-    byDate: newsletterDays([
-      [3, 6, 2, 1],
-      [2, 4, 3, 0],
-      [4, 5, 1, 2],
-      [3, 3, 2, 1],
-      [5, 7, 3, 1],
-      [2, 4, 2, 0],
-      [4, 6, 4, 2],
-      [3, 5, 2, 1],
-    ]),
-  },
+  "summaries:scoreStats": (args: Scope) => ({
+    paper: scoreCounts(readingList({ ...args, type: "paper" })),
+    article: scoreCounts(readingList({ ...args, type: "article" })),
+  }),
+  "jobs:jobDateStats": (args: Scope) => dateCounts(readingList(args)),
+  "jobs:newsletterStats": (args: Scope) => issueCounts(readingList({ ...args, type: "newsletter" })),
+  "jobs:listByScore": (args: Scope & Parameters<typeof matchesScore>[1]) =>
+    readingList(args).filter((job) => matchesScore(job, args)),
+  "jobs:listByDate": (args: Scope & Parameters<typeof matchesDate>[1]) =>
+    readingList(args).filter((job) => matchesDate(job, args)),
+  "jobs:searchWithContent": (args: Scope & { query: string }) =>
+    readingList(args).filter((job) => job.title?.toLowerCase().includes(args.query.toLowerCase())),
   "research:listByKind": own,
   "research:listByKindReview": review,
   "summaries:listByJob": [],
@@ -427,7 +403,7 @@ export const queries: Record<string, unknown> = {
   "suggestions:listByJob": [],
 };
 
-export const paginated: Record<string, unknown[]> = {
-  "jobs:list": jobs,
+export const paginated: Record<string, unknown> = {
+  "jobs:list": readingList,
   "jobs:listPaperRefs": [],
 };

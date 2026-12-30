@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useId } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "../../../convex/_generated/api";
@@ -259,6 +259,16 @@ export function UniversalInput({
   );
 }
 
+export function JobTotal({ total, archived, searching }: { total?: number; archived: boolean; searching?: boolean }) {
+  const { t, lang } = useUiText();
+  if (total === undefined) return null;
+  return (
+    <span className="mono text-[11px] text-ink-3" data-testid="jobs.total">
+      {t(searching ? "searchResults" : archived ? "archiveTotal" : "listTotal", total.toLocaleString(lang))}
+    </span>
+  );
+}
+
 // ── Score distribution (Paper / Article tabs) ─────────────────────────
 // Reads summaries:scoreStats (one reactive query) and renders a compact KDE
 // density figure over the 1-10 overall score with quartile markers.
@@ -273,8 +283,12 @@ type ScoreStats = {
 
 // Reactive: a single Convex query, so archiving / rescoring updates the chart
 // live (no module cache, no one-shot fetch). Returns undefined while loading.
-function useScoreStats(kind: "paper" | "article", archived = false): ScoreStats | null | undefined {
-  const raw = useQuery(api.summaries.scoreStats, { archived });
+function useScoreStats(
+  kind: "paper" | "article",
+  archived: boolean,
+  providers?: string[],
+): ScoreStats | null | undefined {
+  const raw = useQuery(api.summaries.scoreStats, { archived, providers });
   if (raw === undefined) return undefined;
   const a = raw[kind];
   if (!a || a.count === 0) return null;
@@ -318,8 +332,8 @@ const NL_SRC_LABEL: Record<string, string> = {
 };
 // Reactive: a single Convex query so archiving / adding a newsletter updates the
 // chart and the per-source counts live.
-function useNewsletterStats(archived = false): NlStats | null | undefined {
-  return useQuery(api.jobs.newsletterStats, { archived });
+function useNewsletterStats(archived: boolean, providers?: string[]): NlStats | null | undefined {
+  return useQuery(api.jobs.newsletterStats, { archived, providers });
 }
 
 export function NewsletterDistribution({
@@ -328,14 +342,16 @@ export function NewsletterDistribution({
   selectedSource,
   onSelectSource,
   archived,
+  providers,
 }: {
   selected: string | null;
   onSelect: (key: string | null) => void;
   selectedSource: string | null;
   onSelectSource: (src: string | null) => void;
   archived: boolean;
+  providers?: string[];
 }) {
-  const stats = useNewsletterStats(archived);
+  const stats = useNewsletterStats(archived, providers);
   if (!stats || stats.byDate.length < 2) return null;
   const W = 640;
   const H = 84;
@@ -448,12 +464,13 @@ export function NewsletterDistribution({
 // updates the date bars live.
 function useJobDateStats(
   type: "paper" | "article",
-  archived = false,
+  archived: boolean,
+  providers?: string[],
 ): {
   created: { date: string; count: number }[];
   published: { date: string; count: number }[];
 } | null {
-  return useQuery(api.jobs.jobDateStats, { type, archived }) ?? null;
+  return useQuery(api.jobs.jobDateStats, { type, archived, providers }) ?? null;
 }
 
 export function DateDistribution({
@@ -463,6 +480,7 @@ export function DateDistribution({
   selected,
   onSelect,
   archived,
+  providers,
 }: {
   kind: "paper" | "article";
   basis: "created" | "published";
@@ -470,8 +488,9 @@ export function DateDistribution({
   selected: string | null;
   onSelect: (key: string | null) => void;
   archived: boolean;
+  providers?: string[];
 }) {
-  const stats = useJobDateStats(kind, archived);
+  const stats = useJobDateStats(kind, archived, providers);
   if (!stats) return null;
   const series = basis === "published" ? stats.published : stats.created;
   if (series.length < 2) return null;
@@ -763,13 +782,33 @@ function densityAt(curve: Pt[], x: number): number {
   return a.y + frac * (b.y - a.y);
 }
 
-export function ScoreDistribution({ kind, archived }: { kind: "paper" | "article"; archived: boolean }) {
-  const stats = useScoreStats(kind, archived);
+export function parseScoreBand(value: string | null) {
+  if (!value || !/^\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?$/.test(value)) return null;
+  const [min, max] = value.split("-").map(Number);
+  if (min > 10 || (max !== undefined && (max < min || max > 10))) return null;
+  return max === undefined ? { min } : { min, max };
+}
+
+export function ScoreDistribution({
+  kind,
+  archived,
+  providers,
+  selected,
+  onSelect,
+}: {
+  kind: "paper" | "article";
+  archived: boolean;
+  providers?: string[];
+  selected: string | null;
+  onSelect: (value: string | null) => void;
+}) {
+  const stats = useScoreStats(kind, archived, providers);
+  const { t, lang } = useUiText();
+  const clip = useId();
+  const [drag, setDrag] = useState<{ id: number; x: number; start: number; end: number } | null>(null);
   if (!stats || stats.count < 3) return null;
 
-  // KDE over the score domain, weighted points from bucket centers.
-  const pts: number[] = [];
-  for (const b of stats.histogram) for (let i = 0; i < b.count; i++) pts.push(b.bin + 0.25);
+  // Weight each bin once so pointer moves cost the same on a long list.
   const lo = Math.max(0, Math.floor(stats.min) - 0.5);
   const hi = Math.min(10, Math.ceil(stats.max) + 0.5);
   const range = hi - lo || 1;
@@ -780,11 +819,11 @@ export function ScoreDistribution({ kind, archived }: { kind: "paper" | "article
   for (let i = 0; i <= STEPS; i++) {
     const x = lo + (i / STEPS) * range;
     let d = 0;
-    for (const p of pts) {
-      const z = (x - p) / bw;
-      d += Math.exp(-0.5 * z * z);
+    for (const { bin, count } of stats.histogram) {
+      const z = (x - (bin + 0.25)) / bw;
+      d += count * Math.exp(-0.5 * z * z);
     }
-    d /= pts.length * bw * Math.sqrt(2 * Math.PI);
+    d /= stats.count * bw * Math.sqrt(2 * Math.PI);
     kde.push({ x, y: d });
     if (d > maxD) maxD = d;
   }
@@ -802,18 +841,74 @@ export function ScoreDistribution({ kind, archived }: { kind: "paper" | "article
   const area = `${path} L ${xS(hi).toFixed(1)} ${yS(0).toFixed(1)} L ${xS(lo).toFixed(1)} ${yS(0).toFixed(1)} Z`;
   const ticks: number[] = [];
   for (let t = Math.ceil(lo); t <= Math.floor(hi); t++) ticks.push(t);
+  const scoreAt = (event: React.PointerEvent<SVGSVGElement>) => {
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    const position = Math.max(0, Math.min(1, (event.clientX - left) / (width || 1)));
+    return Math.round((lo + range * position) * 10) / 10;
+  };
+  const band = drag
+    ? { min: Math.min(drag.start, drag.end), max: Math.max(drag.start, drag.end) }
+    : parseScoreBand(selected);
+  const start = band ? Math.max(lo, band.min) : lo;
+  const end = Math.min(hi, band?.max ?? hi);
 
   return (
     <div className="panel mb-3 anim d2">
       <div className="flex items-center justify-between mb-1">
         <span className="mono text-[10px] tracking-wider text-ink-4">Score distribution</span>
         <span className="mono text-[10px] text-ink-4">
-          n {stats.count} · avg <span className="text-rust">{stats.avg.toFixed(1)}</span> · p50{" "}
-          <span className="text-rust">{q50.toFixed(1)}</span> · {stats.min.toFixed(1)} to {stats.max.toFixed(1)}
+          {band ? (
+            <button onClick={() => onSelect(null)} className="text-rust hover:underline">
+              {band.max === undefined
+                ? t("scoreFrom", band.min.toFixed(1))
+                : [band.min.toFixed(1), band.max.toFixed(1)].join(lang === "ko" ? " ~ " : " to ")}{" "}
+              ✕
+            </button>
+          ) : (
+            <>
+              n {stats.count} · avg <span className="text-rust">{stats.avg.toFixed(1)}</span> · p50{" "}
+              <span className="text-rust">{q50.toFixed(1)}</span> · {stats.min.toFixed(1)} to {stats.max.toFixed(1)}
+            </>
+          )}
         </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" preserveAspectRatio="none" aria-label="score distribution">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full cursor-crosshair select-none touch-pan-y"
+        preserveAspectRatio="none"
+        aria-label="score distribution"
+        onPointerDown={(event) => {
+          if (drag || event.button !== 0) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          const start = scoreAt(event);
+          setDrag({ id: event.pointerId, x: event.clientX, start, end: start });
+        }}
+        onPointerMove={(event) => {
+          if (drag && drag.id === event.pointerId) setDrag({ ...drag, end: scoreAt(event) });
+        }}
+        onPointerUp={(event) => {
+          if (!drag || drag.id !== event.pointerId) return;
+          const end = scoreAt(event);
+          // A few pixels of hand movement are common on a tap.
+          const tap = Math.abs(event.clientX - drag.x) < 4 || drag.start === end;
+          onSelect(tap ? String(drag.start) : [Math.min(drag.start, end), Math.max(drag.start, end)].join("-"));
+          setDrag(null);
+        }}
+        onPointerCancel={() => setDrag(null)}
+        onLostPointerCapture={() => setDrag(null)}
+      >
+        <title>{t("scoreHint")}</title>
         <path d={area} fill="currentColor" fillOpacity={0.15} className="text-rust" />
+        {band && start <= end && (
+          <g className="text-rust">
+            <clipPath id={clip}>
+              <rect x={xS(start)} width={xS(end) - xS(start)} height={H} />
+            </clipPath>
+            <path d={area} clipPath={`url(#${clip})`} fill="currentColor" fillOpacity={0.4} />
+            <line x1={xS(start)} x2={xS(start)} y1={4} y2={4 + plotH} stroke="currentColor" />
+            {end < hi && <line x1={xS(end)} x2={xS(end)} y1={4} y2={4 + plotH} stroke="currentColor" />}
+          </g>
+        )}
         <path d={path} fill="none" stroke="currentColor" strokeWidth={1.2} className="text-rust" />
         {(() => {
           // Each marker's line runs from the baseline up to the curve height at

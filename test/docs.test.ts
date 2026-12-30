@@ -23,6 +23,11 @@ function sources(dir: string): string[] {
 }
 
 describe("the published docs", () => {
+  it("show how to count existing items after a local update", () => {
+    const update = page("getting-started").split("\n## Update\n")[1]?.split("\n## ")[0];
+    expect(update?.split("npx convex dev --once")[1]).toContain("npx convex run flow:initializeCounts '{}'");
+  });
+
   it("explain every tab of the app on one page", () => {
     const modes = readFileSync(resolve(root, "browser/src/shared/modes.ts"), "utf8");
     const tabs = [...modes.matchAll(/\{ key: "(\w+)", label:/g)].map((m) => m[1]);

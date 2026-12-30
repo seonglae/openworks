@@ -6,7 +6,7 @@ import type { Id, Doc } from "../../../convex/_generated/dataModel";
 import { ChevronRight } from "lucide-react";
 import { AgentIcon } from "../AgentIcons";
 import { useInfiniteScroll } from "../shared/hooks";
-import { OFFSCREEN_SKIP, PaginationFooter } from "../shared/ui";
+import { AgentFilter, OFFSCREEN_SKIP, PaginationFooter } from "../shared/ui";
 import { useNotionTab } from "../shared/useNotionTab.tsx";
 import { RejectReasonPicker } from "../shared/RejectReasonPicker.tsx";
 import { useUiText } from "../shared/useUiText.ts";
@@ -41,16 +41,22 @@ function InsightStatusPill({ status }: { status: InsightStatus }) {
 const INSIGHTS_PAGE = 25;
 
 export function InsightsView() {
-  const { t } = useUiText();
+  const { t, lang } = useUiText();
   const [statusFilter, setStatusFilter] = useState<InsightStatus | null>(null);
+  const [agents, setAgents] = useState<string[]>([]);
+  const selection = agents.length ? { providers: agents } : {};
   const {
     results: rows,
     status: pageStatus,
     loadMore,
-  } = usePaginatedQuery(api.insights.listPaged, statusFilter ? { status: statusFilter } : {}, {
-    initialNumItems: INSIGHTS_PAGE,
-  });
-  const countData = useQuery(api.insights.statusCounts, {});
+  } = usePaginatedQuery(
+    api.insights.listPaged,
+    { ...selection, ...(statusFilter ? { status: statusFilter } : {}) },
+    {
+      initialNumItems: INSIGHTS_PAGE,
+    },
+  );
+  const countData = useQuery(api.flow.counts, { kind: "insight", ...selection });
   const addInsight = useMutation(api.insights.add);
   const addImage = useMutation(api.insights.addImage);
   const genUrl = useMutation(api.insights.generateUploadUrl);
@@ -143,8 +149,6 @@ export function InsightsView() {
 
   // Ordering (actionable first, then recency) is applied server-side by
   // insights:listPaged, so the feed arrives ready to render.
-  const counts = countData?.counts ?? {};
-  const totalCount = countData?.total ?? 0;
   const pickFilter = (s: InsightStatus | null) => setStatusFilter(s);
   const toggleOpen = (id: string) => {
     setOpenIds((prev) => {
@@ -214,20 +218,22 @@ export function InsightsView() {
 
       <div className="flex flex-wrap items-center gap-1 mb-2">
         {([null, "suggested", "new", "placed", "dismissed", "error"] as const).map((s) => {
-          const n = s ? (counts[s] ?? 0) : totalCount;
-          if (s && n === 0) return null;
+          const n = countData && (s ? (countData.counts[s] ?? 0) : countData.total);
+          if (s && s !== statusFilter && !n) return null;
           return (
             <button
               key={s ?? "all"}
+              aria-pressed={statusFilter === s}
               onClick={() => pickFilter(s)}
               className={`mono text-[11px] tracking-wider px-2 py-0.5 rounded-full transition-colors ${
                 statusFilter === s ? "droplet text-rust" : "text-ink-4 hover:text-ink-3"
               }`}
             >
-              {s ? t(`status.${s}`) : t("all")} {n}
+              {s ? t(`status.${s}`) : t("all")} {n?.toLocaleString(lang)}
             </button>
           );
         })}
+        <AgentFilter counts={countData?.providers} selected={agents} onChange={setAgents} />
       </div>
 
       <div className="flex flex-col divide-y divide-rule-light">
@@ -361,7 +367,9 @@ export function InsightsView() {
         })}
         {rows.length === 0 && pageStatus !== "LoadingFirstPage" && (
           <div className="mono text-[12px] text-ink-4 py-10 text-center">
-            No insights yet. Paste a quote or a screenshot above.
+            {agents.length || statusFilter
+              ? t("noFilterMatches")
+              : "No insights yet. Paste a quote or a screenshot above."}
           </div>
         )}
       </div>

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { getFunctionName } from "convex/server";
+import { getFunctionName, type FunctionReference } from "convex/server";
 import { paginated, queries } from "./fixtures";
 
 // The demo build swaps this in for `convex/react`, so the app runs with no
@@ -9,14 +9,15 @@ import { paginated, queries } from "./fixtures";
 // returns undefined, which every view already treats as "still loading" and
 // renders its own empty state for.
 
-export function useQuery(ref: never, args?: unknown) {
+export function useQuery(ref: FunctionReference<"query">, args?: unknown) {
   if (args === "skip") return undefined;
   const fixture = queries[getFunctionName(ref)];
   return typeof fixture === "function" ? fixture(args) : fixture;
 }
 
-export function usePaginatedQuery(ref: never, args?: unknown) {
-  const results = args === "skip" ? [] : (paginated[getFunctionName(ref)] ?? []);
+export function usePaginatedQuery(ref: FunctionReference<"query">, args?: unknown) {
+  const fixture = paginated[getFunctionName(ref)];
+  const results = args === "skip" ? [] : typeof fixture === "function" ? fixture(args) : (fixture ?? []);
   return { results, status: "Exhausted", isLoading: false, loadMore: () => {} };
 }
 

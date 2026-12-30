@@ -684,6 +684,127 @@ describe("jobs:getById", () => {
   });
 });
 
+describe("reading list filters", () => {
+  it("pages through the chosen agents in list order and leaves unassigned items in the unfiltered list", async () => {
+    const t = withConvex();
+    const first = await seedJob(t, { createdAt: 1, provider: "codex" });
+    await seedJob(t, { createdAt: 2, provider: "gemini" });
+    const last = await seedJob(t, { createdAt: 3, provider: "claude" });
+    await seedJob(t, { createdAt: 4 });
+    const archived = await seedJob(t, { archived: true, provider: "claude" });
+    const filter = { ...auth, providers: ["claude", "codex", "codex"] };
+    const one = await t.query(api.jobs.list, { ...filter, paginationOpts: { numItems: 1, cursor: null } });
+    expect(one.page.map((j) => j._id)).toEqual([last]);
+    const two = await t.query(api.jobs.list, {
+      ...filter,
+      paginationOpts: { numItems: 1, cursor: one.continueCursor },
+    });
+    expect(two.page.map((j) => j._id)).toEqual([first]);
+    expect((await t.query(api.jobs.list, { ...auth, providers: [], paginationOpts: firstPage })).page).toHaveLength(4);
+    expect(
+      (await t.query(api.jobs.list, { ...filter, archived: true, paginationOpts: firstPage })).page.map((j) => j._id),
+    ).toEqual([archived]);
+    expect((await t.query(api.jobs.listOffset, { ...filter, skip: 1, limit: 1 })).map((j) => j._id)).toEqual([first]);
+  });
+
+  it("finds titles and bodies even when another agent fills both search windows", async () => {
+    const t = withConvex();
+    for (let i = 0; i < 50; i++)
+      await seedJob(t, { title: "Pine", content: "Pine", provider: "codex", createdAt: 10 + i });
+    const title = await seedJob(t, { title: "Pine forest", content: "", provider: "claude" });
+    const body = await seedJob(t, { title: "Forest", content: "Pine trees", provider: "gemini", createdAt: 2 });
+    const args = { ...auth, type: "newsletter", query: "pine" };
+    const single = await t.query(api.jobs.searchWithContent, { ...args, providers: ["claude"] });
+    expect(single.map((j) => j._id)).toEqual([title]);
+    const multiple = await t.query(api.jobs.searchWithContent, {
+      ...args,
+      providers: ["claude", "gemini", "claude"],
+      includeContent: true,
+    });
+    expect(multiple.map((j) => j._id)).toEqual([body, title]);
+
+    // An agent with one hit leaves the rest of the window for the other.
+    const mixed = await t.query((ctx) =>
+      ctx.runQuery(
+        api.jobs.searchWithContent,
+        { ...args, providers: ["codex", "claude"] },
+        { transactionLimits: { documentsRead: 50 } },
+      ),
+    );
+    expect(mixed).toHaveLength(50);
+    expect(mixed.map((j) => j._id)).toContain(title);
+  });
+
+  it("keeps the selection when searching, before the result limit", async () => {
+    const t = withConvex();
+    const found = await seedJob(t, { title: "Pine forest", provider: "claude" });
+    const other = await seedJob(t, { title: "Pine trees", provider: "codex", createdAt: 10 });
+    const viaText = await seedJob(t, { title: "Evergreen", provider: "gemini", createdAt: 9 });
+    await seedSummary(t, viaText, { summary: "Pine", provider: "codex" });
+    await t.run((ctx) =>
+      ctx.db.insert("chats", { jobId: other, role: "assistant", content: "Pine", provider: "claude", createdAt: 11 }),
+    );
+    const rows = await t.query(api.jobs.searchWithContent, {
+      ...auth,
+      type: "newsletter",
+      query: "pine",
+      providers: ["claude", "gemini"],
+      limit: 2,
+    });
+    expect(rows.map((j) => j._id)).toEqual([viaText, found]);
+  });
+
+  it("uses the same agents and archive as the score chart, matching any score once at either endpoint", async () => {
+    const t = withConvex();
+    const base = { type: "paper", provider: "claude" } as const;
+    const bottom = await seedJob(t, { ...base, summaryScores: [5, 6.5, 7], content: "a".repeat(400) });
+    const top = await seedJob(t, { ...base, archived: undefined, createdAt: 4, provider: "codex", summaryScores: [8] });
+    const high = await seedJob(t, { ...base, createdAt: 2, summaryScores: [8.1] });
+    const archived = await seedJob(t, { ...base, archived: true, summaryScores: [7] });
+    await seedJob(t, { ...base, provider: "gemini", summaryScores: [7.5] });
+    await seedJob(t, { ...base, type: "article", summaryScores: [6.6] });
+    await seedJob(t, base);
+    const filter = { ...auth, providers: ["claude", "codex"] };
+    const stats = await t.query(api.summaries.scoreStats, filter);
+    expect(stats.paper).toMatchObject({ count: 5, min: 5, max: 8.1 });
+    expect(stats.article).toMatchObject({ count: 1, min: 6.6 });
+    const args = { ...filter, type: base.type, minScore: 6.5 };
+    const band = await t.query(api.jobs.listByScore, { ...args, maxScore: 8 });
+    expect(band.map((j) => j._id)).toEqual([top, bottom]);
+    expect(band[1]).not.toHaveProperty("content");
+    expect(band[1].contentPreview).toHaveLength(120);
+    expect((await t.query(api.jobs.listByScore, args)).map((j) => j._id)).toEqual([top, high, bottom]);
+    expect((await t.query(api.jobs.listByScore, { ...args, archived: true })).map((j) => j._id)).toEqual([archived]);
+    expect(await t.query(api.jobs.listByScore, { ...args, minScore: 9 })).toEqual([]);
+    expect(await t.query(api.jobs.listByScore, { ...args, type: "article" })).toHaveLength(1);
+  });
+
+  it("narrows both date axes, issue sources, story counts and the lists behind them together", async () => {
+    const t = withConvex();
+    const filter = { ...auth, providers: ["gemini", "claude"] };
+    for (const provider of ["claude", "codex", "gemini"]) {
+      await seedJob(t, { provider, type: "paper", url: "https://arxiv.org/abs/2310.12345" });
+      await seedJob(t, { provider, title: "TLDR 2026-04-01", summaryCount: 4, status: "done" });
+    }
+    const paper = { ...filter, type: "paper" };
+    expect(await t.query(api.jobs.jobDateStats, paper)).toEqual({
+      created: [{ date: "1970-01-01", count: 2 }],
+      published: [{ date: "2023-10", count: 2 }],
+    });
+    expect(await t.query(api.jobs.listByDate, { ...paper, basis: "published", dateKey: "2023-10" })).toHaveLength(2);
+    await seedJob(t, { provider: "codex", title: "AlphaSignal", summaryCount: 10 });
+    expect(await t.query(api.jobs.newsletterStats, filter)).toEqual({
+      count: 2,
+      done: 2,
+      elements: 8,
+      bySource: { tldr: 2 },
+      byDate: [{ date: "2026-04-01", total: 2, done: 2, elements: 8, srcElements: { tldr: 8 } }],
+    });
+    const issues = await t.query(api.jobs.listByDate, { ...filter, type: "newsletter", source: "tldr" });
+    expect(issues.map((job) => job.provider).sort()).toEqual(["claude", "gemini"]);
+  });
+});
+
 describe("date distributions", () => {
   it("buckets papers by their arXiv publication month and by upload day", async () => {
     const t = withConvex();

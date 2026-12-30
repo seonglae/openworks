@@ -11,6 +11,8 @@ import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
 import { figure } from "./validators";
 import { removeSummary, syncSummaryAggregates } from "./summaryAggregates";
+import { chartRows, providersArg, scoreCounts } from "./jobRows";
+import { patchJob } from "./lib/contentCounts";
 import { resetJobFields } from "./lib/claimLease.ts";
 
 // A paper/article scoring at or above this overall is "recommended" and worth a
@@ -193,54 +195,12 @@ export const patchScores = mutation({
 // the row list along with it. Summary rows also carry a 384-d embedding plus
 // the full summary prose, so scanning them wholesale is not an option either.
 export const scoreStats = query({
-  args: { archived: v.optional(v.boolean()), serviceKey: v.optional(v.string()) },
+  args: { providers: providersArg, archived: v.optional(v.boolean()), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const archived = args.archived ?? false;
-    const empty = () => ({
-      count: 0,
-      min: Infinity as number,
-      max: -Infinity as number,
-      sum: 0,
-      buckets: {} as Record<string, number>,
-    });
-    const acc = { paper: empty(), article: empty() };
-    const fold = (slot: ReturnType<typeof empty>, overall: number) => {
-      slot.count++;
-      slot.sum += overall;
-      if (overall < slot.min) slot.min = overall;
-      if (overall > slot.max) slot.max = overall;
-      const bin = (Math.floor(overall * 2) / 2).toFixed(1);
-      slot.buckets[bin] = (slot.buckets[bin] ?? 0) + 1;
-    };
-    // `archived` is optional in the schema, and Convex indexes a missing field
-    // under its own `undefined` key that matches neither false nor true. Rows
-    // predating jobs:create stamping the flag would otherwise vanish from the
-    // chart in both directions, so the unarchived side reads that key as well:
-    // an unstamped row has never been archived. This folds in exactly the rows a
-    // deployment that had always written the flag would have read anyway, so the
-    // transaction still reads one job set per kind, just over two index ranges.
-    const ranges: (boolean | undefined)[] = archived ? [true] : [false, undefined];
-    for (const kind of ["paper", "article"] as const) {
-      for (const flag of ranges) {
-        const jobs = await ctx.db
-          .query("jobs")
-          .withIndex("by_type_archived_createdAt", (q) => q.eq("type", kind).eq("archived", flag))
-          .collect();
-        for (const j of jobs) {
-          for (const overall of j.summaryScores ?? []) fold(acc[kind], overall);
-        }
-      }
-    }
-    // Infinity doesn't survive JSON — null the empty sentinels.
-    const out = (slot: ReturnType<typeof empty>) => ({
-      count: slot.count,
-      min: slot.count ? slot.min : null,
-      max: slot.count ? slot.max : null,
-      sum: slot.sum,
-      buckets: slot.buckets,
-    });
-    return { paper: out(acc.paper), article: out(acc.article) };
+    const scores = async (type: "paper" | "article") =>
+      scoreCounts(await chartRows(ctx, type, args.archived, args.providers));
+    return { paper: await scores("paper"), article: await scores("article") };
   },
 });
 
@@ -494,7 +454,7 @@ export const restoreArchiveExcept = mutation({
     for (const job of pending) {
       if (job.type !== "paper") continue;
       if (keep.has(job._id.toString())) continue;
-      await ctx.db.patch(job._id, { ...resetJobFields, archived: true, status: "done" });
+      await patchJob(ctx, job, { ...resetJobFields, archived: true, status: "done" });
       await fanOutJobSummarized(ctx, job, "done");
       rearchived++;
     }
@@ -615,7 +575,7 @@ export const resetArchivedPastePapers = mutation({
         .collect();
       for (const s of sums) await removeSummary(ctx, s);
       for (const s of sugs) await ctx.db.delete(s._id);
-      await ctx.db.patch(job._id, { ...resetJobFields, status: "pending", archived: false });
+      await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false });
       await syncSummaryAggregates(ctx, job._id);
       summariesDeleted += sums.length;
       suggestionsDeleted += sugs.length;
@@ -683,7 +643,7 @@ export const resetByIds = mutation({
         .collect();
       for (const s of sums) await removeSummary(ctx, s);
       for (const s of sugs) await ctx.db.delete(s._id);
-      await ctx.db.patch(id, { ...resetJobFields, status: "pending", archived: false });
+      await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false });
       await syncSummaryAggregates(ctx, id);
       summariesDeleted += sums.length;
       suggestionsDeleted += sugs.length;
@@ -723,7 +683,7 @@ export const resetAllPastePapers = mutation({
       if (!dry) {
         for (const s of sums) await removeSummary(ctx, s);
         for (const s of sugs) await ctx.db.delete(s._id);
-        await ctx.db.patch(job._id, { ...resetJobFields, status: "pending", archived: false });
+        await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false });
         await syncSummaryAggregates(ctx, job._id);
       }
       jobsTouched++;
@@ -778,7 +738,7 @@ export const reconcileMismatched = mutation({
           .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
           .collect();
         for (const s of oldSuggestions) await ctx.db.delete(s._id);
-        await ctx.db.patch(job._id, { ...resetJobFields, status: "pending", archived: false, title: undefined });
+        await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false, title: undefined });
         await syncSummaryAggregates(ctx, job._id);
         fixed.push({ jobId: job._id.toString(), oldSummaryTitle: oldTitle });
       }

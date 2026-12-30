@@ -11,21 +11,32 @@ final class JobsModel: ObservableObject {
     @Published var searchText = ""
     @Published var searching = false
     let type: String
-    var band: ClosedRange<Double>?
+    private var band: ClosedRange<Double>?
     private let pageSize = 30
     private var reachedEnd = false
     private var offset = 0
     private var revealing = false
     private var generation = 0
+    private var countGeneration = 0
+    private(set) var showingResults = false
+    private var filtered: Bool { showingResults || band != nil }
 
     init(type: String) { self.type = type }
 
     func runSearch() async { await reload() }
     func clearSearch() async { searchText = ""; searching = false; await reload() }
 
-    func loadIfNeeded() async {
-        if jobs.isEmpty { await reload() }
-        else if total == nil { await refreshTotal() }
+    func loadIfNeeded(band: ClosedRange<Double>? = nil) async {
+        if self.band != band {
+            self.band = band
+            jobs = []
+        }
+        // A filtered list gets its count from the matching rows themselves.
+        if jobs.isEmpty || (filtered && total == nil) {
+            await reload()
+        } else if total == nil {
+            await refreshTotal()
+        }
     }
 
     func reload(forReveal: Bool = false) async {
@@ -34,15 +45,22 @@ final class JobsModel: ObservableObject {
         let current = generation
         loading = true
         total = nil
+        countError = false
         error = nil
         defer { if current == generation { loading = false } }
+        let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        showingResults = searching && !text.isEmpty
         async let tally: Void = refreshTotal()
         do {
-            let text = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isSearch = searching && !text.isEmpty
             let page: [[String: Any]]
-            if isSearch { page = try await ConvexHTTP.search(type: type, archived: archived, query: text) }
-            else {
+            if showingResults {
+                page = try await ConvexHTTP.search(type: type, archived: archived, query: text)
+            } else if let band {
+                let args: [String: Any] = ["type": type, "archived": archived, "minScore": band.lowerBound, "maxScore": band.upperBound]
+                guard let matches = try await ConvexHTTP.query("jobs:listByScore", args: args) as? [[String: Any]] else { throw ConvexError.shape }
+                // Adjacent half-point buckets on the phone share an edge.
+                page = matches.filter { jobMatchesScoreBand($0, band: band) }
+            } else {
                 let result = try await fetchPage(from: 0)
                 guard current == generation, !Task.isCancelled else { return }
                 page = result.rows
@@ -51,9 +69,12 @@ final class JobsModel: ObservableObject {
             }
             guard current == generation, !Task.isCancelled else { return }
             jobs = page
-            if isSearch { reachedEnd = true }
+            if filtered { reachedEnd = true; total = page.count }
         } catch {
-            if current == generation, !Task.isCancelled { self.error = UIText.failure(error) }
+            if current == generation, let message = UIText.failure(error) {
+                self.error = message
+                if filtered { countError = true }
+            }
         }
         await tally
     }
@@ -75,19 +96,8 @@ final class JobsModel: ObservableObject {
     }
 
     private func fetchPage(from start: Int) async throws -> (rows: [[String: Any]], offset: Int, done: Bool) {
-        let selectedBand = band
-        let archived = self.archived
-        var offset = start
-        var rows: [[String: Any]] = []
-        var done = false
-        repeat {
-            try Task.checkCancellation()
-            let page = try await ConvexHTTP.listJobs(type: type, archived: archived, skip: offset, limit: pageSize)
-            offset += page.count
-            done = page.count < pageSize
-            rows += page.filter { jobMatchesScoreBand($0, band: selectedBand) }
-        } while rows.count < pageSize && !done
-        return (rows, offset, done)
+        let page = try await ConvexHTTP.listJobs(type: type, archived: archived, skip: start, limit: pageSize)
+        return (page, start + page.count, page.count < pageSize)
     }
 
     func reveal(_ target: Shell.ListTarget) async -> Bool {
@@ -109,12 +119,18 @@ final class JobsModel: ObservableObject {
     func toggleArchived() async { archived.toggle(); jobs = []; await reload() }
 
     private func refreshTotal() async {
-        let current = generation
+        countGeneration += 1
+        let current = countGeneration
+        guard !filtered else { return }
         countError = false
         do {
-            guard let value = try await ConvexHTTP.query("jobs:count", args: ["type": type, "archived": archived]) as? NSNumber else { throw ConvexError.shape }
-            if current == generation, !Task.isCancelled { total = value.intValue }
-        } catch { if current == generation, !UIText.isCancellation(error) { countError = true } }
+            let args: [String: Any] = ["kind": type, "archived": archived]
+            guard let tally = try await ConvexHTTP.query("flow:counts", args: args) as? [String: Any],
+                  let value = tally["total"] as? NSNumber else { throw ConvexError.shape }
+            if current == countGeneration, !Task.isCancelled { total = value.intValue }
+        } catch {
+            if current == countGeneration, !UIText.isCancellation(error) { total = nil; countError = true }
+        }
     }
 
     func archive(id: String) async { await update(id: id, path: "jobs:archive") }
@@ -124,7 +140,7 @@ final class JobsModel: ObservableObject {
         do {
             try await ConvexHTTP.mutation(path, args: extra.merging(["jobId": id]) { _, new in new })
             jobs.removeAll { $0["_id"] as? String == id }
-            await refreshTotal()
+            if filtered { total = jobs.count } else { await refreshTotal() }
         } catch { self.error = UIText.failure(error) }
     }
 }
@@ -159,7 +175,6 @@ struct JobsTabView: View {
                 Spacer()
                 Button(UIText.t("해제", "Clear")) {
                     shell.clear(model.type)
-                    Task { await model.reload() }
                 }
                 .themeText(.meta)
             }
@@ -322,8 +337,7 @@ struct JobsTabView: View {
                     AuthorsView(showsClose: true).environment(\.tabNavigationHosted, false)
                 }
                 .onChange(of: shell.band(model.type)) { _, band in
-                    model.band = band
-                    Task { await model.reload() }
+                    Task { await model.loadIfNeeded(band: band) }
                 }
                 .liquidRefreshable { await model.reload() }
                 .task(id: shell.listTarget?.request) {
@@ -337,7 +351,9 @@ struct JobsTabView: View {
                             proxy.scrollTo(target.id, anchor: .center)
                             opened = target.id
                         }
-                    } else { await model.loadIfNeeded() }
+                    } else {
+                        await model.loadIfNeeded(band: shell.band(model.type))
+                    }
                 }
             }
         }
@@ -347,9 +363,13 @@ struct JobsTabView: View {
         Group {
             if let total = model.total {
                 let number = total.formatted(.number.locale(UIText.locale))
-                Text(model.archived
-                     ? UIText.t("보관함 · \(number)", "Archived · \(number)")
-                     : UIText.t("전체 · \(number)", "Total · \(number)"))
+                if model.showingResults {
+                    Text(UIText.t("검색 결과 · \(number)", "Results · \(number)"))
+                } else {
+                    Text(model.archived
+                         ? UIText.t("보관함 · \(number)", "Archived · \(number)")
+                         : UIText.t("전체 · \(number)", "Total · \(number)"))
+                }
             } else if model.countError {
                 Text(UIText.t("개수를 불러오려면 아래로 당겨 새로 고치세요.", "Pull down to reload the count."))
             } else {

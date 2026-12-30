@@ -13,11 +13,21 @@ import {
 } from "./lib/claimLease.ts";
 import { v, type Infer } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { mutation, query, internalQuery, internalMutation, type MutationCtx } from "./_generated/server";
+import { mutation, query, internalQuery, internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
-import { truncateSafe } from "@openworks/core";
+import {
+  byProvider,
+  chartRows,
+  dateCounts,
+  issueCounts,
+  matchesDate,
+  matchesScore,
+  providersArg,
+  withoutContent,
+} from "./jobRows";
+import { insertJob, patchJob, readCounts, removeCounted } from "./lib/contentCounts";
 import { JOB_STATUSES, JOB_TYPES, isTerminalJobStatus } from "@openworks/domain";
 import { literals } from "./validators";
 import { removeSummary, syncSummaryAggregates } from "./summaryAggregates";
@@ -25,21 +35,8 @@ import { removeSummary, syncSummaryAggregates } from "./summaryAggregates";
 const JOB_TYPE = literals(JOB_TYPES);
 const JOB_STATUS = literals(JOB_STATUSES);
 
-// Callers pass the active tab key, which includes tabs that are not job types
-// at all (insights, vocab, …), so the args stay v.string() and would reject
-// those at runtime if tightened. The index key is the schema's literal union,
-// so narrow here and let an unknown type simply match no rows.
+// Older callers can pass any tab key. Keep unknown tabs as empty results.
 const asJobType = (t: string | undefined) => t as Doc<"jobs">["type"] | undefined;
-
-// List payloads carry every field of every row, and `content` is the whole
-// pasted newsletter or paper — hundreds of KB each. Lists only ever render a
-// one-line preview of it, so ship that and let jobs:getContent fetch the full
-// text when the user actually opens it.
-const CONTENT_PREVIEW = 120;
-const withoutContent = <T extends { content?: string }>(j: T) => {
-  const { content, ...rest } = j;
-  return { ...rest, ...(content ? { contentPreview: truncateSafe(content, CONTENT_PREVIEW) } : {}) };
-};
 
 export const getContent = query({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
@@ -75,7 +72,7 @@ async function createJob(ctx: MutationCtx, args: Infer<typeof createArgs>) {
   // Keep imageId = first attachment for the single-image worker path / old UI.
   const imageIds = args.imageIds && args.imageIds.length > 0 ? args.imageIds : undefined;
   const firstImage = args.imageId ?? imageIds?.[0];
-  const jobId = await ctx.db.insert("jobs", {
+  const jobId = await insertJob(ctx, {
     url: args.url,
     ...(args.content ? { content: args.content } : {}),
     ...(args.title ? { title: args.title } : {}),
@@ -257,7 +254,7 @@ export const claimJob = mutation({
         return null;
     }
     const now = owners.now;
-    await ctx.db.patch(job._id, {
+    await patchJob(ctx, job, {
       ...claimFields(args, now),
       status: "summarizing",
       error: undefined,
@@ -295,7 +292,7 @@ export const beginAttempt = mutation({
     // or a TLDR backfill needs the existing summaries as input.
     const full = job.type !== "pr-fix" && !job.scoresOnly && !job.tldrOnly;
     if (full) await clearJobOutput(ctx, job._id);
-    await ctx.db.patch(job._id, { provider: args.provider, ...(full ? { tldr: undefined } : {}) });
+    await patchJob(ctx, job, { provider: args.provider, ...(full ? { tldr: undefined } : {}) });
     return true;
   },
 });
@@ -537,6 +534,27 @@ const MIN_CANDIDATE_WINDOW = 50;
 // far wider than the job pools for a fraction of the bytes.
 const SMALL_ROW_POOL = 300;
 
+// Convex accepts one provider per search. Take turns so every selected
+// agent gets a chance to match within the same budget for full paper reads.
+async function takeJobHits(ranges: AsyncIterable<Doc<"jobs">>[], limit: number) {
+  const streams = ranges.map((range) => range[Symbol.asyncIterator]());
+  const hits: Doc<"jobs">[] = [];
+  try {
+    while (streams.length && hits.length < limit) {
+      const stream = streams[0];
+      const hit = await stream.next();
+      streams.shift();
+      if (!hit.done) {
+        hits.push(hit.value);
+        streams.push(stream);
+      }
+    }
+  } finally {
+    await Promise.all(streams.map((stream) => stream.return?.()));
+  }
+  return hits;
+}
+
 // Full-content search powered by Convex search indexes (inverted indexes
 // built at write time). Does NOT scan rows — each branch hits a search index
 // directly. Returns only job docs; no summary/chat bodies cross the wire.
@@ -545,6 +563,7 @@ export const searchWithContent = query({
     type: v.string(),
     archived: v.optional(v.boolean()),
     query: v.string(),
+    providers: providersArg,
     limit: v.optional(v.number()),
     // When true, also search the raw `content` field on jobs via the
     // by_content_text search index. Off by default — title/summary/chat is
@@ -575,27 +594,26 @@ export const searchWithContent = query({
     // extra reach comes from the summaries / chats pools, whose rows carry no
     // content blob and cost a few KB each.
     const w = Math.max(cap, MIN_CANDIDATE_WINDOW);
-    // Half the job-row allowance is reserved for the summary / chat lookups so
-    // that neither of those two branches can be starved by the other; the other
-    // half goes to the jobs indexes, split only when both are actually in play.
+    // Keep the title window at w even with Detail off. The other 2 * w full
+    // job reads go to the parents of matching summaries and chats.
     const extraLookups = 2 * w;
-    // Not widened when the content index is off: doubling it there pushed the
-    // default call (Detail toggle off, which is what the UI sends) from HEAD's
-    // 150 job rows to 200, past the 16MB budget on a corpus of full papers.
-    // w >= cap always, so this branch is still never narrower than HEAD.
-    const titlePool = w;
-    const contentPool = w;
     const rowPool = Math.max(cap, SMALL_ROW_POOL);
+    const providers = [...new Set(args.providers)];
+    const jobHits = (field: "title" | "content") => {
+      const index = field === "title" ? "by_title" : "by_content_text";
+      const search = (provider?: string) =>
+        ctx.db.query("jobs").withSearchIndex(index, (b) => {
+          const hits = b.search(field, q).eq("type", asJobType(args.type)).eq("archived", archived);
+          return provider === undefined ? hits : hits.eq("provider", provider);
+        });
+      if (providers.length <= 1) return search(providers[0]).take(w);
+      return takeJobHits(providers.map(search), w);
+    };
 
     // The four indexes are independent, so issue them together instead of
     // paying each round trip in sequence.
     const [titleHits, sumHits, chatHits, contentHits] = await Promise.all([
-      ctx.db
-        .query("jobs")
-        .withSearchIndex("by_title", (b) =>
-          b.search("title", q).eq("type", asJobType(args.type)).eq("archived", archived),
-        )
-        .take(titlePool),
+      jobHits("title"),
       ctx.db
         .query("summaries")
         .withSearchIndex("by_summary_text", (b) => b.search("summary", q))
@@ -604,14 +622,7 @@ export const searchWithContent = query({
         .query("chats")
         .withSearchIndex("by_content", (b) => b.search("content", q))
         .take(rowPool),
-      args.includeContent
-        ? ctx.db
-            .query("jobs")
-            .withSearchIndex("by_content_text", (b) =>
-              b.search("content", q).eq("type", asJobType(args.type)).eq("archived", archived),
-            )
-            .take(contentPool)
-        : Promise.resolve([] as Doc<"jobs">[]),
+      args.includeContent ? jobHits("content") : [],
     ]);
 
     // Convex search indexes tokenize the query and OR the tokens — so a
@@ -623,24 +634,17 @@ export const searchWithContent = query({
     const needle = q.toLowerCase();
     const matches = (hay: string | undefined | null) =>
       typeof hay === "string" && hay.length > 0 && hay.toLowerCase().includes(needle);
-    const keep = (j: Doc<"jobs">) => j.type === args.type && (j.archived ?? false) === archived;
-
     // The re-filter reads only what the search indexes already returned. The
     // previous version re-queried summaries and chats per candidate and
     // re-fetched every candidate job, which meant hundreds of round trips and
     // megabytes of `content` even with Detail off.
     const found = new Map<string, Doc<"jobs">>();
-    for (const j of titleHits) if (matches(j.title) && keep(j)) found.set(j._id, j);
-    for (const j of contentHits) if (matches(j.content) && keep(j)) found.set(j._id, j);
+    for (const j of titleHits) if (matches(j.title)) found.set(j._id, j);
+    for (const j of contentHits) if (matches(j.content)) found.set(j._id, j);
 
-    // Summary and chat rows only carry a jobId, so fetch just the jobs that
-    // actually matched and are not already in hand. Interleave the two lists
-    // before the budget cut: draining summaries first would let a flood of
-    // summary matches spend the whole allowance and drop every chat match, and
-    // interleaving also keeps the first `n` of each list inside the first
-    // `2 * n` lookups, which is what the pre-widening pools could already reach.
-    // Neither list can be type-filtered before the read: summaries and chats
-    // carry only a jobId, so a lookup spent on a wrong-type job is unavoidable.
+    // A reply or summary can have a different author, so check the agent on
+    // the parent job. Interleave the two lists so a flood of summary matches
+    // cannot spend the entire lookup budget before the first chat match.
     const sumIds = sumHits.filter((s) => matches(s.summary)).map((s) => s.jobId);
     const chatIds = chatHits.filter((c) => matches(c.content)).map((c) => c.jobId);
     const extra = new Set<string>();
@@ -650,7 +654,8 @@ export const searchWithContent = query({
     }
     for (const id of [...extra].slice(0, extraLookups)) {
       const j = await ctx.db.get(id as Id<"jobs">);
-      if (j && keep(j)) found.set(j._id, j);
+      if (!j || j.type !== args.type || (j.archived ?? false) !== archived) continue;
+      if (!providers.length || providers.includes(j.provider ?? "")) found.set(j._id, j);
     }
 
     return [...found.values()]
@@ -676,7 +681,7 @@ export const setProvider = mutation({
       const job = await ctx.db.get(args.jobId);
       if (!job || !activeJob(job) || !(await ownsClaim(ctx, job, args))) return false;
     }
-    await ctx.db.patch(args.jobId, { provider: args.provider });
+    await patchJob(ctx, args.jobId, { provider: args.provider });
     return true;
   },
 });
@@ -701,82 +706,22 @@ export const getById = query({
   },
 });
 
-// Per-date histogram of newsletter jobs (total vs done), walked page-by-page
-// client-side so the newsletter tab can show a date-distribution figure
-// analogous to the paper/article score distribution. Indexed to newsletter
-// jobs only and returns just the small bucket map (no content) per page.
-// The newsletter's own issue date (e.g. "TLDR 2026-06-25" -> 2026-06-25), so
-// the distribution spreads over when issues were PUBLISHED, not the day a batch
-// happened to be added to the queue. Falls back to the created date.
-function newsletterIssueDate(title: string | undefined, createdAt: number): string {
-  const m = (title ?? "").match(/(\d{4})-(\d{2})-(\d{2})/);
-  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-  return new Date(createdAt).toISOString().slice(0, 10);
-}
-
-// Best-effort source label for a newsletter, inferred from its title / url.
-// Pasted issues (no url, has content) are "paste"; everything else "other".
-function newsletterSource(title?: string, url?: string, content?: string): string {
-  const t = `${title ?? ""} ${url ?? ""}`.toLowerCase();
-  if (t.includes("tldr")) return "tldr";
-  if (t.includes("alphasignal")) return "alphasignal";
-  if (t.includes("alphaxiv")) return "alphaxiv";
-  if (!url && content) return "paste";
-  return "other";
-}
-
-// The date bucket key for a job under a given basis:
-//   issue     -> newsletter issue date parsed from the title (day precision)
-//   published -> a paper's publication month parsed from its arXiv id
-//                (2406.12345 -> 2024-06); falls back to the upload month
-//   created   -> the day it was uploaded to Openworks (day precision)
-// Day-precision keys are YYYY-MM-DD; published keys are month-precision YYYY-MM.
-function jobDateKey(j: Doc<"jobs">, basis: string): string {
-  if (basis === "issue") return newsletterIssueDate(j.title, j.createdAt);
-  if (basis === "published") {
-    const m = (j.url ?? "").match(/arxiv\.org\/(?:abs|pdf)\/(\d{2})(\d{2})\.\d+/i);
-    if (m) return `20${m[1]}-${m[2]}`;
-    return new Date(j.createdAt).toISOString().slice(0, 7);
-  }
-  return new Date(j.createdAt).toISOString().slice(0, 10);
-}
-
-// Per-date job counts for the clickable distribution bars, aggregated in one
-// shot so the result is a single reactive query — archiving / adding a job
-// updates the chart live. `published` is only meaningful for papers. Job counts
-// per type are small (hundreds), so collecting all is cheap.
+// Both axes need the same snapshot when an item is added or archived.
 export const jobDateStats = query({
-  args: { type: v.string(), archived: v.optional(v.boolean()), serviceKey: v.optional(v.string()) },
+  args: {
+    type: v.string(),
+    archived: v.optional(v.boolean()),
+    providers: providersArg,
+    serviceKey: v.optional(v.string()),
+  },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const archived = args.archived ?? false;
-    const all = await ctx.db
-      .query("jobs")
-      .withIndex("by_type_archived_createdAt", (q) => q.eq("type", asJobType(args.type)).eq("archived", archived))
-      .order("desc")
-      .collect();
-    const created: Record<string, number> = {};
-    const published: Record<string, number> = {};
-    for (const j of all) {
-      const c = jobDateKey(j, "created");
-      created[c] = (created[c] ?? 0) + 1;
-      if (args.type === "paper") {
-        const p = jobDateKey(j, "published");
-        published[p] = (published[p] ?? 0) + 1;
-      }
-    }
-    const toSorted = (m: Record<string, number>) =>
-      Object.entries(m)
-        .map(([date, count]) => ({ date, count }))
-        .sort((a, b) => a.date.localeCompare(b.date));
-    return { created: toSorted(created), published: toSorted(published) };
+    const all = await chartRows(ctx, asJobType(args.type), args.archived, args.providers);
+    return dateCounts(all);
   },
 });
 
-// All non-archived jobs of a type whose date bucket (under `basis`) matches
-// `dateKey` (a clicked distribution bar) and/or `source` (a clicked newsletter
-// legend chip). Either or both may be set. A single bucket is small, so this
-// returns the whole matching set unpaginated.
+// A chart selection returns the whole matching set in creation order.
 export const listByDate = query({
   args: {
     type: v.string(),
@@ -784,21 +729,36 @@ export const listByDate = query({
     basis: v.optional(v.string()),
     dateKey: v.optional(v.string()),
     source: v.optional(v.string()),
+    providers: providersArg,
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const archived = args.archived ?? false;
-    const all = await ctx.db
-      .query("jobs")
-      .withIndex("by_type_archived_createdAt", (q) => q.eq("type", asJobType(args.type)).eq("archived", archived))
-      .order("desc")
-      .collect();
-    return all.filter((j) => {
-      if (args.dateKey != null && jobDateKey(j, args.basis ?? "created") !== args.dateKey) return false;
-      if (args.source != null && newsletterSource(j.title, j.url, j.content) !== args.source) return false;
-      return true;
-    });
+    const all = await chartRows(ctx, asJobType(args.type), args.archived, args.providers);
+    return all
+      .filter((job) => matchesDate(job, args))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(withoutContent);
+  },
+});
+
+export const listByScore = query({
+  args: {
+    type: v.union(v.literal("paper"), v.literal("article")),
+    archived: v.optional(v.boolean()),
+    providers: providersArg,
+    minScore: v.optional(v.number()),
+    maxScore: v.optional(v.number()),
+    serviceKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const rows = await chartRows(ctx, args.type, args.archived, args.providers);
+    // A chart counts scores. The list includes each matching item only once.
+    return rows
+      .filter((job) => matchesScore(job, args))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(withoutContent);
   },
 });
 
@@ -809,45 +769,11 @@ export const listByDate = query({
 // summaries instead was an N+1 that took ~7.5s on a cache miss and, because
 // Convex delivers a consistent snapshot, held the newsletter list behind it.
 export const newsletterStats = query({
-  args: { archived: v.optional(v.boolean()), serviceKey: v.optional(v.string()) },
+  args: { archived: v.optional(v.boolean()), providers: providersArg, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const archived = args.archived ?? false;
-    const all = await ctx.db
-      .query("jobs")
-      .withIndex("by_type_archived_createdAt", (q) => q.eq("type", "newsletter").eq("archived", archived))
-      .order("desc")
-      .collect();
-    // Per issue-date: `total` = newsletter COUNT (count distribution), `elements`
-    // = summarized-item count (data distribution); `srcElements` splits elements
-    // by inferred source for the per-source color stack.
-    const buckets: Record<
-      string,
-      { total: number; done: number; elements: number; srcElements: Record<string, number> }
-    > = {};
-    const bySource: Record<string, number> = {};
-    let count = 0;
-    let done = 0;
-    let elements = 0;
-    for (const j of all) {
-      const date = newsletterIssueDate(j.title, j.createdAt);
-      const n = j.summaryCount ?? 0;
-      const src = newsletterSource(j.title, j.url, j.content);
-      const b = buckets[date] ?? { total: 0, done: 0, elements: 0, srcElements: {} };
-      b.total++;
-      if (j.status === "done") b.done++;
-      b.elements += n;
-      b.srcElements[src] = (b.srcElements[src] ?? 0) + n;
-      buckets[date] = b;
-      count++;
-      if (j.status === "done") done++;
-      elements += n;
-      bySource[src] = (bySource[src] ?? 0) + 1;
-    }
-    const byDate = Object.entries(buckets)
-      .map(([date, b]) => ({ date, total: b.total, done: b.done, elements: b.elements, srcElements: b.srcElements }))
-      .sort((a, b) => a.date.localeCompare(b.date));
-    return { count, done, elements, bySource, byDate };
+    const all = await chartRows(ctx, "newsletter", args.archived, args.providers);
+    return issueCounts(all);
   },
 });
 
@@ -867,80 +793,83 @@ export const listPaperRefs = query({
   },
 });
 
+const listArgs = {
+  type: v.optional(v.string()),
+  archived: v.optional(v.boolean()),
+  serviceKey: v.optional(v.string()),
+};
+
+async function listStream(
+  ctx: QueryCtx,
+  { type = "newsletter", archived, providers }: { type?: string; archived?: boolean; providers?: string[] },
+) {
+  // Until old rows have been assigned an archive flag, the creation index
+  // is the only one that can interleave both active ranges in cursor order.
+  if (!archived) {
+    const legacy = await ctx.db
+      .query("jobs")
+      .withIndex("by_type_archived_createdAt", (q) => q.eq("type", asJobType(type)).eq("archived", undefined))
+      .first();
+    if (legacy) {
+      const active = ctx.db
+        .query("jobs")
+        .withIndex("by_type_createdAt", (q) => q.eq("type", asJobType(type)))
+        .order("desc")
+        .filter((q) => q.neq(q.field("archived"), true));
+      return byProvider(active, providers);
+    }
+  }
+  // Restoring a job puts it back at its original creation date. In the
+  // archive the most recently archived item comes first.
+  const rows = archived
+    ? ctx.db
+        .query("jobs")
+        .withIndex("by_type_archived_archivedAt", (q) => q.eq("type", asJobType(type)).eq("archived", true))
+    : ctx.db
+        .query("jobs")
+        .withIndex("by_type_archived_createdAt", (q) => q.eq("type", asJobType(type)).eq("archived", false));
+  return byProvider(rows.order("desc"), providers);
+}
+
 export const list = query({
-  args: {
-    paginationOpts: paginationOptsValidator,
-    type: v.optional(v.string()),
-    archived: v.optional(v.boolean()),
-    serviceKey: v.optional(v.string()),
-  },
+  args: { ...listArgs, paginationOpts: paginationOptsValidator, providers: providersArg },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const type = args.type ?? "newsletter";
-    const showArchived = args.archived ?? false;
-    // Archived rows read most-recently-archived first; the active list reads
-    // by creation. Matches what the offset query did before infinite scroll.
-    const res = showArchived
-      ? await ctx.db
-          .query("jobs")
-          .withIndex("by_type_archived_archivedAt", (q) => q.eq("type", asJobType(type)).eq("archived", true))
-          .order("desc")
-          .paginate(args.paginationOpts)
-      : await ctx.db
-          .query("jobs")
-          .withIndex("by_type_archived_createdAt", (q) => q.eq("type", asJobType(type)).eq("archived", false))
-          .order("desc")
-          .paginate(args.paginationOpts);
+    const rows = await listStream(ctx, args);
+    const res = await rows.paginate(args.paginationOpts);
     return { ...res, page: res.page.map(withoutContent) };
   },
 });
 
 export const listOffset = query({
-  args: {
-    type: v.optional(v.string()),
-    archived: v.optional(v.boolean()),
-    skip: v.number(),
-    limit: v.number(),
-    serviceKey: v.optional(v.string()),
-  },
+  args: { ...listArgs, skip: v.number(), limit: v.number(), providers: providersArg },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const type = args.type ?? "newsletter";
-    const showArchived = args.archived ?? false;
-    // take(skip+limit) instead of collect-then-slice — Convex bills row I/O,
-    // and the previous version fetched the entire jobs table on every page
-    // change. When viewing archived, sort by archivedAt (most recently
-    // archived first) instead of createdAt.
-    const window = showArchived
-      ? await ctx.db
-          .query("jobs")
-          .withIndex("by_type_archived_archivedAt", (q) => q.eq("type", asJobType(type)).eq("archived", true))
-          .order("desc")
-          .take(args.skip + args.limit)
-      : await ctx.db
-          .query("jobs")
-          .withIndex("by_type_archived_createdAt", (q) => q.eq("type", asJobType(type)).eq("archived", false))
-          .order("desc")
-          .take(args.skip + args.limit);
-    return window.slice(args.skip, args.skip + args.limit);
+    const rows = await listStream(ctx, args);
+    const window = await rows.take(args.skip + args.limit);
+    return window.slice(args.skip);
+  },
+});
+
+function jobCounts(ctx: QueryCtx, { type = "newsletter", archived }: { type?: string; archived?: boolean }) {
+  const kind = JOB_TYPES.find((key) => key === type);
+  return kind ? readCounts(ctx, kind, archived) : { total: 0, providers: {} };
+}
+
+export const providerCounts = query({
+  args: listArgs,
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const { total, providers } = await jobCounts(ctx, args);
+    return { total, byProvider: providers };
   },
 });
 
 export const count = query({
-  args: {
-    type: v.optional(v.string()),
-    archived: v.optional(v.boolean()),
-    serviceKey: v.optional(v.string()),
-  },
+  args: listArgs,
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const type = args.type ?? "newsletter";
-    const archived = args.archived ?? false;
-    const all = await ctx.db
-      .query("jobs")
-      .withIndex("by_type_archived_createdAt", (q) => q.eq("type", asJobType(type)).eq("archived", archived))
-      .collect();
-    return all.length;
+    return (await jobCounts(ctx, args)).total;
   },
 });
 
@@ -952,7 +881,7 @@ export const backfillArchived = mutation({
     let count = 0;
     for (const j of all) {
       if (j.archived === undefined) {
-        await ctx.db.patch(j._id, { archived: false });
+        await patchJob(ctx, j, { archived: false });
         count++;
       }
     }
@@ -1128,7 +1057,7 @@ export const archive = mutation({
     if (!job) return;
     // The CLI will stop. Restoring the row must not resurrect a claim
     // whose original process may still be sending heartbeats.
-    await ctx.db.patch(args.jobId, {
+    await patchJob(ctx, job, {
       archived: true,
       archivedAt: Date.now(),
       cardClaim: undefined,
@@ -1141,7 +1070,7 @@ export const unarchive = mutation({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.jobId, { archived: false, archivedAt: undefined });
+    await patchJob(ctx, args.jobId, { archived: false, archivedAt: undefined });
   },
 });
 
@@ -1153,7 +1082,7 @@ export const updateType = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.jobId, { type: args.type });
+    await patchJob(ctx, args.jobId, { type: args.type });
     // The rollup reads `scores` for papers and `articleScores` for articles,
     // so retyping a job changes which of them counts.
     await syncSummaryAggregates(ctx, args.jobId);
@@ -1200,7 +1129,7 @@ export const remove = mutation({
       .collect();
     for (const s of suggestions) await ctx.db.delete(s._id);
     // Delete job
-    await ctx.db.delete(args.jobId);
+    await removeCounted(ctx, args.jobId);
   },
 });
 

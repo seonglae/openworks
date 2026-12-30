@@ -88,9 +88,22 @@ and choose **Re-process**.
 git pull && pnpm install && npx convex dev --once
 ```
 
-The last command updates your backend, so run the three together. The workers
-notice the new files within a minute, finish what they are doing and exit. A
-[supervisor](/docs/workers/) starts them again. Without one, start them yourself.
+The last command updates your backend, so run the three together.
+
+If you already have reading lists or insights, run this once after the
+backend update, before opening the app. It counts older items so the app
+can show totals without reading every item each time.
+
+```bash
+npx convex run flow:initializeCounts '{}'
+```
+
+If the command stops or the page is blank, see
+[Count existing items](/docs/deploy/#count-existing-items).
+
+The workers notice the new files within a minute, finish what they are
+doing and exit. A [supervisor](/docs/workers/) starts them again. Without
+one, start them yourself.
 A [hosted](/docs/deploy/) app is updated by syncing your copy of the repository.
 
 ## Next

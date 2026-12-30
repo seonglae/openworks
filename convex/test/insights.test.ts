@@ -37,7 +37,7 @@ async function seedJob(t: Harness, seed: JobSeed = {}) {
 
 // Walks the cursor to exhaustion the way the infinite-scroll list does, and
 // reports the round trips it took so an empty page is visible to assertions.
-async function walkPaged(t: Harness, numItems: number, status?: Doc<"insights">["status"]) {
+async function walkPaged(t: Harness, numItems: number, status?: Doc<"insights">["status"], providers?: string[]) {
   const rows: Doc<"insights">[] = [];
   const pageSizes: number[] = [];
   let cursor: string | null = null;
@@ -46,7 +46,7 @@ async function walkPaged(t: Harness, numItems: number, status?: Doc<"insights">[
     // which leaves the inferred type self-referential.
     const res: { page: Doc<"insights">[]; isDone: boolean; continueCursor: string } = await t.query(
       api.insights.listPaged,
-      { ...auth, paginationOpts: { numItems, cursor }, status },
+      { ...auth, paginationOpts: { numItems, cursor }, status, providers },
     );
     rows.push(...res.page);
     pageSizes.push(res.page.length);
@@ -178,12 +178,13 @@ describe("listing insights", () => {
     await seedInsight(t, { status: "placed" });
     expect(await t.query(api.insights.statusCounts, { ...auth })).toEqual({
       counts: { new: 2, placed: 1 },
+      providers: {},
       total: 3,
       approx: false,
     });
   });
 
-  it("stops counting at the cap and says so, counting the newest rows the list also shows", async () => {
+  it("includes every status beyond 2,000 insights without reading the rows again", async () => {
     const t = withConvex();
     const CAP = 2000;
     await t.run(async (ctx) => {
@@ -192,14 +193,38 @@ describe("listing insights", () => {
       }
       await ctx.db.insert("insights", { text: "newest", origin: "manual", status: "placed", createdAt: CAP });
     });
-    const res = await t.query(api.insights.statusCounts, { ...auth });
-    expect(res).toMatchObject({ total: CAP, approx: true });
+    await t.action(internal.flow.initializeCounts, {});
+    const res = await t.query((ctx) =>
+      ctx.runQuery(api.insights.statusCounts, auth, { transactionLimits: { documentsRead: 5 } }),
+    );
+    expect(res).toMatchObject({ total: CAP + 1, approx: false });
     expect(res.counts.placed).toBe(1);
-    expect(res.counts.new).toBe(CAP - 1);
+    expect(res.counts.new).toBe(CAP);
   });
 });
 
 describe("paginating insights", () => {
+  it("skips other agents even at status boundaries and intersects the selection with a status", async () => {
+    const t = withConvex();
+    await seedInsight(t, { status: "suggested", provider: "gemini" });
+    await seedInsight(t, { status: "new" });
+    await seedInsight(t, { status: "new", provider: "codex", text: "old" });
+    await seedInsight(t, { status: "new", provider: "claude", text: "recent", createdAt: 10 });
+    await seedInsight(t, { status: "placed", provider: "claude", text: "placed" });
+    const providers = ["claude", "codex"];
+    const page = await walkPaged(t, 1, undefined, providers);
+    expect(page.pageSizes[0]).toBe(1);
+    expect(page.rows.map((row) => row.text)).toEqual(["recent", "old", "placed"]);
+    expect((await walkPaged(t, 2, "new", providers)).rows.map((row) => row.text)).toEqual(["recent", "old"]);
+    expect((await walkPaged(t, 2, "new", [])).rows).toHaveLength(3);
+    expect(await t.query(api.insights.statusCounts, { ...auth, providers })).toEqual({
+      total: 3,
+      counts: { new: 2, placed: 1 },
+      providers: { claude: 2, codex: 1, gemini: 1 },
+      approx: false,
+    });
+  });
+
   it("returns a single status newest first when the list is filtered", async () => {
     const t = withConvex();
     await seedInsight(t, { text: "a", createdAt: 1, status: "new" });

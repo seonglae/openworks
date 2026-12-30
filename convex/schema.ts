@@ -252,7 +252,16 @@ export default defineSchema({
     .index("by_connector_status", ["connectorId", "status"])
     .index("by_status", ["status"]),
 
+  contentCounts: defineTable({
+    kind: v.string(),
+    status: v.string(),
+    provider: v.string(),
+    personal: v.boolean(),
+    count: v.number(),
+  }).index("by_list", ["kind", "status", "provider", "personal"]),
+
   jobs: defineTable({
+    countBucket: v.optional(v.union(v.id("contentCounts"), v.null())),
     claimedBy: v.optional(v.string()),
     claimBoot: v.optional(v.string()),
     claimedAt: v.optional(v.number()),
@@ -362,6 +371,7 @@ export default defineSchema({
     summaryCount: v.optional(v.number()),
     summaryScores: v.optional(v.array(v.number())),
   })
+    .index("by_bucket_type_archived", ["countBucket", "type", "archived"])
     .index("by_status", ["status"])
     .index("by_createdAt", ["createdAt"])
     .index("by_type_createdAt", ["type", "createdAt"])
@@ -380,7 +390,7 @@ export default defineSchema({
     .index("by_url", ["url"])
     .searchIndex("by_title", {
       searchField: "title",
-      filterFields: ["type", "archived"],
+      filterFields: ["type", "archived", "provider"],
     })
     // Opt-in content search — only consulted when the UI toggles "include
     // content". Content blobs (papers especially) can be 100k+ chars, so we
@@ -388,7 +398,7 @@ export default defineSchema({
     // the inverted index for cases the user doesn't care about.
     .searchIndex("by_content_text", {
       searchField: "content",
-      filterFields: ["type", "archived"],
+      filterFields: ["type", "archived", "provider"],
     }),
 
   summaries: defineTable({
@@ -1288,6 +1298,7 @@ export default defineSchema({
   // screenshot (worker extracts the quote from the image), or high-bar
   // auto-harvest from done newsletter/paper jobs.
   insights: defineTable({
+    countBucket: v.optional(v.id("contentCounts")),
     text: v.string(), // original insight, verbatim; may start empty for image-only rows
     imageId: v.optional(v.id("_storage")), // pasted screenshot; worker extracts text from it
     source: v.optional(v.string()),
@@ -1318,6 +1329,7 @@ export default defineSchema({
     placedAt: v.optional(v.number()),
     createdAt: v.number(),
   })
+    .index("by_bucket", ["countBucket"])
     .index("by_status", ["status"])
     .index("by_status_createdAt", ["status", "createdAt"])
     .index("by_createdAt", ["createdAt"]),

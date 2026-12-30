@@ -24,6 +24,8 @@ import {
   NewsletterDistribution,
   DateDistribution,
   FeedsButton,
+  JobTotal,
+  parseScoreBand,
   ScoreDistribution,
   JobListSkeleton,
   ContentModal,
@@ -32,7 +34,7 @@ import {
 import { MODE_KEYS, type Mode } from "./shared/types";
 import { MODES, fallbackMode } from "./shared/modes";
 import { useInfiniteScroll, useCachedQuery } from "./shared/hooks";
-import { isTypingTarget } from "./shared/ui";
+import { AgentFilter, isTypingTarget } from "./shared/ui";
 import { Rail } from "./shared/shell/Rail";
 import { TabBar } from "./shared/shell/TabBar";
 import { ThemeToggle } from "./shared/shell/ThemeToggle";
@@ -176,6 +178,18 @@ function useDebounced<T>(value: T, ms = 250) {
 
 const PAGE_SIZE = 20;
 
+type ChartKey = "date" | "source" | "score";
+type ChartSelection = { key: ChartKey; value: string } | null;
+
+function readChart(params: URLSearchParams, mode: Mode): ChartSelection {
+  const score = params.get("score");
+  if ((mode === "paper" || mode === "article") && score && parseScoreBand(score)) return { key: "score", value: score };
+  const source = params.get("source");
+  if (mode === "newsletter" && source) return { key: "source", value: source };
+  const date = params.get("date");
+  return date ? { key: "date", value: date } : null;
+}
+
 // The full URL-persisted view state. Every list filter lives here so a refresh
 // (or a link shared mid-investigation) restores the exact same view.
 type ViewState = {
@@ -185,8 +199,8 @@ type ViewState = {
   q: string;
   searchContent: boolean;
   archived: boolean;
-  date: string | null;
-  source: string | null;
+  chart: ChartSelection;
+  agents: string[];
   basis: "created" | "published";
   item: string | null;
   research: string | null;
@@ -216,8 +230,15 @@ function readURL(): ViewState {
     q: p.get("q") ?? "",
     searchContent: p.get("sc") === "1",
     archived: p.get("arch") === "1",
-    date: p.get("date"),
-    source: p.get("source"),
+    chart: readChart(p, mode),
+    agents: [
+      ...new Set(
+        (p.get("agent") ?? "")
+          .split(",")
+          .map((a) => a.trim())
+          .filter(Boolean),
+      ),
+    ],
     basis: p.get("basis") === "published" ? "published" : "created",
     item: p.get("item"),
     research,
@@ -251,8 +272,8 @@ function buildURL(state: ViewState) {
   setOrDel("q", state.q, state.q.trim().length > 0);
   setOrDel("sc", "1", state.searchContent);
   setOrDel("arch", "1", state.archived);
-  setOrDel("date", state.date, Boolean(state.date));
-  setOrDel("source", state.source, Boolean(state.source));
+  for (const key of ["date", "source", "score"]) setOrDel(key, state.chart?.value, state.chart?.key === key);
+  setOrDel("agent", state.agents.join(","), state.agents.length > 0);
   setOrDel("basis", state.basis, state.basis === "published" && state.mode === "paper");
   setOrDel("item", state.item, Boolean(state.item));
   setOrDel("research", state.research, Boolean(state.research));
@@ -265,18 +286,14 @@ export default function App() {
   const clerkEnabled = useContext(ClerkEnabledContext);
   const initial = readURL();
   const [mode, setModeState] = useState<Mode>(initial.mode);
-  // Job queries take the active tab key; tabs that are not job types simply
-  // match no rows server-side.
-  const jobType = mode as NonNullable<Doc<"jobs">["type"]>;
+  const jobType = mode === "paper" || mode === "article" || mode === "newsletter" ? mode : null;
   const [showDraw, setShowDrawState] = useState(initial.showDraw);
   const [activeDrawingId, setActiveDrawingIdState] = useState<Id<"drawings"> | null>(initial.drawingId);
   const [search, setSearch] = useState(initial.q);
   const [searchContent, setSearchContent] = useState(initial.searchContent);
   const [showArchived, setShowArchived] = useState(initial.archived);
-  // Clicked distribution bar / legend → filter the list. Paper toggle chooses
-  // which date the bars (and filter) are keyed on. All persisted in the URL.
-  const [dateFilter, setDateFilter] = useState<string | null>(initial.date);
-  const [sourceFilter, setSourceFilter] = useState<string | null>(initial.source);
+  const [chart, setChart] = useState(initial.chart);
+  const [agents, setAgents] = useState(initial.agents);
   const [paperDateBasis, setPaperDateBasis] = useState<"created" | "published">(initial.basis);
   // A link gets a fresh row above the charts, even when search opens the
   // same item again. Rows opened by hand stay in the list with a shareable URL.
@@ -306,8 +323,8 @@ export default function App() {
     q: search,
     searchContent,
     archived: showArchived,
-    date: dateFilter,
-    source: sourceFilter,
+    chart,
+    agents,
     basis: paperDateBasis,
     item: openItem,
     research: focusResearch,
@@ -329,8 +346,8 @@ export default function App() {
         ? {
             q: "",
             searchContent: false,
-            date: null,
-            source: null,
+            chart: null,
+            agents: [],
             item: patch.item ?? null,
             research: null,
             expr: null,
@@ -345,8 +362,8 @@ export default function App() {
     if (resetList) {
       setSearch("");
       setSearchContent(false);
-      setDateFilter(null);
-      setSourceFilter(null);
+      setChart(null);
+      setAgents([]);
       followLink(next.item);
       setShowArchived(next.archived);
       setFocusResearch(null);
@@ -377,8 +394,8 @@ export default function App() {
         drawingId: null,
         q: "",
         searchContent: false,
-        date: null,
-        source: null,
+        chart: null,
+        agents: [],
         item: null,
         research: null,
         expr: null,
@@ -387,10 +404,7 @@ export default function App() {
     );
   const setActiveDrawingId = (id: Id<"drawings"> | null) => nav({ drawingId: id, showDraw: id !== null || showDraw });
 
-  // Filter changes (search text, archived toggle, date/source/basis) update the
-  // URL in place via replaceState — they persist across a refresh but don't spam
-  // the back-button history the way tab/page navigation (pushState) does. Skip
-  // the first run so the URL the user loaded with is left untouched.
+  // Keep filters on refresh without adding a history entry per keystroke.
   const firstSync = useRef(true);
   useEffect(() => {
     if (firstSync.current) {
@@ -399,18 +413,7 @@ export default function App() {
     }
     window.history.replaceState(null, "", buildURL(viewState()));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    search,
-    searchContent,
-    showArchived,
-    dateFilter,
-    sourceFilter,
-    paperDateBasis,
-    openItem,
-    focusResearch,
-    focusExpr,
-    focusPR,
-  ]);
+  }, [search, searchContent, showArchived, chart, agents, paperDateBasis, openItem, focusResearch, focusExpr, focusPR]);
 
   useEffect(() => {
     const onPop = () => {
@@ -421,8 +424,8 @@ export default function App() {
       setSearch(s.q);
       setSearchContent(s.searchContent);
       setShowArchived(s.archived);
-      setDateFilter(s.date);
-      setSourceFilter(s.source);
+      setChart(s.chart);
+      setAgents(s.agents);
       setPaperDateBasis(s.basis);
       followLink(s.item);
       setFocusResearch(s.research);
@@ -443,7 +446,12 @@ export default function App() {
   useEffect(() => {
     if (!openJob) return;
     const t = openJob.type === "pr-fix" ? "pr" : (openJob.type ?? "newsletter");
-    if (t !== mode) setModeState(t as Mode);
+    if (t !== mode) {
+      setModeState(t as Mode);
+      // The linked item may have changed type since this URL was saved.
+      setChart(null);
+      setAgents([]);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openJob?._id]);
   const [contentModal, setContentModal] = useState<Id<"jobs"> | null>(null);
@@ -597,21 +605,51 @@ export default function App() {
     };
   }, [showDraw, capture, paletteOpen, showSettings, showMailbox, contentModal, sidebarOpen]);
 
-  // Cursor pagination rather than skip/limit: the offset query re-read every
-  // row before the requested window, so deep pages cost more and more.
+  const providers = agents.length ? agents : undefined;
+  const scope = { archived: showArchived, ...(providers ? { providers } : {}) };
+  const listArgs = jobType && { type: jobType, ...scope };
+  const isSearching = search.trim().length > 0;
+  const debouncedSearch = useDebounced(search.trim());
+  const paged = !isSearching && !chart;
   const {
     results: allJobs,
     status: jobsStatus,
     loadMore: loadMoreJobs,
-  } = usePaginatedQuery(api.jobs.list, { type: jobType, archived: showArchived }, { initialNumItems: PAGE_SIZE });
+  } = usePaginatedQuery(api.jobs.list, listArgs && paged ? listArgs : "skip", { initialNumItems: PAGE_SIZE });
   const jobsSentinelRef = useInfiniteScroll(jobsStatus, loadMoreJobs, PAGE_SIZE);
-  // Convex delivers a consistent snapshot, so every query subscribed in the same
-  // render lands in one transition — a slow distribution query would hold the row
-  // list behind it. Subscribing the charts only once the list has arrived puts
-  // them in a later transition, so the rows always paint first. Derived rather
-  // than stateful so switching tabs (which resets jobsStatus to LoadingFirstPage)
-  // re-arms it on its own.
-  const chartsReady = jobsStatus !== "LoadingFirstPage";
+  const tally = useQuery(api.flow.counts, jobType ? { kind: jobType, ...scope } : "skip");
+
+  // Search takes precedence over a chart pick. Both keep the agent selection.
+  const searchResults = useQuery(
+    api.jobs.searchWithContent,
+    listArgs && isSearching && debouncedSearch === search.trim()
+      ? { ...listArgs, query: debouncedSearch, includeContent: searchContent }
+      : "skip",
+  );
+  const dateJobs = useQuery(
+    api.jobs.listByDate,
+    listArgs && !isSearching && chart && chart.key !== "score"
+      ? {
+          ...listArgs,
+          basis: dateBasis,
+          ...(chart.key === "date" ? { dateKey: chart.value } : { source: chart.value }),
+        }
+      : "skip",
+  );
+  const band = chart?.key === "score" ? parseScoreBand(chart.value) : null;
+  const scoreJobs = useQuery(
+    api.jobs.listByScore,
+    !isSearching && band && (mode === "paper" || mode === "article")
+      ? { type: mode, ...scope, minScore: band.min, ...(band.max !== undefined ? { maxScore: band.max } : {}) }
+      : "skip",
+  );
+  const matches = isSearching ? searchResults : band ? scoreJobs : dateJobs;
+  const jobs = paged ? allJobs : (matches ?? []);
+  const effectiveCount = paged ? tally?.total : matches?.length;
+  const loading = paged ? jobsStatus === "LoadingFirstPage" : matches === undefined;
+  // Subscribe to expensive charts after the first list page so Convex's
+  // consistent snapshot doesn't hold the rows behind a chart calculation.
+  const chartsReady = !paged || jobsStatus !== "LoadingFirstPage";
   const [statsOpen, setStatsOpen] = useState(() => {
     try {
       return localStorage.getItem("openworks:stats-open") === "1";
@@ -619,7 +657,7 @@ export default function App() {
       return false;
     }
   });
-  const showStats = statsOpen || Boolean(dateFilter || sourceFilter);
+  const showStats = statsOpen || chart !== null;
   const toggleStats = () =>
     setStatsOpen((open) => {
       try {
@@ -627,69 +665,30 @@ export default function App() {
       } catch {}
       return !open;
     });
-  const totalCount = useQuery(api.jobs.count, { type: mode, archived: showArchived });
-  const debouncedSearch = useDebounced(search.trim());
-  const searchResults = useQuery(
-    api.jobs.searchWithContent,
-    debouncedSearch
-      ? { type: mode, archived: showArchived, query: debouncedSearch, includeContent: searchContent }
-      : "skip",
-  );
-  // When a distribution bar is selected, show just that date's jobs (whole
-  // bucket, unpaginated) in place of the paged list. Search takes precedence.
-  const isSearching = search.trim().length > 0;
-  const isDateFiltered = (Boolean(dateFilter) || Boolean(sourceFilter)) && !isSearching;
-  const dateJobs = useQuery(
-    api.jobs.listByDate,
-    isDateFiltered
-      ? {
-          type: jobType,
-          archived: showArchived,
-          basis: dateBasis,
-          ...(dateFilter ? { dateKey: dateFilter } : {}),
-          ...(sourceFilter ? { source: sourceFilter } : {}),
-        }
-      : "skip",
-  );
-  const effectiveCount = isSearching ? (searchResults?.length ?? 0) : (totalCount ?? 0);
-  // A date / source filter is keyed to the current basis + archived view, so a
-  // user-initiated change to either clears them (the URL would otherwise restore
-  // a stale key). Mode changes clear inside nav(). These run on the explicit
-  // toggle handlers, NOT as a mount effect, so a refreshed URL keeps its filters.
   const changeBasis = (b: "created" | "published") => {
     setPaperDateBasis(b);
-    setDateFilter(null);
+    if (chart?.key === "date") setChart(null);
   };
   const toggleArchived = (v: boolean) => {
     setShowArchived(v);
     followLink(null);
-    setDateFilter(null);
-    setSourceFilter(null);
+    setChart(null);
   };
-  // Date and source are one filter, not two: picking a date drops the source
-  // and vice versa. Stacking them narrowed to an intersection nobody asked for
-  // and left the chart showing two active selections at once.
-  const selectDate = (key: string | null) => {
-    setDateFilter(key);
-    if (key != null) setSourceFilter(null);
-  };
-  const selectSource = (src: string | null) => {
-    setSourceFilter(src);
-    if (src != null) setDateFilter(null);
+  const selectChart = (key: ChartKey) => (value: string | null) => {
+    setChart(value ? { key, value } : null);
   };
 
-  // Search and date-filter results are already bounded server-side, so they
-  // render whole; only the unfiltered feed streams.
-  const jobs = isDateFiltered ? (dateJobs ?? []) : isSearching ? (searchResults ?? []) : allJobs;
   const itemInList = openItem ? jobs.find((j) => j._id === openItem) : undefined;
   const target = linkKey ? (openJob ?? itemInList) : null;
   const linkedJob = target && (target.type ?? "newsletter") === mode ? target : null;
   // Wait for the filtered results before dropping a selection outside them.
-  const filterResolved = isDateFiltered ? dateJobs !== undefined : isSearching && searchResults !== undefined;
+  const filterResolved = !loading && (!paged || agents.length > 0);
   useEffect(() => {
     if (linkKey && !linkedJob) return;
+    // A link can point past the first page of a matching agent's results.
+    if (paged && linkedJob && agents.includes(linkedJob.provider ?? "")) return;
     if (filterResolved && openItem && !itemInList) followLink(null);
-  }, [filterResolved, openItem, itemInList, followLink, linkKey, linkedJob]);
+  }, [filterResolved, openItem, itemInList, followLink, linkKey, linkedJob, agents, paged]);
   const displayJobs = linkedJob ? jobs.filter((job) => job._id !== linkedJob._id) : jobs;
   const activeJobId = (linkedJob ?? itemInList)?._id;
   useEffect(() => {
@@ -901,34 +900,49 @@ export default function App() {
               )}
               {mode === "paper" && <PaperSubNav active="paper" hrefFor={modeHref} />}
               {mode === "article" && <FeedsButton />}
-              <button
-                onClick={toggleStats}
-                aria-expanded={showStats}
-                className="mb-3 flex items-center gap-1.5 text-[12px] text-ink-3 hover:text-ink"
-              >
-                {showStats ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Stats
-                {(dateFilter || sourceFilter) && <span className="text-rust">· filter active</span>}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 mb-3">
+                <button
+                  onClick={toggleStats}
+                  aria-expanded={showStats}
+                  className="flex items-center gap-1.5 text-[12px] text-ink-3 hover:text-ink"
+                >
+                  {showStats ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Stats
+                </button>
+                {chart && (
+                  <button
+                    className="mono text-[11px] text-rust hover:underline"
+                    aria-label={uiLabel("clearChart", uiLang)}
+                    onClick={() => setChart(null)}
+                  >
+                    {chart.value} ✕
+                  </button>
+                )}
+              </div>
               {showStats && chartsReady && (mode === "paper" || mode === "article") && (
-                <ScoreDistribution kind={mode} archived={showArchived} />
+                <ScoreDistribution
+                  kind={mode}
+                  {...scope}
+                  selected={chart?.key === "score" ? chart.value : null}
+                  onSelect={selectChart("score")}
+                />
               )}
               {showStats && chartsReady && (mode === "paper" || mode === "article") && (
                 <DateDistribution
                   kind={mode}
-                  basis={paperDateBasis}
+                  basis={mode === "paper" ? paperDateBasis : "created"}
                   onBasisChange={changeBasis}
-                  selected={dateFilter}
-                  onSelect={setDateFilter}
-                  archived={showArchived}
+                  selected={chart?.key === "date" ? chart.value : null}
+                  onSelect={selectChart("date")}
+                  {...scope}
                 />
               )}
               {showStats && chartsReady && mode === "newsletter" && (
                 <NewsletterDistribution
-                  selected={dateFilter}
-                  onSelect={selectDate}
-                  selectedSource={sourceFilter}
-                  onSelectSource={selectSource}
-                  archived={showArchived}
+                  selected={chart?.key === "date" ? chart.value : null}
+                  onSelect={selectChart("date")}
+                  selectedSource={chart?.key === "source" ? chart.value : null}
+                  onSelectSource={selectChart("source")}
+                  {...scope}
                 />
               )}
 
@@ -947,6 +961,8 @@ export default function App() {
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-end gap-1">
+                  <JobTotal total={effectiveCount} archived={showArchived} searching={isSearching} />
+                  <AgentFilter counts={tally?.providers} selected={agents} onChange={setAgents} />
                   <button
                     onClick={() => {
                       setSearchContent((v) => !v);
@@ -983,20 +999,20 @@ export default function App() {
                 </div>
               </div>
 
-              {displayJobs.length > 0 ? (
+              {displayJobs.length > 0 || (paged && jobsStatus === "CanLoadMore") ? (
                 <div className="panel anim d3">
                   <div className="[&>.ruled:last-child]:border-b-0">{displayJobs.map(renderJobRow)}</div>
-                  {!isDateFiltered && !isSearching && (
+                  {paged && (
                     <div ref={jobsSentinelRef} className="py-6 text-center mono text-[10px] tracking-wider text-ink-4">
                       {jobsStatus === "LoadingMore"
                         ? "loading…"
-                        : jobsStatus === "Exhausted"
+                        : jobsStatus === "Exhausted" && effectiveCount !== undefined
                           ? `${jobs.length} of ${effectiveCount}`
                           : ""}
                     </div>
                   )}
                 </div>
-              ) : jobsStatus === "LoadingFirstPage" || (search.trim() && searchResults === undefined) ? (
+              ) : loading ? (
                 <JobListSkeleton count={4} />
               ) : linkedJob ? null : search.trim() ? (
                 <div className="text-center py-16 anim d3">
@@ -1005,7 +1021,9 @@ export default function App() {
                     searched title, summaries, chat{searchContent ? ", and full content" : ""}
                   </p>
                 </div>
-              ) : openItem ? null : (
+              ) : openItem ? null : chart || agents.length ? (
+                <p className="text-center py-16 serif text-xl text-ink-3">{uiLabel("noFilterMatches", uiLang)}</p>
+              ) : (
                 <div className="text-center py-16 anim d3">
                   <p className="serif text-xl text-ink-3">{emptyMessage[mode].title}</p>
                   <p className="mono text-xs text-ink-4 mt-2">{emptyMessage[mode].sub}</p>

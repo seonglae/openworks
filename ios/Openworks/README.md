@@ -54,7 +54,7 @@ For a manual demo, add `-OpenworksDemo` to the app's launch arguments. Optional 
 
 ## Backend boundaries
 
-Reading counts use `jobs:count`; score bands filter the `summaryScores` returned by `jobs:listOffset`. Personal insight counts and filters use `insights:list`. Dashboard combines `jobs:jobDateStats`, research and GitHub queries instead of a dedicated summary endpoint; personal citation metrics are omitted because no endpoint supplies them. Research phases come from `research:getStateInfo`, connector types are defined locally from the supported catalog, and Usage reads `usage:overview` and `usage:flow`.
+Reading lists and personal insights use `flow:counts`. Score ranges use `jobs:listByScore`. The phone excludes the upper edge of each bucket except at ten. Personal notes and Notion imports use `insights:listPaged` with `personal` enabled. Dashboard combines `jobs:jobDateStats`, research and GitHub queries instead of a dedicated summary endpoint; personal citation metrics are omitted because no endpoint supplies them. Research phases come from `research:getStateInfo`, connector types are defined locally from the supported catalog, and Usage reads `usage:overview` and `usage:flow`.
 
 There is no map, city metadata or weather layer because this backend lacks `plans:resolveCities`, and no retry-publishing control because it lacks `notionPush:retry`. Search is limited to reading items because there is no `feed:search`. Notion supports token setup, a root page and the vocabulary database; its settings endpoint has no per-output language or excluded-page arguments, and its OAuth action does not support a native callback. Workflows are drawn and run on the web only, and there is no share extension yet.
 

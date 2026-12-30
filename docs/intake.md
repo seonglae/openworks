@@ -251,11 +251,38 @@ Notion unchanged. **Reject All** asks once and records the same reason on every
 pending edit for that item. Press **Escape** to cancel without deciding.
 If an insight has no proposed page, **Dismiss** closes it without asking why.
 
+## Filter a reading list
+
+On the web, open **Newsletter**, **Paper** or **Article**. The total counts
+all matching items, including those you have not scrolled to yet. Choose
+**Archived** to see items you have put away.
+
+Choose an agent name to see the items it worked on. Choose more names to
+include their items too. The number beside each name counts that agent's
+items in the current list or archive. Choose a name again to remove it.
+Use **✕** beside the names to show everything, including items with no
+agent yet.
+
+Open **Stats** to see charts for the agents you chose. Select a date bar
+or a newsletter source to narrow the list. Choosing another date, source
+or score replaces that selection and keeps the agents. Use **✕** beside
+**Stats** to clear it. Copy the address to reopen the same filters.
+
+Type in **Filter** to search titles, summaries and chats for the agents
+you chose. Turn on **Detail** to search the full text too. **Results**
+counts the items shown, up to 50 across the selected agents. Clear the
+text to return to the chart selection.
+
 ## Scoring
 
 Agents score papers and articles out of ten. Open **Stats** to see how the
-scores compare within that tab once there are at least three scores.
+scores compare once the selected agents have at least three scores.
 Choose **Archived** to see the distribution for archived items separately.
+
+Click the curve at a score to see items with that score or higher.
+Drag in either direction to select a range. Both ends count. An item
+with several scores appears once if any score matches. If the curve
+disappears, clear the agent filter or check the other list.
 
 ## Embeddings
 

@@ -53,3 +53,24 @@ Use these settings for the web app.
 4. [Start both workers](/docs/workers/). Follow the
    [first job check](/docs/getting-started/#check-it-works) in the hosted app.
    If the job stays pending, check the workers' deployment and service key.
+
+## Count existing items
+
+If your deployment already has reading lists or insights, run this once
+as soon as you update the backend. Check that the CLI points to the
+deployment you want to update.
+
+```bash
+npx convex run flow:initializeCounts '{}'
+```
+
+The command counts older items in small batches and returns the number
+it counted. New items count automatically. If the command stops, run it
+again. It skips items already counted. Zero means there is nothing left
+to count.
+
+Active lists and archives count separately. Until the command finishes,
+opening a large list can leave the web app blank. A large active
+newsletter list can also make the iPhone connection test fail. Once the
+command finishes, reload the page or choose **Save and test connection**
+again on your phone.

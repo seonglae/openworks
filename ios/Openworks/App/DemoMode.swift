@@ -51,12 +51,13 @@ private final class DemoFixtures {
 
     private init() {
         let titles = ["newsletter": "Field notes: a week of small discoveries", "paper": "Measuring patterns in a small garden", "article": "How to keep a useful reading notebook"]
+        let scores = [7.5, 5, 6, 7.5, 8, 9, 8.5, 6]
         for type in ["newsletter", "paper", "article"] {
             for i in 0..<8 {
                 let id = "sample-\(type)-\(i)"
                 jobs.append(["_id": id, "title": i == 0 ? titles[type]! : "\(titles[type]!) · \(i + 1)",
                              "type": type, "url": "", "status": "done", "archived": i == 7,
-                             "createdAt": now - Double(i) * 3_600_000, "summaryScores": [7.5]])
+                             "createdAt": now - Double(i) * 3_600_000, "summaryScores": [scores[i]]])
                 if type == "newsletter" { jobs[jobs.count - 1]["summaryCount"] = 2 }
                 if type == "paper" && i == 0 { jobs[jobs.count - 1]["imageId"] = "sample-image" }
                 suggestions[id] = [["_id": "suggestion-\(id)", "status": i == 1 ? "executed" : "pending", "output": "notion",
@@ -200,6 +201,28 @@ private final class DemoFixtures {
         case "settings:saveOnboarding": settings["onboarding"] = args; return NSNull()
         case "settings:reopenOnboarding": return NSNull()
         case "jobs:count": return filteredJobs(args).count
+        case "flow:counts", "insights:listPaged":
+            if path == "flow:counts", let type = args["kind"] as? String, type != "insight" {
+                return ["total": filteredJobs(["type": type, "archived": args["archived"] as? Bool ?? false]).count]
+            }
+            let personal = args["personal"] as? Bool == true
+            let all = DemoMode.empty ? [] : insights.filter { !personal || ["manual", "notion"].contains($0["origin"] as? String ?? "") }
+            let agents = args["providers"] as? [String] ?? []
+            let selected = all.filter { agents.isEmpty || agents.contains($0["provider"] as? String ?? "") }
+            let active = selected.filter { !personal || $0["status"] as? String != "dismissed" }
+            if path == "insights:listPaged" {
+                if let status = args["status"] as? String { return page(selected.filter { $0["status"] as? String == status }, args) }
+                return page(active, args)
+            }
+            let counts = Dictionary(grouping: selected, by: { $0["status"] as? String ?? "new" }).mapValues(\.count)
+            let providers = Dictionary(grouping: all.compactMap { $0["provider"] as? String }, by: { $0 }).mapValues(\.count)
+            return ["total": active.count, "counts": counts, "providers": providers] as [String: Any]
+        case "jobs:listByScore":
+            let low = args["minScore"] as? Double ?? 0
+            let high = args["maxScore"] as? Double ?? 10
+            return filteredJobs(args).filter { row in
+                (row["summaryScores"] as? [Double] ?? []).contains { $0 >= low && $0 <= high }
+            }
         case "jobs:jobDateStats": return ["created": DemoMode.empty ? [] : [["date": today, "count": filteredJobs(args).count]], "published": []]
         case "jobs:listOffset":
             let rows = filteredJobs(args)
@@ -278,8 +301,14 @@ private final class DemoFixtures {
                     "elements": rows.reduce(0) { $0 + ($1["summaryCount"] as? Int ?? 0) },
                     "byDate": byDate, "bySource": rows.isEmpty ? [:] : ["Field notes": rows.count]]
         case "summaries:scoreStats":
-            let slot: [String: Any] = ["count": DemoMode.empty ? 0 : 6, "sum": DemoMode.empty ? 0 : 42, "min": DemoMode.empty ? 0 : 5, "max": DemoMode.empty ? 0 : 9, "buckets": DemoMode.empty ? [:] : ["5": 1, "6": 1, "7": 2, "8": 1, "9": 1]]
-            return ["paper": slot, "article": slot]
+            func slot(_ type: String) -> [String: Any] {
+                let rows = filteredJobs(["type": type, "archived": args["archived"] as? Bool ?? false])
+                let scores = rows.flatMap { $0["summaryScores"] as? [Double] ?? [] }
+                let bins = Dictionary(grouping: scores, by: { String(floor($0 * 2) / 2) })
+                return ["count": scores.count, "sum": scores.reduce(0, +), "min": scores.min() ?? 0,
+                        "max": scores.max() ?? 0, "buckets": bins.mapValues(\.count)]
+            }
+            return ["paper": slot("paper"), "article": slot("article")]
         case "insights:list": return DemoMode.empty ? [] : insights
         case "insights:imageUrl": return imageURL
         case "insights:setStatus", "notion:placeInsight":

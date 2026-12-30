@@ -185,7 +185,7 @@ final class DesignAndDemoTests: XCTestCase {
         guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
         for failure in [URLError(.cancelled), URLError(.timedOut)] {
             let model = JobsModel(type: "paper")
-            await DemoMode.$failures.withValue(["jobs:count": failure]) {
+            await DemoMode.$failures.withValue(["flow:counts": failure]) {
                 await model.loadIfNeeded()
             }
             let ids = model.jobs.compactMap { $0["_id"] as? String }
@@ -199,6 +199,29 @@ final class DesignAndDemoTests: XCTestCase {
             }
             XCTAssertEqual(model.total, ids.count)
             XCTAssertEqual(model.jobs.compactMap { $0["_id"] as? String }, ids)
+            XCTAssertFalse(model.countError)
+            XCTAssertNil(model.error)
+        }
+    }
+
+    func testReadingListRetriesAnInterruptedScoreFilterOnReturn() async {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        for failure in [URLError(.cancelled), URLError(.timedOut)] {
+            let model = JobsModel(type: "paper")
+            await model.loadIfNeeded()
+            XCTAssertFalse(model.jobs.isEmpty)
+            await DemoMode.$failures.withValue(["jobs:listByScore": failure]) {
+                await model.loadIfNeeded(band: 7.5...8)
+            }
+            XCTAssertNil(model.total)
+            XCTAssertEqual(model.error, UIText.failure(failure))
+            XCTAssertEqual(model.countError, failure.code == .timedOut)
+
+            await DemoMode.$failures.withValue(["flow:counts": ConvexError.shape]) {
+                await model.loadIfNeeded(band: 7.5...8)
+            }
+            XCTAssertEqual(model.total, 2)
+            XCTAssertEqual(model.total, model.jobs.count)
             XCTAssertFalse(model.countError)
             XCTAssertNil(model.error)
         }
@@ -505,6 +528,55 @@ final class DesignAndDemoTests: XCTestCase {
         XCTAssertFalse(feedEditUpdate(loaded: closed, cached: nil, decidedID: nil).shouldArchive)
         XCTAssertTrue(feedEditUpdate(loaded: closed, cached: open, decidedID: "last").shouldArchive)
         XCTAssertTrue(feedEditUpdate(loaded: [], cached: open, decidedID: "last").shouldArchive)
+    }
+
+    func testReadingListCountsMatchScoreBucketsAndPersonalInsights() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = JobsModel(type: "paper")
+        await model.reload()
+        XCTAssertEqual(model.total, model.jobs.count)
+        XCTAssertFalse(model.jobs.isEmpty)
+        let stats = try await ConvexHTTP.scoreStats(archived: false)
+        let paper = try XCTUnwrap(stats["paper"] as? [String: Any])
+        let buckets = try XCTUnwrap(paper["buckets"] as? [String: Int])
+        XCTAssertEqual(model.total, paper["count"] as? Int)
+        await model.loadIfNeeded(band: 7...7.5)
+        XCTAssertEqual(model.total, 0)
+        XCTAssertTrue(model.jobs.isEmpty)
+        await model.loadIfNeeded(band: 7.5...8)
+        XCTAssertFalse(model.jobs.isEmpty)
+        XCTAssertEqual(model.total, buckets["7.5"])
+        XCTAssertEqual(model.total, model.jobs.count)
+        model.searching = true
+        model.searchText = "garden"
+        await model.runSearch()
+        XCTAssertTrue(model.showingResults)
+        XCTAssertEqual(model.total, paper["count"] as? Int)
+        await model.clearSearch()
+        XCTAssertEqual(model.total, buckets["7.5"])
+
+        let before = model.jobs.count
+        let id = try XCTUnwrap(model.jobs.first?["_id"] as? String)
+        await model.archive(id: id)
+        XCTAssertEqual(model.total, before - 1)
+        XCTAssertEqual(model.total, model.jobs.count)
+        try await ConvexHTTP.unarchive(jobId: id)
+
+        await DemoMode.$failures.withValue(["jobs:listOffset": URLError(.cancelled)]) {
+            await model.loadIfNeeded()
+        }
+        XCTAssertNil(model.error)
+        await model.loadIfNeeded()
+        XCTAssertEqual(model.total, paper["count"] as? Int)
+        XCTAssertEqual(model.total, model.jobs.count)
+
+        let args: [String: Any] = ["kind": "insight", "personal": true, "providers": ["codex"]]
+        let tally = try await DemoMode.response(kind: "query", path: "flow:counts", args: args) as! [String: Any]
+        XCTAssertEqual(tally["total"] as? Int, 2)
+        let page = try await DemoMode.response(kind: "query", path: "insights:listPaged",
+                                               args: ["personal": true, "status": "suggested"]) as! [String: Any]
+        let rows = try XCTUnwrap(page["page"] as? [[String: Any]])
+        XCTAssertEqual(rows.compactMap { $0["_id"] as? String }, ["sample-insight-0"])
     }
 
     func testDemoArchiveCountAndAppliedSuggestionStayConsistent() async throws {

@@ -112,7 +112,6 @@ private final class InsightsModel: ObservableObject {
     @Published private(set) var done = true
     private var generation = 0
     private let pageSize = 25
-    private var personal: [[String: Any]] = []
 
     private var agentArgs: [String: Any] { agents.isEmpty ? [:] : ["providers": agents] }
 
@@ -132,13 +131,14 @@ private final class InsightsModel: ObservableObject {
         total = nil
         defer { if mine == generation { loading = false } }
         do {
+            async let tally = fetchCounts()
             let first = try await page(after: nil)
-            let tally: [String: Any]? = personalCounts
+            let totals = try await tally
             guard mine == generation else { return }
             rows = first.rows
             cursor = first.cursor
             done = first.done
-            if let tally { setCounts(tally) }
+            setCounts(totals)
             error = nil
         } catch {
             guard mine == generation, let message = UIText.failure(error) else { return }
@@ -166,34 +166,26 @@ private final class InsightsModel: ObservableObject {
         }
     }
 
-    private var personalCounts: [String: Any] {
-        let selected = personal.filter { agents.isEmpty || agents.contains($0["provider"] as? String ?? "") }
-        var counts: [String: Int] = [:]
-        var providers: [String: Int] = [:]
-        for row in selected { counts[row["status"] as? String ?? "new", default: 0] += 1 }
-        for row in personal {
-            if let provider = row["provider"] as? String { providers[provider, default: 0] += 1 }
-        }
-        return ["counts": counts, "providers": providers, "total": selected.filter { $0["status"] as? String != "dismissed" }.count]
+    private func fetchCounts() async throws -> [String: Any] {
+        var args = agentArgs
+        args["kind"] = "insight"
+        args["personal"] = true
+        guard let tally = try await ConvexHTTP.query("flow:counts", args: args) as? [String: Any],
+              tally["total"] is NSNumber else { throw ConvexError.shape }
+        return tally
     }
 
     private func page(after cursor: String?) async throws -> (rows: [InsightRow], cursor: String?, done: Bool) {
-        if cursor == nil {
-            guard let all = try await ConvexHTTP.query("insights:list") as? [[String: Any]] else { throw ConvexError.shape }
-            personal = all.filter { ["manual", "notion"].contains($0["origin"] as? String ?? "") }
-        }
-        let filtered = personal.filter { row in
-            let status = row["status"] as? String ?? "new"
-            return (filter.map { status == $0 } ?? (status != "dismissed"))
-                && (agents.isEmpty || agents.contains(row["provider"] as? String ?? ""))
-        }.sorted { a, b in
-            let ra = INSIGHT_STATUSES.firstIndex(of: a["status"] as? String ?? "") ?? 9
-            let rb = INSIGHT_STATUSES.firstIndex(of: b["status"] as? String ?? "") ?? 9
-            return ra == rb ? (a["createdAt"] as? Double ?? 0) > (b["createdAt"] as? Double ?? 0) : ra < rb
-        }
-        let start = min(Int(cursor ?? "0") ?? 0, filtered.count)
-        let end = min(start + pageSize, filtered.count)
-        return (filtered[start..<end].compactMap(InsightRow.init), String(end), end == filtered.count)
+        var opts: [String: Any] = ["numItems": pageSize, "cursor": NSNull()]
+        if let cursor { opts["cursor"] = cursor }
+        var args = agentArgs
+        args["personal"] = true
+        args["paginationOpts"] = opts
+        if let filter { args["status"] = filter }
+        guard let result = try await ConvexHTTP.query("insights:listPaged", args: args) as? [String: Any],
+              let page = result["page"] as? [[String: Any]], let done = result["isDone"] as? Bool,
+              let next = result["continueCursor"] as? String else { throw ConvexError.shape }
+        return (page.compactMap(InsightRow.init), next, done)
     }
 
     private func setCounts(_ tally: [String: Any]) {
@@ -207,11 +199,14 @@ private final class InsightsModel: ObservableObject {
     }
 
     private func recount() async {
+        let mine = generation
         do {
-            guard let all = try await ConvexHTTP.query("insights:list") as? [[String: Any]] else { throw ConvexError.shape }
-            personal = all.filter { ["manual", "notion"].contains($0["origin"] as? String ?? "") }
-            setCounts(personalCounts)
-        } catch { self.error = UIText.failure(error) }
+            let tally = try await fetchCounts()
+            if mine == generation, !Task.isCancelled { setCounts(tally) }
+        } catch {
+            guard mine == generation, let message = UIText.failure(error) else { return }
+            self.error = message
+        }
     }
 
     private func restart() async {

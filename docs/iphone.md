@@ -73,8 +73,8 @@ tabs interrupts the first load of **PRs**, **Research** or **Vocab**, the
 app tries again when you return. If a request fails, the app suggests
 what to do in your display language.
 
-- Add a link or text from a reading list. Open the **Papers** menu for
-  **Authors**.
+- Add a link or text from a reading list. The total includes items you
+  have not scrolled to yet. Open the **Papers** menu for **Authors**.
 - If you leave a reading list before its total loads, the app checks
   the count again when you return. If the count fails to load, pull
   down to try again.
@@ -83,6 +83,12 @@ what to do in your display language.
   **Input**, tap **Gmail** to add or remove senders. The web app and
   iPhone share this list. To choose messages yourself, open **Mailbox**
   under **More**. You can do this without adding a sender.
+- In **Statistics**, tap a score range to filter papers or articles.
+  Tap **Clear** to see the full list again. A search shows up to 60
+  results. Clear the search to return to your score range.
+- In **Insights**, choose one or more agents and a status. **Active**
+  counts your own notes and Notion imports except those you dismissed.
+  Choose **Dismissed** to see the ones you set aside.
 - Open a summary to read formulas in the text. Equations on a line of
   their own have more room. Headings scroll away as you read. Under
   **Prior work**, each citation has its explanation below it.
@@ -145,7 +151,8 @@ Send an HTTPS POST to `/screenshot` on the deployment's `.convex.site`
 address. Send the raw image bytes with the image's `Content-Type` and
 `Authorization: Bearer <ingest secret>`. Use a different `X-Screenshot-Id`
 for each image. If the upload times out, retry with the same ID. Openworks
-returns the original job ID and keeps only the first image.
+returns the original job ID and keeps only the first image. The screenshot
+counts once in **Articles**.
 
 The response contains `jobId`. Look for the new item in **Articles**.
 For HTTP 503 check the ingest secret on Convex. For 401 check the bearer

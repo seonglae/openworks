@@ -1,3 +1,5 @@
+import { byProvider, providersArg } from "./jobRows";
+import { insertInsight, patchInsight, readCounts, removeCounted } from "./lib/contentCounts";
 import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
@@ -33,7 +35,7 @@ export const add = mutation({
       .filter(Boolean);
     const ids: Id<"insights">[] = [];
     for (const text of chunks) {
-      const id = await ctx.db.insert("insights", { text, origin: "manual", status: "new", createdAt: Date.now() });
+      const id = await insertInsight(ctx, { text, origin: "manual", status: "new", createdAt: Date.now() });
       ids.push(id);
     }
     return { added: ids.length, ...(args.returnIds ? { ids } : {}) };
@@ -68,7 +70,7 @@ export const addBatchTexts = mutation({
       const key = text.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      await ctx.db.insert("insights", {
+      await insertInsight(ctx, {
         text,
         origin: args.origin ?? "notion",
         status: "new",
@@ -86,7 +88,7 @@ export const addImage = mutation({
   args: { imageId: v.id("_storage"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return await ctx.db.insert("insights", {
+    return await insertInsight(ctx, {
       text: "",
       imageId: args.imageId,
       origin: "manual",
@@ -125,23 +127,31 @@ export const list = query({
 // Cursor-paginated feed for the infinite-scroll list. A single status is a
 // plain index scan. The unfiltered view is the per-status streams concatenated
 // in STATUS_RANK order; Convex allows only one .paginate() per function, so it
-// walks the streams with a range cursor of "<rankIndex>:<_creationTime>".
+// prefixes each stream's cursor with its rank.
 export const listPaged = query({
   args: {
     paginationOpts: paginationOptsValidator,
     status: v.optional(STATUS),
+    providers: providersArg,
+    personal: v.optional(v.boolean()),
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const status = args.status;
-    if (status) {
-      return await ctx.db
+    // The phone's Active list contains personal notes and has a separate
+    // dismissed filter. The web's All list includes harvested notes too.
+    const ranks = args.personal ? (["suggested", "new", "placed", "error"] as const) : STATUS_RANK;
+    const stream = (status: (typeof STATUS_RANK)[number]) => {
+      const source = ctx.db
         .query("insights")
         .withIndex("by_status_createdAt", (q) => q.eq("status", status))
-        .order("desc")
-        .paginate(args.paginationOpts);
-    }
+        .order("desc");
+      const rows = args.personal
+        ? source.filter((q) => q.or(q.eq(q.field("origin"), "manual"), q.eq(q.field("origin"), "notion")))
+        : source;
+      return byProvider(rows, args.providers);
+    };
+    if (args.status) return stream(args.status).paginate(args.paginationOpts);
 
     const raw = args.paginationOpts.cursor;
     const sep = raw ? raw.indexOf(":") : -1;
@@ -152,49 +162,30 @@ export const listPaged = query({
     // empty page. Only valid at a stream boundary; mid-stream the cursor
     // already proves the current stream has rows.
     if (inner === null) {
-      while (rankIdx < STATUS_RANK.length) {
-        const probe = await ctx.db
-          .query("insights")
-          .withIndex("by_status", (q) => q.eq("status", STATUS_RANK[rankIdx]))
-          .take(1);
-        if (probe.length > 0) break;
-        rankIdx++;
-      }
+      while (rankIdx < ranks.length && !(await stream(ranks[rankIdx]).first())) rankIdx++;
     }
-    if (rankIdx >= STATUS_RANK.length) {
+    if (rankIdx >= ranks.length) {
       return { page: [], isDone: true, continueCursor: `${rankIdx}:` };
     }
 
-    const res = await ctx.db
-      .query("insights")
-      .withIndex("by_status_createdAt", (q) => q.eq("status", STATUS_RANK[rankIdx]))
-      .order("desc")
-      .paginate({ ...args.paginationOpts, cursor: inner });
+    const res = await stream(ranks[rankIdx]).paginate({ ...args.paginationOpts, cursor: inner });
 
     // Exhausting a stream hands the next page to the following status.
     const nextRank = res.isDone ? rankIdx + 1 : rankIdx;
     return {
       page: res.page,
-      isDone: res.isDone && nextRank >= STATUS_RANK.length,
+      isDone: res.isDone && nextRank >= ranks.length,
       continueCursor: `${nextRank}:${res.isDone ? "" : res.continueCursor}`,
     };
   },
 });
 
-// Counts for the filter chips. Bounded on purpose: an unbounded count would
-// reintroduce the full-table read that paginating the list removes. Scanned
-// newest-first so the capped window describes the same rows list/listPaged put
-// on screen; counting the oldest rows would label chips for insights the user
-// would have to scroll past everything to reach.
 export const statusCounts = query({
-  args: { serviceKey: v.optional(v.string()) },
+  args: { providers: providersArg, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const CAP = 2000;
-    const rows = await ctx.db.query("insights").withIndex("by_createdAt").order("desc").take(CAP);
-    const counts: Record<string, number> = {};
-    for (const r of rows) counts[r.status] = (counts[r.status] ?? 0) + 1;
-    return { counts, total: rows.length, approx: rows.length === CAP };
+    const tally = await readCounts(ctx, "insight", false, args.providers);
+    return { ...tally, approx: false };
   },
 });
 
@@ -202,7 +193,7 @@ export const remove = mutation({
   args: { id: v.id("insights"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.delete(args.id);
+    await removeCounted(ctx, args.id);
   },
 });
 
@@ -220,7 +211,7 @@ export const updateText = mutation({
   args: { id: v.id("insights"), text: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.id, {
+    await patchInsight(ctx, args.id, {
       text: args.text,
       status: "new",
       source: undefined,
@@ -247,7 +238,7 @@ export const setStatus = mutation({
   args: { id: v.id("insights"), status: STATUS, reason: v.optional(rejectReason), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.id, {
+    await patchInsight(ctx, args.id, {
       status: args.status,
       placementClaim: undefined,
       rejectReason: args.status === "dismissed" ? args.reason : undefined,
@@ -327,7 +318,7 @@ export const completeEnrich = mutation({
         current.length > 0 && editDistance(incoming, current) <= Math.max(4, Math.ceil(current.length * 0.2));
       if (!current || grammarFix) patch.text = incoming;
     }
-    await ctx.db.patch(id, patch);
+    await patchInsight(ctx, id, patch);
   },
 });
 
@@ -335,7 +326,7 @@ export const setError = mutation({
   args: { id: v.id("insights"), error: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.id, {
+    await patchInsight(ctx, args.id, {
       status: "error",
       error: args.error.slice(0, 500),
       placementClaim: undefined,
@@ -364,7 +355,7 @@ export const addHarvested = mutation({
       const key = text.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
-      await ctx.db.insert("insights", {
+      await insertInsight(ctx, {
         text,
         source: it.source,
         sourceUrl: it.sourceUrl,
@@ -467,8 +458,9 @@ export const renewPlacement = internalMutation({
 export const finishPlacement = internalMutation({
   args: { ...placement, placed: v.boolean() },
   handler: async (ctx, { id, token, placed }) => {
-    if (!holdsPlacement(await ctx.db.get(id), token)) return false;
-    await ctx.db.patch(id, {
+    const row = await ctx.db.get(id);
+    if (!row || !holdsPlacement(row, token)) return false;
+    await patchInsight(ctx, row, {
       placementClaim: undefined,
       ...(placed && { status: "placed" as const, placedAt: Date.now(), rejectReason: undefined }),
     });
