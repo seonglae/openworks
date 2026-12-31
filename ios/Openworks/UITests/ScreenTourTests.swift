@@ -12,53 +12,57 @@ final class ScreenTourTests: XCTestCase {
         super.tearDown()
     }
 
-    func testReadingListsAndDetails() {
+    func testNewsletters() { readingList("newsletter") }
+    func testPapers() { readingList("paper") }
+    func testArticles() { readingList("article") }
+
+    private func readingList(_ kind: String) {
         tour {
-            for kind in ["newsletter", "paper", "article"] {
-                launch(kind)
-                capture("\(kind)-list", "jobs.row.sample-\(kind)-0")
-                XCTAssertTrue(element("jobs.total").exists)
-                XCTAssertGreaterThan(element("jobs.scroll").frame.height, 200)
-                XCTAssertFalse(app.staticTexts["Total · 0"].exists)
-                tap("jobs.add")
-                capture("\(kind)-add", "jobs.editor.text")
-                tap("jobs.editor.cancel")
-                menu("jobs.stats", in: "jobs.more")
-                capture("\(kind)-statistics", "stats.loaded")
-                tap("stats.close")
-                if kind != "newsletter" {
-                    menu("jobs.topics", in: "jobs.more")
-                    tap("topic.expand.\(kind)-0")
-                    capture("\(kind)-topics", "topic.item.sample-\(kind)-0")
-                    tap("topic.item.sample-\(kind)-0")
-                    reveal(app.staticTexts["Observations and next steps"])
-                    back()
-                    tap("topic.read.\(kind)-0")
-                    wait("jobs.clearFilters")
-                    wait("jobs.row.sample-\(kind)-0")
-                    XCTAssertFalse(element("jobs.row.sample-\(kind)-1").exists)
-                    tap("jobs.clearFilters")
-                    wait("jobs.row.sample-\(kind)-1")
-                }
-                tap("jobs.row.sample-\(kind)-0")
-                if kind == "article" {
-                    reveal(app.staticTexts["Try this in the garden notebook."])
-                    XCTAssertTrue(app.staticTexts[language == "en" ? "Shared text" : "공유한 텍스트"].exists)
-                }
-                capture("\(kind)-detail", app.staticTexts["Observations and next steps"])
-                XCTAssertFalse(app.staticTexts[language == "en" ? "Source" : "원본"].exists)
-                if kind != "paper" {
-                    reveal(app.staticTexts[language == "en" ? "Takeaway" : "통찰"])
-                }
-                tap("suggestion.apply")
-                capture("\(kind)-applied", "suggestion.applied")
-                XCTAssertTrue(element("suggestion.link").exists)
-                XCTAssertFalse(element("suggestion.apply").exists)
-                XCTAssertFalse(element("suggestion.reject").exists)
+            launch(kind)
+            capture("\(kind)-list", "jobs.row.sample-\(kind)-0")
+            XCTAssertTrue(element("jobs.total").exists)
+            XCTAssertGreaterThan(element("jobs.scroll").frame.height, 200)
+            XCTAssertFalse(app.staticTexts["Total · 0"].exists)
+            tap("jobs.add")
+            capture("\(kind)-add", "jobs.editor.text")
+            tap("jobs.editor.cancel")
+            menu("jobs.stats", in: "jobs.more")
+            capture("\(kind)-statistics", "stats.loaded")
+            tap("stats.close")
+            if kind != "newsletter" {
+                menu("jobs.topics", in: "jobs.more")
+                tap("topic.expand.\(kind)-0")
+                capture("\(kind)-topics", "topic.item.sample-\(kind)-0")
+                tap("topic.item.sample-\(kind)-0")
+                reveal(app.staticTexts["Observations and next steps"])
                 back()
-                menu("jobs.archive", in: "jobs.more")
-                capture("\(kind)-archive", "jobs.row.sample-\(kind)-7")
+                tap("topic.read.\(kind)-0")
+                wait("jobs.clearFilters")
+                wait("jobs.row.sample-\(kind)-0")
+                XCTAssertFalse(element("jobs.row.sample-\(kind)-1").exists)
+                tap("jobs.clearFilters")
+                wait("jobs.row.sample-\(kind)-1")
             }
+            tap("jobs.row.sample-\(kind)-0")
+            if kind == "article" {
+                reveal(app.staticTexts["Try this in the garden notebook."])
+                XCTAssertTrue(app.staticTexts[language == "en" ? "Shared text" : "공유한 텍스트"].exists)
+            }
+            capture("\(kind)-detail", app.staticTexts["Observations and next steps"])
+            XCTAssertFalse(app.staticTexts[language == "en" ? "Source" : "원본"].exists)
+            if kind != "paper" {
+                reveal(app.staticTexts[language == "en" ? "Takeaway" : "통찰"])
+            }
+            // The edits sit above the summary, in rows the list drops once they are far away.
+            for _ in 0..<4 { app.swipeDown(velocity: .fast) }
+            tap("suggestion.apply")
+            capture("\(kind)-applied", "suggestion.applied")
+            XCTAssertTrue(element("suggestion.link").exists)
+            XCTAssertFalse(element("suggestion.apply").exists)
+            XCTAssertFalse(element("suggestion.reject").exists)
+            back()
+            menu("jobs.archive", in: "jobs.more")
+            capture("\(kind)-archive", "jobs.row.sample-\(kind)-7")
         }
     }
 
@@ -258,8 +262,10 @@ final class ScreenTourTests: XCTestCase {
                 capture("connection-\(id)", "connection.details.\(id)")
                 if key == "notion" {
                     XCTAssertTrue(element("notion.disconnect").exists)
-                    XCTAssertTrue(element("notion.language").exists)
+                    XCTAssertTrue(element("notion.language.en").exists)
                     XCTAssertTrue(app.staticTexts[language == "en" ? "Excluded pages" : "제외할 페이지"].exists)
+                    tap("notion.another")
+                    capture("notion-sign-in", "notion.signIn")
                 }
                 reveal(card)
                 tapCardHeader(card)
@@ -268,7 +274,9 @@ final class ScreenTourTests: XCTestCase {
             tap("settings.onboarding")
             for step in ["language", "input", "output", "connect", "hobby"] {
                 capture("onboarding-\(step)", "onboarding.\(step)")
-                tap("onboarding.\(step).next")
+                // It stays at the bottom of its own page, over where the tab bar was.
+                wait("onboarding.\(step).next")
+                press(element("onboarding.\(step).next"))
             }
             wait("settings.onboarding")
         }
@@ -314,14 +322,14 @@ final class ScreenTourTests: XCTestCase {
                 ("uploads", "uploads.loading", "uploads.picture"),
                 ("dashboard", "dashboard.loading", "dashboard.loaded")
             ] {
-                launch(tab, delay: 5)
+                launch(tab, delay: 12)
                 wait(loading)
                 // A slow simulator can need longer to answer than the screen to load.
                 XCTAssertFalse(element(loaded).exists && element(loading).exists)
                 if ["newsletter", "paper", "article"].contains(tab) { XCTAssertTrue(element("jobs.total.loading").exists) }
                 if tab == "insights" { XCTAssertTrue(element("insights.total.loading").exists) }
                 attach("\(tab)-skeleton")
-                gone(loading, timeout: 35)
+                gone(loading, timeout: 60)
                 capture("\(tab)-loaded", loaded)
             }
         }
@@ -389,7 +397,17 @@ final class ScreenTourTests: XCTestCase {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element(id))
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, id)
     }
-    private func tap(_ id: String) { let target = element(id); reveal(target); settle(target); target.tap() }
+    private func tap(_ id: String) {
+        let target = element(id)
+        reveal(target)
+        press(target)
+        // What comes next is behind the sheet until it has gone.
+        if id.hasSuffix(".close") || id.hasSuffix(".cancel") { gone(id) }
+    }
+    private func press(_ target: XCUIElement) {
+        settle(target)
+        target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    }
     private func menu(_ item: String, in menu: String) { tap(menu); tap(item) }
     private func tapCardHeader(_ card: XCUIElement) {
         card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
@@ -414,21 +432,17 @@ final class ScreenTourTests: XCTestCase {
     private func select(_ id: String) {
         let choice = element(id)
         reveal(choice)
-        if !choice.isSelected { choice.tap() }
+        if !choice.isSelected { press(choice) }
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: choice)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, id)
     }
-    // XCTest ends the test when asked whether it can tap something hidden, such
-    // as a row past the end of the screen or behind the tab bar or keyboard.
+    // XCTest's isHittable ends the test when it cannot tell, as with anything
+    // that has just appeared on a busy simulator. Judge by place instead.
     private func reachable(_ target: XCUIElement) -> Bool {
         guard target.exists else { return false }
         let point = CGPoint(x: target.frame.midX, y: target.frame.midY)
-        guard app.frame.contains(point) else { return false }
-        let tabs = app.tabBars.firstMatch
-        if tabs.exists, tabs.frame.contains(point), tabs.buttons.firstMatch.isHittable { return false }
-        let keyboard = app.keyboards.firstMatch
-        if keyboard.exists, keyboard.frame.contains(point) { return false }
-        return target.isHittable
+        let covers = [app.tabBars.firstMatch, app.keyboards.firstMatch].filter(\.exists).map(\.frame)
+        return app.frame.contains(point) && !covers.contains { $0.contains(point) }
     }
     // A tap lands beside a sheet that is still on its way up.
     private func settle(_ target: XCUIElement) {

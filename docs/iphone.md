@@ -48,7 +48,7 @@ Remove the argument and relaunch to use your deployment.
 
 You can also see the demo screens on GitHub. In your repository, open
 **Actions**, choose **iphone** and select **Run workflow**. Under
-**Optional demo screens**, choose a tour such as `testReadingListsAndDetails`.
+**Optional demo screens**, choose a tour such as `testNewsletters`.
 Download **screens** from the run's artifacts within seven days. If a
 tour fails, check the run log. Screens captured before the failure may
 still be available.

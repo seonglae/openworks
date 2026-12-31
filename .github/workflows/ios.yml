@@ -17,7 +17,9 @@ on:
         default: none
         options:
           - none
-          - testReadingListsAndDetails
+          - testNewsletters
+          - testPapers
+          - testArticles
           - testUploads
           - testPlansAndResearch
           - testPRsAndInsights
