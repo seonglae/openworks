@@ -193,7 +193,9 @@ struct ConnectorCard: View {
             .accessibilityValue((open ?? startOpen) ? UIText.t("펼침", "Expanded") : UIText.t("접힘", "Collapsed"))
             if open ?? startOpen {
                 VStack(alignment: .leading, spacing: theme.space(2)) {
+                    // The card is one list row, so a plain button in it would answer a tap anywhere.
                     detail
+                        .buttonStyle(.borderless)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, theme.space(0.5))
@@ -299,6 +301,7 @@ private struct NotionConnect: View {
     @ObservedObject var model: ConnectionsModel
     @State private var signingIn = false
     @State private var signInNote: String?
+    @State private var connectingAnotherWay = false
     let state: (label: String, color: Color)
     private var row: [String: Any]? {
         let rows = model.of("notion")
@@ -345,10 +348,16 @@ private struct NotionConnect: View {
                 }
                 NotionSuggestions(model: model, config: row["config"] as? [String: Any] ?? [:])
                 if (row["auth"] as? String) == "env" {
-                    DisclosureGroup(UIText.t("다른 방법으로 연결", "Connect another way")) {
-                        connect.padding(.top, theme.space(1.5))
+                    Button { connectingAnotherWay.toggle() } label: {
+                        HStack {
+                            Text(UIText.t("다른 방법으로 연결", "Connect another way")).themeText(.meta)
+                            Spacer()
+                            ListIcon(systemName: connectingAnotherWay ? "chevron.down" : "chevron.right")
+                        }.contentShape(Rectangle())
                     }
-                    .themeText(.meta)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("notion.another")
+                    if connectingAnotherWay { connect }
                 }
             } else {
                 connect
@@ -417,16 +426,13 @@ private struct NotionSuggestions: View {
             if let root = config["rootPageId"] as? String, !root.isEmpty {
                 Button(UIText.t("루트 해제", "Clear root")) { save(["rootPageId": ""]) }
             }
-            Picker(UIText.t("제안 언어", "Suggestion language"), selection: Binding(
+            Text(UIText.t("제안 언어", "Suggestion language")).themeText(.meta).foregroundStyle(Theme.secondary)
+            SegmentedButtons(title: UIText.t("제안 언어", "Suggestion language"), selection: Binding(
                 get: { config["language"] as? String ?? "en" },
                 set: { save(["language": $0]) }
-            )) {
-                Text("English").tag("en")
-                Text("한국어").tag("ko")
-                Text("日本語").tag("ja")
-                Text("中文").tag("zh")
-            }
-            .accessibilityIdentifier("notion.language")
+            ), options: [("en", "English"), ("ko", "한국어"), ("ja", "日本語"), ("zh", "中文")].map { code, name in
+                .init(id: "notion.language.\(code)", value: code, title: name)
+            })
             Text(UIText.t("제외할 페이지", "Excluded pages")).themeText(.meta).foregroundStyle(Theme.secondary)
             ForEach(excluded, id: \.self) { page in
                 Button(UIText.t("허용 ", "Allow ") + (page["name"] ?? "")) {
