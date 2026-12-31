@@ -160,6 +160,40 @@ or tildes. This includes summaries, captions, chat replies and the
 details agents add in Vocab and Insights. Paper titles, code, formulas
 and URLs keep their punctuation.
 
+If you paste a paper or add a screenshot without a link, Openworks
+looks up the exact title in OpenAlex and on arXiv. The search starts
+when the paper reaches `suggested` or `done`. Openworks keeps any link
+you supply.
+
+The search ignores case, accents, spacing, punctuation and formatting.
+It prefers the full title. If one title lacks a subtitle, the main titles
+must match exactly. Two different subtitles rule out a match. For the
+same title, Openworks prefers an arXiv abstract, then an open access
+page, then a DOI link.
+
+On the web, select the paper title to open the link. Until a link is
+found, the title opens your pasted text if it is still available. Once
+the paper has a link, choose the document icon **View pasted text** on
+the same row to see your paste.
+
+Daily cleanup removes a long paste if the text, its summary or a link
+you supplied names the paper's arXiv page. **View pasted text** then
+disappears. A link found by title is not enough to remove it.
+
+If the worker finds no link, it tries again after a week. If a service
+is busy, the worker [waits before trying again](/docs/workers/).
+To fix a missing or incorrect link, ask the agent in **Summary** to
+check and save the source URL.
+
+When the agent corrects a title, Openworks checks the saved OpenAlex
+match again. If it belongs to another paper, Openworks replaces or
+removes the match. When the agent replaces a link found by title,
+Openworks clears the match and its author credits.
+
+The paper appears as pending in **Authors**. Select the button with the
+pending count to refresh the rankings. If OpenAlex is unavailable or a
+record is incomplete, the paper stays pending. Try again later.
+
 For an article or a story in a newsletter, the agent tries to read the
 original page. If it cannot open the page, look in the summary for what
 it could read. If you paste an article, the agent uses the whole paste

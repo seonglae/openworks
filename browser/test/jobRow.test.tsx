@@ -205,6 +205,36 @@ describe("item list interaction", () => {
     expect(screen.getByText(/Read this first/).textContent).toBe(caption);
   });
 
+  it.each([{ contentPreview: "First paragraph" }, { content: "Full paper" }])(
+    "opens a paper's paste separately from the source found by title with %j",
+    (text) => {
+      const open = vi.fn();
+      const url = "https://journal.example/echo";
+      const paper = job({ type: "paper", title: "Echo", status: "done", url, paperUrlFromTitle: true, ...text });
+      render(<JobRow job={paper} onContentClick={open} />);
+      expect(screen.getByRole("link", { name: "Echo" })).toHaveAttribute("href", url);
+      click("View pasted text");
+      expect(open).toHaveBeenCalledExactlyOnceWith("j1");
+      expect(screen.getByRole("button", { name: /Echo/ })).toHaveAttribute("aria-expanded", "false");
+    },
+  );
+
+  it("keeps the paste available after the source is corrected and hides the action without a paste", () => {
+    const open = vi.fn();
+    const paper = { type: "paper", title: "Echo", url: "https://journal.example/corrected" };
+    const { rerender } = render(
+      <JobRow job={job({ ...paper, contentPreview: "First paragraph" })} onContentClick={open} />,
+    );
+    click("View pasted text");
+    expect(open).toHaveBeenCalledExactlyOnceWith("j1");
+    const stripped = { ...paper, paperUrlFromTitle: true, contentPreview: "[content stripped]", contentStrippedAt: 0 };
+    rerender(<JobRow job={job(stripped)} onContentClick={open} />);
+    expect(screen.queryByRole("button", { name: "View pasted text" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Echo" })).toHaveAttribute("href", paper.url);
+    rerender(<JobRow job={job({ ...paper, paperUrlFromTitle: true, imageId: "s1" })} onContentClick={open} />);
+    expect(screen.queryByRole("button", { name: "View pasted text" })).toBeNull();
+  });
+
   it("closes an opaque preview on expansion, then always reopens on Summary", () => {
     vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
     row({ title: "Issue", status: "suggested", tldr: ["Short version"] });

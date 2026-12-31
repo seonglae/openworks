@@ -11,9 +11,29 @@
 
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
-import { internalAction, internalMutation, internalQuery, mutation, query } from "./_generated/server";
+import {
+  hasFullPaperTitle,
+  isOpenAlexWork,
+  matchingPaper,
+  normalizePaperTitle,
+  openAlexWorkId,
+  paperArxivId,
+  PaperQueryError,
+  paperRequestError,
+  paperTitleQueries,
+  paperTitlesMatch,
+  type OpenAlexPaper,
+} from "@openworks/core";
+import {
+  internalAction,
+  internalMutation,
+  internalQuery,
+  mutation,
+  query,
+  type MutationCtx,
+} from "./_generated/server";
 import { internal } from "./_generated/api";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
 import { headOf } from "./summaries";
 
@@ -41,87 +61,72 @@ type OpenAlexAuthorship = {
   author?: { id?: string | null; display_name?: string | null; orcid?: string | null };
   institutions?: { display_name?: string | null }[];
 };
-type OpenAlexWork = {
-  id?: string;
-  title?: string | null;
-  display_name?: string | null;
-  authorships?: OpenAlexAuthorship[];
-};
+type OpenAlexWork = OpenAlexPaper & { authorships?: OpenAlexAuthorship[] };
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
 
-// Same guard the insight enrichment uses: a fuzzy title search may return a
-// plausible neighbour, so only accept a hit that is essentially the same string.
-function titleMatches(a: string, b: string) {
-  const x = norm(a);
-  const y = norm(b);
-  if (!x || !y) return false;
-  if (x === y) return true;
-  if (Math.abs(x.length - y.length) > Math.ceil(Math.max(x.length, y.length) * 0.15)) return false;
-  // Levenshtein, bounded by the shorter string so a long title is not matched
-  // by a short prefix.
-  const prev = Array.from({ length: y.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= x.length; i++) {
-    let diag = prev[0];
-    prev[0] = i;
-    for (let j = 1; j <= y.length; j++) {
-      const tmp = prev[j];
-      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (x[i - 1] === y[j - 1] ? 0 : 1));
-      diag = tmp;
-    }
-  }
-  return prev[y.length] <= Math.ceil(Math.max(x.length, y.length) * 0.1);
+async function fetchJson(url: string): Promise<unknown> {
+  const res = await fetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(15_000) });
+  if (res.status === 404) return undefined;
+  if (!res.ok) throw paperRequestError("OpenAlex", res.status, res.headers.get("Retry-After"));
+  return res.json();
 }
 
-async function fetchJson(url: string): Promise<any | null> {
-  try {
-    const res = await fetch(url, { headers: { Accept: "application/json" } });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
+// A DOI in pasted text can be a citation. Check the title even when an
+// identifier leads straight to a work.
+async function findWork(urls: string[], title: string, existingId: string | null): Promise<OpenAlexWork | null> {
+  // A corrected source may not be indexed yet. Only its own record can
+  // identify the authors by a shortened title.
+  const source = urls[0] ?? "";
+  const hasSource = /^https?:\/\/\S+$/i.test(source);
+  const arxiv = paperArxivId(source)?.replace(/v\d+$/i, "");
+  const doi = /^https?:\/\/(?:dx\.)?doi\.org\//i.test(source) && source.match(DOI_RE)?.[1];
+  const linkedId = arxiv ? "doi:10.48550/arXiv." + arxiv : doi && "doi:" + doi;
+  // The link worker may have already identified a paper whose page has no DOI.
+  const ids = new Set<string>();
+  const saved = openAlexWorkId(existingId);
+  if (saved) ids.add(saved);
+  if (linkedId) ids.add(linkedId);
+  for (const url of linkedId ? urls.slice(1) : urls) {
+    const arxiv = url.match(ARXIV_RE)?.[1];
+    const doi = url.match(DOI_RE)?.[1];
+    if (arxiv) ids.add("doi:10.48550/arXiv." + arxiv);
+    if (doi) ids.add("doi:" + doi);
   }
-}
-
-// Resolve a paper to an OpenAlex work: exact identifier first, title only as a
-// fallback and only when the returned title actually matches.
-async function findWork(urls: string[], title: string | undefined): Promise<OpenAlexWork | null> {
-  for (const u of urls) {
-    if (!u) continue;
-    const ax = u.match(ARXIV_RE);
-    if (ax) {
-      const w = await fetchJson(`${OPENALEX}/works/doi:10.48550/arXiv.${ax[1]}${politeParam("?")}`);
-      if (w?.id) return w;
-    }
-    const doi = u.match(DOI_RE);
-    if (doi) {
-      const w = await fetchJson(`${OPENALEX}/works/doi:${doi[1]}${politeParam("?")}`);
-      if (w?.id) return w;
-    }
+  let fallback: OpenAlexWork | null = null;
+  for (const id of ids) {
+    const work = await fetchJson(`${OPENALEX}/works/${id}${politeParam("?")}`);
+    if (work === undefined) continue;
+    if (!isOpenAlexWork(work)) throw new PaperQueryError("Invalid OpenAlex work response");
+    if (hasFullPaperTitle(title, work)) return work;
+    if (hasSource && id !== (linkedId || saved)) continue;
+    if (!fallback && paperTitlesMatch(title, work.title ?? work.display_name ?? "")) fallback = work;
   }
-  if (title && title.trim().length > 12) {
-    const res = await fetchJson(
-      `${OPENALEX}/works?filter=title.search:${encodeURIComponent(title.trim())}&per-page=5${politeParam("&")}`,
+  for (const query of paperTitleQueries(title)) {
+    const data = await fetchJson(
+      `${OPENALEX}/works?filter=title.search:${encodeURIComponent(query)}&per-page=20${politeParam("&")}`,
     );
-    for (const w of (res?.results ?? []) as OpenAlexWork[]) {
-      const cand = w.title ?? w.display_name ?? "";
-      if (titleMatches(title, cand)) return w;
-    }
+    if (!data || typeof data !== "object" || !("results" in data) || !Array.isArray(data.results))
+      throw new Error("Invalid OpenAlex search response");
+    const candidates = data.results.filter(isOpenAlexWork);
+    if (fallback) candidates.unshift(fallback);
+    const work = matchingPaper(title, candidates);
+    if (work && (!hasSource || hasFullPaperTitle(title, work))) return work;
   }
-  return null;
+  return fallback;
 }
 
 export const jobsNeedingAuthors = internalQuery({
-  args: { limit: v.number() },
+  args: { limit: v.number(), deferred: v.optional(v.array(v.id("jobs"))) },
   handler: async (ctx, args) => {
+    const deferred = new Set(args.deferred);
+    // A title lookup can invalidate credits on a paper of any age, including archives.
     const rows = await ctx.db
       .query("jobs")
-      .withIndex("by_type_createdAt", (q) => q.eq("type", "paper"))
+      .withIndex("by_authorResolution", (q) => q.eq("type", "paper").eq("authorsResolvedAt", undefined))
       .order("desc")
-      .take(600);
-    // Archived papers count too — the leaderboard is about the whole reading
-    // history, not the current inbox.
-    return rows.filter((j) => j.authorsResolvedAt === undefined).slice(0, args.limit);
+      .take(args.limit + deferred.size);
+    return rows.filter((j) => !deferred.has(j._id)).slice(0, args.limit);
   },
 });
 
@@ -139,14 +144,24 @@ export const resolveInputs = internalQuery({
     const urls = [job.url ?? "", ...sums.map((s) => s.url ?? "")].filter(Boolean);
     // Papers whose body was stripped keep their arXiv link in the marker text.
     if (job.content) urls.push(job.content.slice(0, 400));
-    return { urls, title: job.title ?? headOf(sums)?.title ?? undefined };
+    const expected = { title: job.title ?? "", url: job.url, openAlexId: job.openAlexId ?? null };
+    return { urls, title: job.title ?? headOf(sums)?.title, expected };
   },
 });
+
+export async function clearPaperAuthors(ctx: MutationCtx, jobId: Id<"jobs">) {
+  const rows = await ctx.db
+    .query("paperAuthors")
+    .withIndex("by_job", (q) => q.eq("jobId", jobId))
+    .collect();
+  for (const row of rows) await ctx.db.delete(row._id);
+}
 
 export const saveAuthors = internalMutation({
   args: {
     jobId: v.id("jobs"),
-    openAlexId: v.optional(v.string()),
+    expected: v.optional(v.object({ title: v.string(), url: v.string(), openAlexId: v.union(v.string(), v.null()) })),
+    openAlexId: v.optional(v.union(v.string(), v.null())),
     authors: v.array(
       v.object({
         authorId: v.string(),
@@ -160,16 +175,23 @@ export const saveAuthors = internalMutation({
     ),
   },
   handler: async (ctx, args) => {
-    const existing = await ctx.db
-      .query("paperAuthors")
-      .withIndex("by_job", (q) => q.eq("jobId", args.jobId))
-      .collect();
-    for (const row of existing) await ctx.db.delete(row._id);
+    // A new link can identify the paper even if its OpenAlex ID is still unknown.
+    if (args.expected) {
+      const job = await ctx.db.get(args.jobId);
+      if (
+        !job ||
+        job.url !== args.expected.url ||
+        (job.title ?? "") !== args.expected.title ||
+        (job.openAlexId ?? null) !== args.expected.openAlexId
+      )
+        return 0;
+    }
+    await clearPaperAuthors(ctx, args.jobId);
     const now = Date.now();
     for (const a of args.authors) await ctx.db.insert("paperAuthors", { jobId: args.jobId, ...a, createdAt: now });
     await ctx.db.patch(args.jobId, {
       authorsResolvedAt: now,
-      ...(args.openAlexId ? { openAlexId: args.openAlexId } : {}),
+      ...(args.openAlexId === undefined ? {} : { openAlexId: args.openAlexId ?? undefined }),
     });
     return args.authors.length;
   },
@@ -196,16 +218,31 @@ export const rekeyUnresolved = internalMutation({
 
 export const resolveJob = internalAction({
   args: { jobId: v.id("jobs") },
-  handler: async (ctx, args): Promise<number> => {
+  handler: async (ctx, args): Promise<number | "deferred" | "unavailable"> => {
     const input = await ctx.runQuery(internal.authors.resolveInputs, { jobId: args.jobId });
     if (!input) return 0;
-    const work = await findWork(input.urls, input.title);
+    const paper = { jobId: args.jobId, expected: input.expected };
+    const title = input.title ?? "";
+    const hasTitle = !!normalizePaperTitle(title);
+    // Only a completed lookup can replace existing credits. A failed request
+    // leaves the job pending for the next refresh.
+    let work: OpenAlexWork | null;
+    try {
+      work = hasTitle ? await findWork(input.urls, title, input.expected.openAlexId) : null;
+    } catch (error) {
+      return error instanceof PaperQueryError ? "deferred" : "unavailable";
+    }
     if (!work) {
-      // Stamp anyway so the sweep moves on; a later re-run can clear the stamp.
-      await ctx.runMutation(internal.authors.saveAuthors, { jobId: args.jobId, authors: [] });
+      // A missing title gives us no evidence against the saved work.
+      await ctx.runMutation(internal.authors.saveAuthors, {
+        ...paper,
+        openAlexId: hasTitle ? null : undefined,
+        authors: [],
+      });
       return 0;
     }
-    const authorships = work.authorships ?? [];
+    const authorships = work.authorships;
+    if (!Array.isArray(authorships)) return "deferred";
     const authors = authorships.map((a, i) => {
       const id = a.author?.id ?? null;
       const name = a.author?.display_name ?? "Unknown";
@@ -225,8 +262,8 @@ export const resolveJob = internalAction({
       };
     });
     return await ctx.runMutation(internal.authors.saveAuthors, {
-      jobId: args.jobId,
-      ...(work.id ? { openAlexId: work.id.split("/").pop()! } : {}),
+      ...paper,
+      openAlexId: openAlexWorkId(work.id) ?? undefined,
       authors,
     });
   },
@@ -235,18 +272,29 @@ export const resolveJob = internalAction({
 // Walks unresolved paper jobs a few at a time, self-scheduling so one run never
 // hits the action time limit and OpenAlex is never hammered.
 export const resolveSweep = internalAction({
-  args: { batch: v.optional(v.number()) },
+  args: { batch: v.optional(v.number()), deferred: v.optional(v.array(v.id("jobs"))) },
   handler: async (ctx, args): Promise<void> => {
     const batch = args.batch ?? 8;
-    const jobs: Doc<"jobs">[] = await ctx.runQuery(internal.authors.jobsNeedingAuthors, { limit: batch });
+    // Skip an incomplete record only for this refresh. A later refresh starts
+    // with an empty list, so the paper stays eligible without a retry loop.
+    const deferred = args.deferred ?? [];
+    const jobs: Doc<"jobs">[] = await ctx.runQuery(internal.authors.jobsNeedingAuthors, { limit: batch, deferred });
     if (jobs.length === 0) {
       await ctx.runAction(internal.authors.recomputeStats, {});
       console.log("[authors] sweep complete");
       return;
     }
-    for (const j of jobs) await ctx.runAction(internal.authors.resolveJob, { jobId: j._id });
-    console.log(`[authors] resolved ${jobs.length} papers`);
-    await ctx.scheduler.runAfter(1000, internal.authors.resolveSweep, { batch });
+    for (const j of jobs) {
+      const result = await ctx.runAction(internal.authors.resolveJob, { jobId: j._id });
+      if (result === "deferred") deferred.push(j._id);
+      if (result === "unavailable") {
+        console.warn("[authors] lookup failed, leaving the paper pending");
+        await ctx.runAction(internal.authors.recomputeStats, {});
+        return;
+      }
+    }
+    console.log(`[authors] checked ${jobs.length} papers`);
+    await ctx.scheduler.runAfter(1000, internal.authors.resolveSweep, { batch, deferred });
   },
 });
 
@@ -264,10 +312,11 @@ export const resolveProgress = query({
   args: { serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    // Pending papers sort first, so the refresh button stays available even
+    // when the only correction is outside the most recent 600 papers.
     const papers = await ctx.db
       .query("jobs")
-      .withIndex("by_type_createdAt", (q) => q.eq("type", "paper"))
-      .order("desc")
+      .withIndex("by_authorResolution", (q) => q.eq("type", "paper"))
       .take(600);
     const done = papers.filter((j) => j.authorsResolvedAt !== undefined).length;
     return { total: papers.length, resolved: done, pending: papers.length - done };

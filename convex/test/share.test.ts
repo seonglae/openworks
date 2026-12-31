@@ -270,7 +270,8 @@ it("keeps a batch of ten images separate and recognizes the same ID across types
 });
 
 it("sends image insights for extraction, even if the phone retries before it gets a reply", async () => {
-  const sent = await Promise.all([image("insight"), image("insight")]);
+  // One after the other: the test database cannot store two files at once.
+  const sent = [await image("insight"), await image("insight")];
   const notes = await insights();
   expect(notes).toMatchObject([{ text: "", origin: "manual", status: "new" }]);
   for (const response of sent) expect(await response.json()).toEqual({ insightId: notes[0]._id });

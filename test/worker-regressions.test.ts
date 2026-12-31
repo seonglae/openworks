@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { chmodSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { resolvePaperUrl as lookupPaper } from "@openworks/node";
 import {
   checkProviders,
   providerStatus,
@@ -27,6 +28,7 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
@@ -105,6 +107,8 @@ function queues(slots = 1) {
   const startPaperCard = vi.fn();
   const startTopicName = vi.fn();
   const startNotion = vi.fn();
+  const resolvePaperUrl = vi.fn();
+  const stopping = vi.fn(() => false);
   const wake = vi.fn();
   const q = createWorkerQueues({
     owner,
@@ -114,12 +118,24 @@ function queues(slots = 1) {
     startPaperCard,
     startTopicName,
     startNotion,
+    resolvePaperUrl,
     wake,
     freeSlots: () => slots - q.size,
-    stopping: () => false,
+    stopping,
     readyForText: () => true,
   });
-  return { q, convex, startJob, startChat, startPaperCard, startNotion, startTopicName, wake };
+  return {
+    q,
+    convex,
+    startJob,
+    startChat,
+    startPaperCard,
+    startNotion,
+    startTopicName,
+    resolvePaperUrl,
+    stopping,
+    wake,
+  };
 }
 it("reserves one slot for a topic and saves the answer against the same claim", async () => {
   const { q, convex, startTopicName, wake } = queues();
@@ -227,6 +243,136 @@ it("stops checking the same Notion work once a slot is reserved and saves under 
   finish();
   await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
   expect(convex).toHaveBeenLastCalledWith("notionPush:save", { ...claim, ...result });
+});
+
+const paper = { jobId: "p", title: "Sea ice", expectedOpenAlexId: "W3", attemptedAt: 1000 };
+const link = { url: "https://archive.example/ice", openAlexId: "W6" };
+
+it("looks up five paper links per sweep without using an agent slot", async () => {
+  const { q, convex, resolvePaperUrl, startJob } = queues(0);
+  const pending = Array.from({ length: 6 }, (_, i) => ({ ...paper, jobId: String(i) }));
+  convex.mockImplementation(async (fn) => (fn === "jobs:claimPaperUrl" ? (pending.shift() ?? null) : true));
+  resolvePaperUrl.mockResolvedValue(link);
+  await q.runWatch(q.pollPaperUrls);
+  expect(resolvePaperUrl).toHaveBeenCalledTimes(5);
+  expect(resolvePaperUrl).toHaveBeenCalledWith(paper.title, "W3");
+  expect(convex).toHaveBeenLastCalledWith("jobs:savePaperUrl", { ...paper, jobId: "4", ...link });
+  await q.runWatch(q.pollPaperUrls);
+  expect(resolvePaperUrl).toHaveBeenCalledTimes(6);
+  expect(convex).toHaveBeenCalledTimes(13);
+  expect(startJob).not.toHaveBeenCalled();
+});
+
+it.each(["invalid saved work", "rejected query"])(
+  "continues with the next paper after a lookup fails (%s)",
+  async (problem) => {
+    const { q, convex, resolvePaperUrl } = queues();
+    const next = { ...paper, jobId: "next" };
+    const pending = [paper, next];
+    convex.mockImplementation(async (fn) => (fn === "jobs:claimPaperUrl" ? pending.shift() : true));
+    const fetchImpl = vi.fn<typeof fetch>();
+    if (problem === "rejected query") fetchImpl.mockResolvedValueOnce(new Response(null, { status: 414 }));
+    else
+      fetchImpl
+        .mockResolvedValueOnce(Response.json({ results: [] }))
+        .mockResolvedValueOnce(Response.json({ id: "W3" }));
+    resolvePaperUrl
+      .mockImplementationOnce(() => lookupPaper(paper.title, "W3", { fetchImpl, delayMs: 0 }))
+      .mockResolvedValue(link);
+    await q.runWatch(q.pollPaperUrls);
+    expect(convex.mock.calls).toEqual([
+      ["jobs:claimPaperUrl"],
+      ["jobs:claimPaperUrl"],
+      ["jobs:savePaperUrl", { ...next, ...link }],
+      ["jobs:claimPaperUrl"],
+    ]);
+  },
+);
+
+it("releases the failed paper and pauses the whole link queue for longer after repeated failures", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { q, convex, resolvePaperUrl } = queues();
+  convex.mockImplementation(async (fn) => (fn === "jobs:claimPaperUrl" ? { ...paper, attemptedAt: Date.now() } : true));
+  resolvePaperUrl.mockRejectedValueOnce(Error("timeout")).mockRejectedValue(Error("HTTP 503"));
+  for (const wait of [5, 10, 20, 40, 60, 60]) {
+    convex.mockClear();
+    await q.runWatch(q.pollPaperUrls);
+    expect(convex.mock.calls).toEqual([
+      ["jobs:claimPaperUrl"],
+      ["jobs:releasePaperUrl", { jobId: paper.jobId, attemptedAt: Date.now() }],
+    ]);
+    vi.setSystemTime(Date.now() + wait * 60_000 - 1);
+    await q.runWatch(q.pollPaperUrls);
+    expect(convex).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(Date.now() + 1);
+  }
+  await q.runWatch(q.pollPaperUrls);
+  expect(resolvePaperUrl).toHaveBeenCalledTimes(7);
+});
+
+it.each([30_000, 90 * 60_000])(
+  "respects Retry-After of %i ms even if releasing the paper fails",
+  async (retryAfterMs) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { q, convex, resolvePaperUrl } = queues();
+    convex.mockResolvedValueOnce(paper).mockRejectedValueOnce(Error("offline")).mockResolvedValueOnce(null);
+    resolvePaperUrl.mockRejectedValueOnce(Object.assign(Error("HTTP 429"), { retryAfterMs }));
+    await q.runWatch(q.pollPaperUrls);
+    expect(convex).toHaveBeenLastCalledWith("jobs:releasePaperUrl", {
+      jobId: paper.jobId,
+      attemptedAt: paper.attemptedAt,
+    });
+    vi.setSystemTime(Date.now() + Math.max(5 * 60_000, retryAfterMs) - 1);
+    await q.runWatch(q.pollPaperUrls);
+    expect(convex).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(Date.now() + 1);
+    await q.runWatch(q.pollPaperUrls);
+    expect(convex).toHaveBeenLastCalledWith("jobs:claimPaperUrl");
+  },
+);
+
+it("resets the pause after a completed search even when it found no link", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { q, convex, resolvePaperUrl } = queues();
+  const next = { ...paper, jobId: "next" };
+  const pending = [paper, paper, next, next];
+  convex.mockImplementation(async (fn) => (fn === "jobs:claimPaperUrl" ? pending.shift() : true));
+  const miss = { url: null, openAlexId: null };
+  resolvePaperUrl
+    .mockRejectedValueOnce(Error("HTTP 429"))
+    .mockResolvedValueOnce(miss)
+    .mockRejectedValueOnce(Error("timeout"))
+    .mockResolvedValueOnce(link);
+  await q.runWatch(q.pollPaperUrls);
+  vi.setSystemTime(Date.now() + 5 * 60_000);
+  await q.runWatch(q.pollPaperUrls);
+  expect(convex).toHaveBeenCalledWith("jobs:savePaperUrl", { ...paper, ...miss });
+  expect(convex).toHaveBeenLastCalledWith("jobs:releasePaperUrl", { jobId: next.jobId, attemptedAt: next.attemptedAt });
+  vi.setSystemTime(Date.now() + 5 * 60_000);
+  await q.runWatch(q.pollPaperUrls);
+  expect(convex).toHaveBeenCalledWith("jobs:savePaperUrl", { ...next, ...link });
+});
+
+it("finishes an in-flight paper lookup before reload, without overlapping or claiming another", async () => {
+  const { q, convex, resolvePaperUrl, stopping } = queues();
+  convex.mockResolvedValue(paper);
+  let finish!: (value: typeof link) => void;
+  resolvePaperUrl.mockReturnValue(
+    new Promise<typeof link>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const sweep = q.runWatch(q.pollPaperUrls);
+  await q.runWatch(q.pollPaperUrls);
+  expect(convex).toHaveBeenCalledOnce();
+  expect(q.size).toBe(0);
+  expect(q.busy).toBe(true);
+  stopping.mockReturnValue(true);
+  finish(link);
+  await sweep;
+  expect(convex).toHaveBeenLastCalledWith("jobs:savePaperUrl", { ...paper, ...link });
+  expect(convex).toHaveBeenCalledTimes(2);
+  expect(q.busy).toBe(false);
 });
 
 it("shares slots and cancellation with paper cards and saves only the claimed work", async () => {

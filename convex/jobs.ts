@@ -17,6 +17,7 @@ import { mutation, query, internalQuery, type MutationCtx, type QueryCtx } from 
 import { internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
+import { clearPaperAuthors } from "./authors";
 import { fanOutJobSummarized } from "./agentTriggers";
 import {
   byProvider,
@@ -30,6 +31,7 @@ import {
   withoutContent,
 } from "./jobRows";
 import { insertJob, patchJob, readCounts, removeCounted } from "./lib/contentCounts";
+import { cleanPaperUrl, normalizePaperTitle, openAlexWorkId } from "@openworks/core";
 import { detachJob, onJobTitle } from "./topics";
 import { discardNotifications, flushIfReady } from "./notifications";
 import { JOB_STATUSES, JOB_TYPES, isTerminalJobStatus } from "@openworks/domain";
@@ -146,13 +148,121 @@ export const imageUrls = query({
   },
 });
 
-// Agent discovered the canonical source URL from a pasted image — stamp it
-// onto the job so the row links out correctly.
+const resetPaperUrlLookup = { paperUrlAttemptedAt: undefined, paperUrlRetryAt: undefined };
+
 export const setUrl = mutation({
   args: { jobId: v.id("jobs"), url: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.jobId, { url: args.url });
+    const job = await ctx.db.get(args.jobId);
+    // The same title search supplied both the link and the work used for credits.
+    const corrected = job?.type === "paper" && job.paperUrlFromTitle && job.url !== args.url;
+    if (corrected) await clearPaperAuthors(ctx, args.jobId);
+    await ctx.db.patch(args.jobId, {
+      url: args.url,
+      paperUrlFromTitle: undefined,
+      ...resetPaperUrlLookup,
+      ...(corrected ? { openAlexId: undefined, authorsResolvedAt: undefined } : {}),
+    });
+  },
+});
+
+const PAPER_URL_RETRY_MS = 7 * 24 * 60 * 60_000;
+const PAPER_URL_STATUSES = ["done", "suggested"] as const;
+
+async function nextPaperForUrl(ctx: MutationCtx, now: number) {
+  // Until the agent finishes, a title can still be a label on a paste or screenshot.
+  // Read only the head of each range. Legacy papers have no archive flag.
+  let retry: Doc<"jobs"> | null = null;
+  for (const archived of [false, undefined, true]) {
+    for (const status of PAPER_URL_STATUSES) {
+      const paper = await ctx.db
+        .query("jobs")
+        .withIndex("by_paperUrlResolution", (q) =>
+          q.eq("type", "paper").eq("url", "").eq("archived", archived).eq("status", status).lte("paperUrlRetryAt", now),
+        )
+        .first();
+      if (!paper) continue;
+      if (paper.paperUrlRetryAt === undefined) return paper;
+      if (retry?.paperUrlRetryAt === undefined || paper.paperUrlRetryAt < retry.paperUrlRetryAt) retry = paper;
+    }
+  }
+  return retry;
+}
+
+export const claimPaperUrl = mutation({
+  args: { serviceKey: v.optional(v.string()) },
+  handler: async (ctx, { serviceKey }) => {
+    await requireOwner(ctx, serviceKey);
+    const attemptedAt = Date.now();
+    const paper = await nextPaperForUrl(ctx, attemptedAt);
+    if (!paper) return null;
+    // An interrupted worker leaves the same deadline as a completed miss.
+    await ctx.db.patch(paper._id, {
+      paperUrlAttemptedAt: attemptedAt,
+      paperUrlRetryAt: attemptedAt + PAPER_URL_RETRY_MS,
+    });
+    return {
+      jobId: paper._id,
+      attemptedAt,
+      title: paper.title ?? "",
+      expectedOpenAlexId: paper.openAlexId ?? null,
+    };
+  },
+});
+
+export const releasePaperUrl = mutation({
+  args: { jobId: v.id("jobs"), attemptedAt: v.number(), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, { jobId, attemptedAt, serviceKey }) => {
+    await requireOwner(ctx, serviceKey);
+    const paper = await ctx.db.get(jobId);
+    if (paper?.type !== "paper" || paper.url !== "" || paper.paperUrlAttemptedAt !== attemptedAt) return false;
+    // An empty deadline would send the same failed paper ahead of every newer one.
+    await ctx.db.patch(jobId, { paperUrlAttemptedAt: undefined, paperUrlRetryAt: Date.now() + 5 * 60_000 });
+    return true;
+  },
+});
+
+export const savePaperUrl = mutation({
+  args: {
+    jobId: v.id("jobs"),
+    attemptedAt: v.number(),
+    title: v.string(),
+    expectedOpenAlexId: v.union(v.string(), v.null()),
+    url: v.union(v.string(), v.null()),
+    openAlexId: v.union(v.string(), v.null()),
+    serviceKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const paper = await ctx.db.get(args.jobId);
+    // The title, source or author match may have changed during the search.
+    if (
+      paper?.type !== "paper" ||
+      !PAPER_URL_STATUSES.some((status) => status === paper.status) ||
+      paper.url !== "" ||
+      paper.paperUrlAttemptedAt !== args.attemptedAt ||
+      (paper.title ?? "") !== args.title ||
+      (paper.openAlexId ?? null) !== args.expectedOpenAlexId
+    )
+      return false;
+
+    const url = cleanPaperUrl(args.url);
+    const openAlexId = openAlexWorkId(args.openAlexId);
+    if (args.url !== null && !url) throw new Error("Invalid paper URL");
+    if (args.openAlexId !== null && !openAlexId) throw new Error("Invalid OpenAlex ID");
+    // A title edit can reopen the lookup while the previous work's credits remain.
+    const changed = openAlexWorkId(paper.openAlexId) !== openAlexId;
+    if (changed) await clearPaperAuthors(ctx, paper._id);
+    await ctx.db.patch(paper._id, {
+      url: url ?? "",
+      paperUrlFromTitle: url ? true : undefined,
+      paperUrlAttemptedAt: undefined,
+      paperUrlRetryAt: url ? undefined : paper.paperUrlRetryAt,
+      openAlexId: openAlexId ?? undefined,
+      ...(changed ? { authorsResolvedAt: undefined } : {}),
+    });
+    return true;
   },
 });
 
@@ -261,7 +371,10 @@ export const claimJob = mutation({
       processAttempts: (job.processAttempts ?? 0) + 1,
       summarizingStartedAt: job.summarizingStartedAt ?? now,
     });
-    return job;
+    // A title can match another paper. While the paste or screenshot is still
+    // here, that is what the agent reads.
+    const ownSource = job.imageId || (job.content && job.contentStrippedAt === undefined);
+    return job.paperUrlFromTitle && ownSource ? { ...job, url: "" } : job;
   },
 });
 
@@ -461,8 +574,18 @@ export const updateTitle = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const job = await ctx.db.get(args.jobId);
-    const title = job?.type === "paper" ? args.title : plain(args.title);
-    await ctx.db.patch(args.jobId, { title });
+    const paper = job?.type === "paper";
+    const title = paper ? args.title : plain(args.title);
+    const changed = paper && job.title !== title;
+    // The author sweep may have checked a newsletter headline or a personal label.
+    const key = changed ? normalizePaperTitle(title) : "";
+    const recheck = !!key && key !== normalizePaperTitle(job?.title ?? "");
+    await ctx.db.patch(args.jobId, {
+      title,
+      ...(changed && !job.url ? resetPaperUrlLookup : {}),
+      ...(recheck && job?.paperUrlFromTitle ? { url: "", paperUrlFromTitle: undefined } : {}),
+      ...(recheck ? { authorsResolvedAt: undefined } : {}),
+    });
     if (job?.topicId) await onJobTitle(ctx, job, title);
   },
 });
@@ -896,7 +1019,7 @@ export const retry = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     await clearJobOutput(ctx, args.jobId);
-    await ctx.db.patch(args.jobId, { status: "pending", ...resetJobFields });
+    await ctx.db.patch(args.jobId, { status: "pending", ...resetJobFields, ...resetPaperUrlLookup });
     await syncSummaryAggregates(ctx, args.jobId);
     await flushIfReady(ctx);
   },

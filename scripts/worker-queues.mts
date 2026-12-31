@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { PaperQueryError } from "@openworks/core";
+import type { resolvePaperUrl } from "@openworks/node";
 import { ActorStopped, type ProviderName } from "./actor.mts";
 import { jobCandidates, jobOrder } from "./job-worker.mts";
 import type { writeNotionEdits } from "./notion-push.mts";
@@ -11,6 +13,7 @@ type QueueOptions = {
   convex: (fn: string, args?: Record<string, unknown>) => Promise<any>;
   startJob: (job: any, provider: ProviderName, signal: AbortSignal) => Promise<void>;
   startChat: (entry: any, signal: AbortSignal) => Promise<void>;
+  resolvePaperUrl: typeof resolvePaperUrl;
   startPaperCard: (
     paper: Parameters<typeof writePaperCard>[0],
     controls: Parameters<typeof writePaperCard>[2],
@@ -50,6 +53,7 @@ export function createWorkerQueues({
   startPaperCard,
   startTopicName,
   startNotion,
+  resolvePaperUrl,
   freeSlots,
   readyForText,
   stopping,
@@ -144,6 +148,36 @@ export function createWorkerQueues({
     }
   }
 
+  // Each lookup uses the same services. Give them time to recover before
+  // claiming any more papers, even if the release itself fails.
+  let paperUrlRetryAt = 0;
+  let paperUrlBackoffMs = 0;
+  async function pollPaperUrls() {
+    if (Date.now() < paperUrlRetryAt) return;
+    for (let i = 0; i < 5 && !stopping(); i++) {
+      const claim = await convex("jobs:claimPaperUrl");
+      if (!claim) break;
+      let source: Awaited<ReturnType<typeof resolvePaperUrl>>;
+      try {
+        source = await resolvePaperUrl(claim.title, claim.expectedOpenAlexId);
+      } catch (error) {
+        if (error instanceof PaperQueryError) {
+          // Keep this paper's weekly retry and its existing credits.
+          console.warn(`[worker] paper ${claim.jobId}: ${error.message}`);
+          continue;
+        }
+        const retryAfterMs = (error as { retryAfterMs?: number })?.retryAfterMs ?? 0;
+        paperUrlBackoffMs = paperUrlBackoffMs ? Math.min(paperUrlBackoffMs * 2, 60 * 60_000) : 5 * 60_000;
+        paperUrlRetryAt = Date.now() + Math.max(paperUrlBackoffMs, retryAfterMs);
+        await convex("jobs:releasePaperUrl", { jobId: claim.jobId, attemptedAt: claim.attemptedAt });
+        throw error;
+      }
+      await convex("jobs:savePaperUrl", { ...claim, ...source });
+      paperUrlBackoffMs = 0;
+      paperUrlRetryAt = 0;
+    }
+  }
+
   // Reserve the slot through the claim, CLI call and save. Every writing
   // queue can be picked up by another computer after a restart.
   function write(
@@ -213,6 +247,7 @@ export function createWorkerQueues({
     pollJobs,
     pollStuck,
     pollChats,
+    pollPaperUrls,
     pollPaperCards,
     pollTopicNames,
     pollPaperNotion,

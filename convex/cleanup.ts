@@ -1,12 +1,10 @@
-// Storage cleanup: stored full content that can always be re-fetched from a
-// canonical source is dead weight. Paper jobs with an arXiv URL keep their
-// summaries/scores/chat (our derived work) but drop the raw full text — the
-// worker agents re-fetch from arXiv when they need it (retry, chat). A daily
-// cron strips new arrivals; the paginated mutation lets the backlog be drained
-// from the CLI without blowing the per-execution read limit.
+// Keep summaries, scores and chat when the worker can fetch the paper text
+// again from arXiv. A daily cron strips new arrivals. The paginated mutation
+// lets the CLI drain the backlog within the per-execution read limit.
 
 import { v } from "convex/values";
-import { mutation, query, internalMutation } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
+import { mutation, query, internalMutation, type QueryCtx } from "./_generated/server";
 import { requireOwner } from "./auth";
 
 const ARXIV_RE = /arxiv(?:\.org\/(?:abs|pdf)\/|[:\s/])([0-9]{4}\.[0-9]{4,6})(?:v[0-9]+)?/i;
@@ -14,11 +12,6 @@ const ARXIV_RE = /arxiv(?:\.org\/(?:abs|pdf)\/|[:\s/])([0-9]{4}\.[0-9]{4,6})(?:v
 const STRIPPABLE_STATUS = new Set(["done", "suggested"]);
 const MIN_CONTENT = 2_000; // don't bother with tiny content
 
-// A paper job's content is heavy only in paste mode (URL-mode jobs fetch at
-// process time and store nothing), so its own url is usually empty. Detect the
-// arXiv identity from, in order: the job url, the summaries the worker wrote
-// (their url points at the resolved paper), or an arXiv id printed in the
-// content head.
 function preStrippable(job: { type?: string; status: string; content?: string; contentStrippedAt?: number }): boolean {
   return (
     job.type === "paper" &&
@@ -29,19 +22,27 @@ function preStrippable(job: { type?: string; status: string; content?: string; c
   );
 }
 
-async function findArxivId(ctx: any, job: any): Promise<string | null> {
-  const m = job.url.match(ARXIV_RE);
-  if (m) return m[1];
+function arxivIdIn(text?: string) {
+  return text?.match(ARXIV_RE)?.[1];
+}
+
+function suppliedArxivId(job: Doc<"jobs">) {
+  // Different papers can share a title. A search result alone cannot replace a paste.
+  return job.paperUrlFromTitle ? undefined : arxivIdIn(job.url);
+}
+
+async function findArxivId(ctx: QueryCtx, job: Doc<"jobs">) {
+  const supplied = suppliedArxivId(job);
+  if (supplied) return supplied;
   const sums = await ctx.db
     .query("summaries")
-    .withIndex("by_jobId", (q: any) => q.eq("jobId", job._id))
+    .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
     .collect();
   for (const s of sums) {
-    const m2 = (s.url ?? "").match(ARXIV_RE);
-    if (m2) return m2[1];
+    const id = arxivIdIn(s.url);
+    if (id) return id;
   }
-  const m3 = (job.content ?? "").slice(0, 20_000).match(ARXIV_RE);
-  return m3 ? m3[1] : null;
+  return arxivIdIn(job.content?.slice(0, 20_000));
 }
 
 // Generic per-table storage probe: pages through any table and attributes
@@ -87,7 +88,7 @@ export const samplePapers = query({
         status: j.status,
         contentLen: j.content?.length ?? 0,
         stripped: Boolean(j.contentStrippedAt),
-        arxiv: ARXIV_RE.test(j.url),
+        arxiv: Boolean(suppliedArxivId(j)),
       })),
     };
   },

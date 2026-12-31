@@ -55,7 +55,8 @@ See [Auth and sharing](/docs/auth/).
 | `NOTION_TOKEN`                                           | Connect Notion in Settings to enable edits. Deployment.                                                                           |
 | `NOTION_INSIGHTS_ROOT`                                   | The agent uses the root in Settings or searches the connected workspace for a place to file an insight.                           |
 | `SCREENSHOT_INGEST_SECRET`                               | The [iPhone share sheet](/docs/iphone/#share-from-another-app) and screenshot shortcut get HTTP 503. Deployment.                  |
-| `OPENALEX_MAILTO`                                        | OpenAlex author lookups use the common pool. Deployment.                                                                          |
+| `OPENALEX_MAILTO`                                        | OpenAlex uses the common pool. Set a contact email locally for paper links and on the deployment for author lookups.              |
+| `OPENALEX_API_KEY`                                       | The main worker searches OpenAlex for paper links without a key.                                                                  |
 | `OPENWORKS_EMBED_MODEL`                                  | Related reading uses the default local model. If you change it, use the same model on the worker and deployment.                  |
 | `AI_PROVIDER`                                            | No CLI is preferred. Set `codex`, `antigravity` or `claude` to put it first in every [order](/docs/agent-clis/) that includes it. |
 | `OUTLOOK_CALENDAR_ID`, `OUTLOOK_EXTRA_CALENDAR_IDS`      | The sync reads the account's default calendar.                                                                                    |

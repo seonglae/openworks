@@ -1,4 +1,4 @@
-import { shorten } from "@openworks/core";
+import { decodeEntities, shorten } from "@openworks/core";
 import type { Infer } from "convex/values";
 import type { figure } from "../validators";
 
@@ -58,28 +58,10 @@ export function pictureKey(address: string) {
   return url.href;
 }
 
-const entities: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  apos: "'",
-  quot: '"',
-  nbsp: " ",
-  ndash: "\u2013",
-  mdash: "\u2014",
-};
-function decode(text: string) {
-  return text.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (raw, key: string) => {
-    if (!key.startsWith("#")) return entities[key.toLowerCase()] ?? raw;
-    const n = Number(key.slice(1).replace(/^x/i, "0x"));
-    return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : raw;
-  });
-}
-
 function attributes(tag: string) {
   const attrs: Record<string, string> = Object.create(null);
   for (const [, key, double, single, bare] of tag.matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g))
-    attrs[key.toLowerCase()] = decode(double ?? single ?? bare).trim();
+    attrs[key.toLowerCase()] = decodeEntities(double ?? single ?? bare).trim();
   return attrs;
 }
 
@@ -90,7 +72,7 @@ function caption(html: string) {
       attributes(tag).alttext || body.match(/<annotation\b[^>]*application\/x-tex[^>]*>(.*?)<\/annotation>/is)?.[1];
     return source ? "$" + source.replace(/</g, "&lt;") + "$" : body;
   });
-  const clean = decode(text.replace(/<[^>]*>/g, " "))
+  const clean = decodeEntities(text.replace(/<[^>]*>/g, " "))
     .replace(/\s+/g, " ")
     .trim()
     .replace(/\s*\(?(?:(?:image|photo|picture|video)s? )?(?:credits?|courtesy)\s*:.*/i, "")

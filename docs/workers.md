@@ -24,6 +24,17 @@ Both workers listen for queue changes and check again every minute. Without
 a Convex URL they use the Convex CLI and poll every three seconds for the
 main worker or five seconds for the agent worker.
 
+At startup and once a minute, the main worker checks up to five finished
+papers for [missing links](/docs/intake/#open-an-item). It starts with
+open papers, then checks archived papers. Retries come last, in order
+of when they were due. These searches use no agent slots.
+
+If a service rejects a title search, the worker moves on to the next
+paper and tries that title again in a week. If the service is busy or
+times out, the worker pauses paper link searches for five minutes. The
+wait doubles after each failure up to one hour. If the service asks for
+a longer wait, the worker honours it. Other work continues.
+
 ## Read a waiting job
 
 A `pending` job can be waiting for a free slot. If you see **Waiting** next

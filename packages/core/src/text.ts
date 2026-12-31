@@ -12,11 +12,30 @@ export function truncateSafe(text: string, max: number): string {
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
+const entities: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  apos: "'",
+  quot: '"',
+  nbsp: " ",
+  ndash: "\u2013",
+  mdash: "\u2014",
+};
+export function decodeEntities(text: string) {
+  return text.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (raw, key: string) => {
+    const name = key.toLowerCase();
+    if (!name.startsWith("#")) return Object.hasOwn(entities, name) ? entities[name] : raw;
+    const n = Number(name.slice(1).replace(/^x/, "0x"));
+    return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : raw;
+  });
+}
+
 const TRACKING_PARAM = /^(?:utm_.*|gclid|fbclid|mc_cid|mc_eid|ck_subscriber_id|igsh|igshid|ref|source|s|r)$/i;
 
 // Decode only the names. Re-encoding the rest can change signed URLs, repeated
 // parameters and fragments that contain a second query.
-export function stripTrackingParams(url: string): string {
+export function stripTrackingParams(url: string, extra?: ReadonlySet<string>): string {
   const query = url.indexOf("?");
   const hash = url.indexOf("#");
   if (query < 0 || (hash >= 0 && hash < query)) return url;
@@ -33,7 +52,7 @@ export function stripTrackingParams(url: string): string {
     }
     // A site search can use /?s=, and a tab's source filter selects content.
     if ((key === "s" && atRoot) || (key === "source" && hasTab)) return true;
-    return !TRACKING_PARAM.test(key);
+    return !TRACKING_PARAM.test(key) && !extra?.has(key.toLowerCase());
   });
   if (kept.length === fields.length) return url;
   const search = kept.join("&");

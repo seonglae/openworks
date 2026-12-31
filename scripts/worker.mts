@@ -23,7 +23,13 @@ import {
 } from "./actor.mts";
 import { embed, EMBED_MODEL } from "./embed.mts";
 import { buildMime, digestsDue, gwsSendArgs, type DigestPR } from "./digest.mts";
-import { connectConvexWatcher, createConvexClient, loadWorkerEnv, sourceReload } from "@openworks/node";
+import {
+  connectConvexWatcher,
+  createConvexClient,
+  loadWorkerEnv,
+  resolvePaperUrl,
+  sourceReload,
+} from "@openworks/node";
 
 import {
   brief,
@@ -1980,6 +1986,11 @@ const queues = createWorkerQueues({
   wake: wakeQueues,
   startChat: answerChat,
   startNotion: (task, controls) => writeNotionEdits(task, { run: CONVEX_RUN, key: SK }, controls),
+  resolvePaperUrl: (title, existingId) =>
+    resolvePaperUrl(title, existingId, {
+      mailto: process.env.OPENALEX_MAILTO,
+      apiKey: process.env.OPENALEX_API_KEY,
+    }),
   startPaperCard: async (paper, controls) => writePaperCard(paper, await getLanguageName(), controls),
   startTopicName: async (topic, controls) => writeTopicName(topic, await getLanguageName(), controls),
   startJob: (job, provider, signal) =>
@@ -1993,7 +2004,8 @@ const queues = createWorkerQueues({
       defer: () => queues.defer(job._id),
     }),
 });
-const { runWatch, pollJobs, pollStuck, pollChats, pollPaperCards, pollPaperNotion, pollTopicNames } = queues;
+const { runWatch, pollJobs, pollStuck, pollChats, pollPaperCards, pollPaperUrls, pollPaperNotion, pollTopicNames } =
+  queues;
 const { pollWorkflowSteps } = workflowWorker;
 
 type BibEntry = { type: string; key: string; fields: Record<string, string> };
@@ -2453,6 +2465,8 @@ async function sweep() {
   void runWatch(pollStuck);
   void runWatch(pollDigest);
   void runWatch(pollNewsletterIntake);
+  // A week passing does not trigger a subscription update.
+  void runWatch(pollPaperUrls);
 }
 
 console.log(`[worker] provider=${PROVIDER}, max ${MAX_WORKERS}, machine=${MACHINE_ID}`);
@@ -2507,6 +2521,7 @@ if (watcher.live) {
 if (announced) {
   void runWatch(pollStuck);
   void runWatch(pollNewsletterIntake);
+  void runWatch(pollPaperUrls);
 }
 setInterval(() => void sweep(), SWEEP_INTERVAL);
 

@@ -1767,6 +1767,16 @@ export function JobRow({
           )}
         </button>
         <div className="flex shrink-0 items-center text-ink-4">
+          {job.type === "paper" && job.url && rowText && job.contentStrippedAt === undefined && (
+            <button
+              onClick={() => onContentClick(job._id)}
+              className="inline-flex items-center p-2 hover:text-rust transition-colors"
+              title={t("viewPastedText")}
+              aria-label={t("viewPastedText")}
+            >
+              <FileText size={12} />
+            </button>
+          )}
           {onRetry && isTerminalJobStatus(job.status) && (
             <button
               onClick={() => onRetry(job._id)}

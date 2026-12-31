@@ -7,3 +7,4 @@ export * from "./order.ts";
 export * from "./date.ts";
 export * from "./imageSize.ts";
 export * from "./topics.ts";
+export * from "./paperUrls.ts";

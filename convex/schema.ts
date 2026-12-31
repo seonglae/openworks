@@ -393,10 +393,13 @@ export default defineSchema({
     // Stamp each kind when queued so retries cannot add it twice while other jobs run.
     recommendedNotifiedAt: v.optional(v.number()),
     suggestedNotifiedAt: v.optional(v.number()),
-    // Author resolution (paper jobs): stamped once OpenAlex has been consulted,
-    // whether or not it produced a match, so the sweep never retries forever.
+    // A completed search can have no match. Failed requests stay pending.
     authorsResolvedAt: v.optional(v.number()),
     openAlexId: v.optional(v.string()),
+    // A title match can be replaced when the title changes. Supplied links stay put.
+    paperUrlFromTitle: v.optional(v.boolean()),
+    paperUrlAttemptedAt: v.optional(v.number()),
+    paperUrlRetryAt: v.optional(v.number()),
     // Denormalized rollups of this job's `summaries` rows. The distribution
     // charts used to walk every job and run a per-job summaries query; that
     // N+1 cost ~7.5s on every cache miss and, because Convex ships a
@@ -413,6 +416,8 @@ export default defineSchema({
     .index("by_createdAt", ["createdAt"])
     .index("by_type_createdAt", ["type", "createdAt"])
     .index("by_topic", ["topicId", "archived", "provider", "createdAt"])
+    .index("by_paperUrlResolution", ["type", "url", "archived", "status", "paperUrlRetryAt"])
+    .index("by_authorResolution", ["type", "authorsResolvedAt", "createdAt"])
     .index("by_type_archived_createdAt", ["type", "archived", "createdAt"])
     .index("by_cardQueue", ["type", "archived", "status", "cardPending", "createdAt"])
     .index("by_archived_archivedAt", ["archived", "archivedAt"])

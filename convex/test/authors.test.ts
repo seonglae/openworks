@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
 import { auth, withConvex } from "./harness.setup";
@@ -192,6 +192,411 @@ describe("identifiers gathered for one paper", () => {
     const input = await t.query(internal.authors.resolveInputs, { jobId });
     expect(input?.urls).toEqual(["https://job/url"]);
     expect(input?.title).toBe("Attention Is All You Need");
+  });
+});
+
+describe("matching authors to a paper", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const title = "Seasonal Temperatures in Cities";
+  const neighbor = { id: "https://openalex.org/W10", title: "Seasonal Temperature in Cities" };
+  const found = {
+    id: "https://openalex.org/W20",
+    display_name: title,
+    authorships: [{ author: { id: "https://openalex.org/A3", display_name: "Ada" } }],
+  };
+  function lookup(...bodies: object[]) {
+    const request = vi.fn<typeof fetch>();
+    for (const body of bodies)
+      request.mockResolvedValueOnce(body instanceof Response ? body : new Response(JSON.stringify(body)));
+    vi.stubGlobal("fetch", request);
+    return request;
+  }
+
+  it.each(["rate limit", "server error", "network error", "invalid search", "incomplete record"])(
+    "keeps credits pending after a title change and an OpenAlex %s",
+    async (failure) => {
+      const t = withConvex();
+      const jobId = await seedJob(t, {
+        title: "Read later",
+        url: "https://doi.org/10.5678/cities",
+        openAlexId: "W20",
+        resolvedAt: 1,
+      });
+      await seedAuthor(t, jobId, { authorId: "A3" });
+      await t.mutation(api.jobs.updateTitle, { ...auth, jobId, title });
+      if (failure === "incomplete record") lookup({ id: found.id, title });
+      else if (failure === "invalid search") lookup(neighbor, neighbor, { error: "unavailable" });
+      else if (failure === "network error") lookup().mockRejectedValue(Error("offline"));
+      else lookup(new Response(null, { status: failure === "rate limit" ? 429 : 503 }));
+      await t.action(internal.authors.resolveJob, { jobId });
+      expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toMatchObject([{ jobId, authorId: "A3" }]);
+      expect(await t.query(internal.authors.jobsNeedingAuthors, { limit: 1 })).toMatchObject([
+        { _id: jobId, openAlexId: "W20" },
+      ]);
+      lookup(found);
+      expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+      expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 0 });
+    },
+  );
+
+  it("stops a rate-limited sweep without marking a newly corrected paper as resolved", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title, url: "", openAlexId: "W10", resolvedAt: 1 });
+    await seedAuthor(t, jobId, { authorId: "A1" });
+    await t.mutation(api.jobs.savePaperUrl, {
+      ...auth,
+      ...(await t.mutation(api.jobs.claimPaperUrl, auth))!,
+      url: "https://journal.example/cities",
+      openAlexId: "W20",
+    });
+    const request = lookup(new Response(null, { status: 429 }));
+    vi.useFakeTimers();
+    try {
+      await t.action(internal.authors.resolveSweep, {});
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+      expect(request).toHaveBeenCalledOnce();
+      expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 1 });
+      lookup(found);
+      await t.mutation(api.authors.startResolveSweep, auth);
+      await t.finishAllScheduledFunctions(vi.runAllTimers);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 0 });
+    expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toMatchObject([{ jobId, authorId: "A3" }]);
+  });
+
+  it("counts a missing identifier and an empty title search as a completed miss", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title, url: "https://doi.org/10.5678/missing" });
+    const request = lookup(new Response(null, { status: 404 }), { results: [] });
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(0);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 0 });
+  });
+
+  it.each(["incomplete work", "rejected query"])(
+    "skips one paper for this refresh after an OpenAlex error (%s)",
+    async (problem) => {
+      const t = withConvex();
+      const older = await seedJob(t, { title, url: "", createdAt: 1 });
+      const pending = await seedJob(t, { title: "Other work", url: "", createdAt: 2 });
+      await seedAuthor(t, pending, { authorId: "A5" });
+      const request = lookup(
+        problem === "incomplete work"
+          ? { results: [{ id: "W5", title: "Other work" }] }
+          : new Response(null, { status: 414 }),
+        { results: [found] },
+      );
+      vi.useFakeTimers();
+      try {
+        await t.action(internal.authors.resolveSweep, { batch: 1 });
+        await t.finishAllScheduledFunctions(vi.runAllTimers);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(await t.query(internal.authors.jobsNeedingAuthors, { limit: 2 })).toMatchObject([{ _id: pending }]);
+      expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toMatchObject([
+        { jobId: pending, authorId: "A5" },
+        { jobId: older, authorId: "A3" },
+      ]);
+    },
+  );
+
+  it("does not assign a work that differs by one letter", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title, url: "" });
+    lookup({ results: [neighbor] });
+    await t.action(internal.authors.resolveJob, { jobId });
+    expect((await t.run((ctx) => ctx.db.get(jobId)))?.openAlexId).toBeUndefined();
+  });
+
+  it("clears a rejected work and its authors when the corrected title has no match", async () => {
+    const t = withConvex();
+    const url = "https://journal.example/cities";
+    const jobId = await seedJob(t, { url, title: neighbor.title, openAlexId: "W10", resolvedAt: 1 });
+    await seedAuthor(t, jobId, { authorId: "A1" });
+    await t.mutation(api.jobs.updateTitle, { ...auth, jobId, title });
+    lookup(neighbor, { results: [neighbor] });
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(0);
+    const job = await t.run((ctx) => ctx.db.get(jobId));
+    expect(job).toMatchObject({ url, title, authorsResolvedAt: expect.any(Number) });
+    expect(job?.openAlexId).toBeUndefined();
+    expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toEqual([]);
+  });
+
+  it("recognises a DOI record with publisher markup in its title", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title: "Ice & CO₂", url: "https://doi.org/10.5678/ice" });
+    const request = lookup({ ...found, title: "<i>Ice</i> &amp; CO<sub>2</sub>" });
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+    expect(request).toHaveBeenCalledOnce();
+    expect(await t.run((ctx) => ctx.db.get(jobId))).toMatchObject({ openAlexId: "W20" });
+  });
+
+  it.each(["https://doi.org/10.5678/remote", "https://arxiv.org/abs/2504.12345"])(
+    "checks the title even for %s and falls back to a matching work",
+    async (url) => {
+      const t = withConvex();
+      const jobId = await seedJob(t, { title, url });
+      const request = lookup(neighbor, { results: [neighbor, found] });
+      expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect((await t.run((ctx) => ctx.db.get(jobId)))?.openAlexId).toBe("W20");
+      expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toMatchObject([{ jobId, authorId: "A3" }]);
+    },
+  );
+
+  it.each([
+    ["https://doi.org/10.5678/remote", "10.5678/remote"],
+    ["https://arxiv.org/abs/2504.12345", "10.48550/arXiv.2504.12345"],
+  ])("offers %s for author lookup when the agent supplies its first title", async (url, doi) => {
+    const t = withConvex();
+    const jobId = await t.mutation(api.jobs.create, { ...auth, type: "paper", url });
+    const request = lookup(found);
+    await t.action(internal.authors.resolveJob, { jobId });
+    expect(request).not.toHaveBeenCalled();
+    expect(await t.query(internal.authors.jobsNeedingAuthors, { limit: 1 })).toEqual([]);
+    await t.mutation(api.jobs.updateTitle, { ...auth, jobId, title });
+    expect(await t.query(internal.authors.jobsNeedingAuthors, { limit: 1 })).toMatchObject([{ _id: jobId }]);
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+    expect(String(request.mock.calls[0][0])).toContain("/works/doi:" + doi);
+    expect(await t.run((ctx) => ctx.db.get(jobId))).toMatchObject({ url, openAlexId: "W20" });
+    await t.mutation(api.jobs.updateTitle, { ...auth, jobId, title });
+    expect(await t.query(internal.authors.jobsNeedingAuthors, { limit: 1 })).toEqual([]);
+  });
+
+  it.each([
+    ["https://arxiv.org/abs/2504.12345", "도시의 여름이 더워진다"],
+    ["https://doi.org/10.5678/cities", "Read before Friday"],
+  ])("retries a missed author lookup when a label on %s is replaced by the paper title", async (url, label) => {
+    const t = withConvex();
+    const jobId = await t.mutation(api.jobs.create, { ...auth, type: "paper", url, title: label });
+    lookup(found, { results: [] }, found);
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(0);
+    expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 0 });
+    await t.mutation(api.jobs.updateTitle, { ...auth, jobId, title });
+    expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 1 });
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+    expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toMatchObject([{ jobId, authorId: "A3" }]);
+    await t.mutation(api.jobs.updateTitle, { ...auth, jobId, title: title.toUpperCase() });
+    expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 0 });
+  });
+
+  it("searches the full title even when the main title is short", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title: "霧: 山", url: "" });
+    const request = lookup({
+      results: [
+        { id: "W1", title: "霧: 海" },
+        { ...found, title: "霧: 山" },
+      ],
+    });
+    await t.action(internal.authors.resolveJob, { jobId });
+    const query = new URL(String(request.mock.calls[0][0])).searchParams;
+    expect(query.get("filter")).toBe("title.search:霧 山");
+    expect(query.get("per-page")).toBe("20");
+    expect((await t.run((ctx) => ctx.db.get(jobId)))?.openAlexId).toBe("W20");
+  });
+
+  it("ignores an empty author result that arrives after the first title", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    const input = await t.query(internal.authors.resolveInputs, { jobId });
+    await t.mutation(api.jobs.updateTitle, { ...auth, jobId, title });
+    await t.mutation(internal.authors.saveAuthors, { jobId, expected: input!.expected, authors: [] });
+    expect(await t.query(internal.authors.jobsNeedingAuthors, { limit: 1 })).toMatchObject([{ _id: jobId }]);
+  });
+
+  it("keeps the worker's corrected record when refreshing authors for an open access page", async () => {
+    const t = withConvex();
+    const title = "Echo: Learning X";
+    const jobId = await seedJob(t, { url: "", title, openAlexId: "W10", resolvedAt: 1 });
+    const attempt = (await t.mutation(api.jobs.claimPaperUrl, auth))!;
+    await t.mutation(api.jobs.savePaperUrl, {
+      ...auth,
+      ...attempt,
+      url: "https://journal.example/echo",
+      openAlexId: "W20",
+    });
+    const request = vi.fn<typeof fetch>(async (url) => {
+      const saved = new URL(String(url)).pathname === "/works/W20";
+      const data = saved ? { ...found, title } : { results: [{ id: "W10", title: "Echo" }] };
+      return new Response(JSON.stringify(data));
+    });
+    vi.stubGlobal("fetch", request);
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+    expect(await t.run((ctx) => ctx.db.get(jobId))).toMatchObject({ openAlexId: "W20" });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "forgets a wrong title match when its link is corrected (authors refreshed: %s)",
+    async (refreshed) => {
+      const t = withConvex();
+      const jobId = await seedJob(t, { title: "Echo", url: "" });
+      await t.mutation(api.jobs.savePaperUrl, {
+        ...auth,
+        ...(await t.mutation(api.jobs.claimPaperUrl, auth))!,
+        url: "https://journal.example/other",
+        openAlexId: "W10",
+      });
+      if (refreshed) {
+        await seedAuthor(t, jobId, { authorId: "A1" });
+        await t.run((ctx) => ctx.db.patch(jobId, { authorsResolvedAt: 1 }));
+        await t.action(internal.authors.recomputeStats, {});
+      }
+      const previous = await t.query(internal.authors.resolveInputs, { jobId });
+      const url = "https://doi.org/10.5678/echo";
+      await t.mutation(api.jobs.setUrl, { ...auth, jobId, url });
+      await t.mutation(internal.authors.saveAuthors, {
+        jobId,
+        expected: previous!.expected,
+        openAlexId: "W10",
+        authors: [{ authorId: "A1", name: "Other", position: "first", seq: 0, resolved: true }],
+      });
+      const job = await t.run((ctx) => ctx.db.get(jobId));
+      expect(job?.url).toBe(url);
+      expect(job?.paperUrlFromTitle).toBeUndefined();
+      expect(job?.openAlexId).toBeUndefined();
+      expect(job?.authorsResolvedAt).toBeUndefined();
+      expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toEqual([]);
+      expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 1 });
+      expect(await t.mutation(api.jobs.claimPaperUrl, auth)).toBeNull();
+
+      const request = lookup({ ...found, title: "Echo" });
+      vi.useFakeTimers();
+      try {
+        await t.mutation(api.authors.startResolveSweep, auth);
+        await t.finishAllScheduledFunctions(vi.runAllTimers);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(request).toHaveBeenCalledOnce();
+      expect(String(request.mock.calls[0][0])).toContain("/works/doi:10.5678/echo");
+      expect(await t.run((ctx) => ctx.db.get(jobId))).toMatchObject({ url, openAlexId: "W20" });
+      expect([...(await statsByAuthor(t)).keys()]).toEqual(["A3"]);
+    },
+  );
+
+  it("does not restore a rejected short match when the linked preprint is missing from OpenAlex", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title: "Echo: Learning X", url: "", openAlexId: "W20", resolvedAt: 1 });
+    await t.mutation(api.jobs.savePaperUrl, {
+      ...auth,
+      ...(await t.mutation(api.jobs.claimPaperUrl, auth))!,
+      url: "https://arxiv.org/abs/2504.12345",
+      openAlexId: null,
+    });
+    lookup(new Response(null, { status: 404 }), { results: [] }, { results: [{ ...found, title: "Echo" }] });
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(0);
+    expect((await t.run((ctx) => ctx.db.get(jobId)))?.openAlexId).toBeUndefined();
+    expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toEqual([]);
+  });
+
+  it.each(["https://doi.org/10.5678/echo", "https://journal.example/echo"])(
+    "does not restore a rejected subtitle when OpenAlex has no record for %s",
+    async (url) => {
+      const t = withConvex();
+      const jobId = await seedJob(t, { title: "Echo", url: "" });
+      await t.mutation(api.jobs.savePaperUrl, {
+        ...auth,
+        ...(await t.mutation(api.jobs.claimPaperUrl, auth))!,
+        url: "https://journal.example/other",
+        openAlexId: "W20",
+      });
+      await t.mutation(api.jobs.setUrl, { ...auth, jobId, url });
+      const search = { results: [{ ...found, title: "Echo: Something Else" }] };
+      if (url.startsWith("https://doi.org/")) lookup(new Response(null, { status: 404 }), search);
+      else lookup(search);
+      expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(0);
+      expect((await t.run((ctx) => ctx.db.get(jobId)))?.openAlexId).toBeUndefined();
+      expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toEqual([]);
+    },
+  );
+
+  it("accepts a missing subtitle on the preprint's own record, even for a versioned legacy ID", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title: "Echo: Learning X", url: "https://arxiv.org/abs/math.AG/0211001v3" });
+    const request = lookup({ ...found, title: "Echo" }, { results: [] }, { results: [] });
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+    expect(String(request.mock.calls[0][0])).toContain("/works/doi:10.48550/arXiv.math.AG/0211001");
+  });
+
+  it("ignores a title search that finishes after the worker finds the arXiv link", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title: "Echo: Learning X", url: "" });
+    const input = await t.query(internal.authors.resolveInputs, { jobId });
+    await t.mutation(api.jobs.savePaperUrl, {
+      ...auth,
+      ...(await t.mutation(api.jobs.claimPaperUrl, auth))!,
+      url: "https://arxiv.org/abs/2504.12345",
+      openAlexId: null,
+    });
+    await t.mutation(internal.authors.saveAuthors, {
+      jobId,
+      expected: input!.expected,
+      openAlexId: "W20",
+      authors: [],
+    });
+    expect((await t.run((ctx) => ctx.db.get(jobId)))?.openAlexId).toBeUndefined();
+    expect(await t.query(api.authors.resolveProgress, auth)).toMatchObject({ pending: 1 });
+  });
+
+  it("prefers a full title over a cited work that lists only the main title", async () => {
+    const t = withConvex();
+    const title = "Echo: Learning X";
+    const jobId = await seedJob(t, { title, url: "", content: "See doi:10.1234/example" });
+    lookup({ id: "W10", title: "Echo" }, { results: [{ ...found, title }] });
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+    expect(await t.run((ctx) => ctx.db.get(jobId))).toMatchObject({ openAlexId: "W20" });
+  });
+
+  it("uses the saved record without a subtitle if the full title search misses", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title: "Echo: Learning X", url: "", openAlexId: "W20" });
+    const request = lookup({ ...found, title: "Echo" }, { results: [] });
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(1);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("discards an author result if the worker corrected the OpenAlex match during lookup", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title, openAlexId: "W10" });
+    const input = await t.query(internal.authors.resolveInputs, { jobId });
+    await t.run((ctx) => ctx.db.patch(jobId, { openAlexId: "W20" }));
+    await t.mutation(internal.authors.saveAuthors, {
+      jobId,
+      expected: input!.expected,
+      openAlexId: "W10",
+      authors: [],
+    });
+    expect(await t.query(internal.authors.jobsNeedingAuthors, { limit: 1 })).toMatchObject([
+      { _id: jobId, openAlexId: "W20" },
+    ]);
+  });
+
+  it("does not credit the authors of a different paper in the same series", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { title: "Echo: Learning X", url: "https://openreview.net/forum?id=17" });
+    const series = { results: [{ ...found, title: "Echo: Other Work" }] };
+    const request = lookup(series, series);
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(0);
+    const queries = request.mock.calls.map(([url]) => new URL(String(url)).searchParams.get("filter"));
+    expect(queries).toEqual(["title.search:Echo Learning X", "title.search:Echo"]);
+    expect(await t.run((ctx) => ctx.db.query("paperAuthors").collect())).toEqual([]);
+    expect((await t.run((ctx) => ctx.db.get(jobId)))?.openAlexId).toBeUndefined();
+  });
+
+  it("does not follow a citation from pasted text without a title to verify it", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { url: "", content: "See doi:10.1234/example", openAlexId: "W10" });
+    const request = lookup(found);
+    expect(await t.action(internal.authors.resolveJob, { jobId })).toBe(0);
+    expect(request).not.toHaveBeenCalled();
+    expect((await t.run((ctx) => ctx.db.get(jobId)))?.openAlexId).toBe("W10");
   });
 });
 
