@@ -18,6 +18,7 @@ on:
         options:
           - none
           - testReadingListsAndDetails
+          - testUploads
           - testPlansAndResearch
           - testPRsAndInsights
           - testVocabularyDietAndUsage

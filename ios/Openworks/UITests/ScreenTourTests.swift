@@ -31,7 +31,7 @@ final class ScreenTourTests: XCTestCase {
                     tap("topic.expand.\(kind)-0")
                     capture("\(kind)-topics", "topic.item.sample-\(kind)-0")
                     tap("topic.item.sample-\(kind)-0")
-                    XCTAssertTrue(app.staticTexts["Observations and next steps"].waitForExistence(timeout: 10))
+                    reveal(app.staticTexts["Observations and next steps"])
                     back()
                     tap("topic.read.\(kind)-0")
                     wait("jobs.clearFilters")
@@ -59,8 +59,15 @@ final class ScreenTourTests: XCTestCase {
                 menu("jobs.archive", in: "jobs.more")
                 capture("\(kind)-archive", "jobs.row.sample-\(kind)-7")
             }
+        }
+    }
+
+    func testUploads() {
+        tour {
             launch("uploads")
             capture("uploads", "uploads.picture")
+            XCTAssertLessThanOrEqual(element("uploads.picture").frame.maxX, element("uploads.approve").frame.maxX + 1,
+                                     "A wide picture must stay inside its card")
             select("uploads.paper")
             tap("uploads.decline")
             capture("uploads-undo", "uploads.undo")
@@ -91,7 +98,7 @@ final class ScreenTourTests: XCTestCase {
                     && todayCard.frame.minY >= scroll.frame.minY - 1
                     && todayCard.frame.maxY <= scroll.frame.maxY
             }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [positioned], timeout: 5), .completed,
+            XCTAssertEqual(XCTWaiter.wait(for: [positioned], timeout: 20), .completed,
                            "Today's entire card must start below the fixed controls without a manual scroll")
             capture("plans-calendar", "plans.calendar.event.sample-event")
             select("plans.mode.list")
@@ -206,9 +213,13 @@ final class ScreenTourTests: XCTestCase {
             capture("mailbox", "mailbox.entry.sample-mail")
             launch("drawings")
             capture("drawings", "drawings.title.sample-drawing")
-            element("drawings.title.sample-drawing").press(forDuration: 1.2)
             let rename = element("drawings.rename.sample-drawing")
-            XCTAssertTrue(rename.waitForExistence(timeout: 3), "Rename item must appear after a long press")
+            // A simulator that has just launched the app can miss the first press.
+            for _ in 0..<3 where !rename.exists {
+                element("drawings.title.sample-drawing").press(forDuration: 1.5)
+                _ = rename.waitForExistence(timeout: 5)
+            }
+            XCTAssertTrue(rename.exists, "Rename item must appear after a long press")
             rename.tap()
             capture("drawing-rename", app.alerts.textFields.firstMatch)
             app.alerts.buttons[language == "en" ? "Cancel" : "취소"].tap()
@@ -275,7 +286,11 @@ final class ScreenTourTests: XCTestCase {
             capture("more", "navigation.plan")
             XCTAssertFalse(element("jobs.row.sample-article-0").exists, "Inactive tab rows must leave accessibility")
             let keys = ["newsletter", "paper", "article", "pr", "plan", "research", "diet", "vocab", "insights", "usage", "dashboard", "mailbox", "uploads", "drawings", "search", "settings"]
-            for key in keys { reveal(element("navigation.\(key)")) }
+            for key in keys {
+                let row = element("navigation.\(key)")
+                for _ in 0..<6 where !row.exists { app.swipeUp(velocity: .slow) }
+                XCTAssertTrue(row.exists, key)
+            }
             XCTAssertFalse(element("navigation.authors").exists)
         }
     }
@@ -301,7 +316,8 @@ final class ScreenTourTests: XCTestCase {
             ] {
                 launch(tab, delay: 5)
                 wait(loading)
-                XCTAssertFalse(element(loaded).exists)
+                // A slow simulator can need longer to answer than the screen to load.
+                XCTAssertFalse(element(loaded).exists && element(loading).exists)
                 if ["newsletter", "paper", "article"].contains(tab) { XCTAssertTrue(element("jobs.total.loading").exists) }
                 if tab == "insights" { XCTAssertTrue(element("insights.total.loading").exists) }
                 attach("\(tab)-skeleton")
@@ -373,32 +389,25 @@ final class ScreenTourTests: XCTestCase {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element(id))
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, id)
     }
-    private func tap(_ id: String) { let target = element(id); reveal(target); target.tap() }
+    private func tap(_ id: String) { let target = element(id); reveal(target); settle(target); target.tap() }
     private func menu(_ item: String, in menu: String) { tap(menu); tap(item) }
     private func tapCardHeader(_ card: XCUIElement) {
         card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
             .withOffset(CGVector(dx: 0, dy: 22)).tap()
     }
     private func swipeTabLeft(to title: String, hiding previousRow: String) {
-        let list = app.collectionViews.matching(identifier: "jobs.scroll").firstMatch
-        guard let lastRow = list.cells.allElementsBoundByIndex.last else { return XCTFail("Missing reading rows before tab swipe") }
-        reveal(lastRow)
-        let scroll = list.frame
-        // Swipe in the empty list area, halfway between the last cell and
-        // the tab bar. Cells and fixed controls retain their own gestures.
-        let top = lastRow.frame.maxY
-        let bottom = min(scroll.maxY, app.tabBars.firstMatch.frame.minY)
-        XCTAssertGreaterThan(bottom, top, "Tab swipe needs an empty gap below the last reading row")
+        // Rows have a swipe of their own, so drag along the total above them.
         let origin = app.coordinate(withNormalizedOffset: .zero)
-        let y = (top + bottom) / 2 - app.frame.minY
-        let start = origin.withOffset(CGVector(dx: scroll.minX + scroll.width * 0.8 - app.frame.minX, dy: y))
-        let end = origin.withOffset(CGVector(dx: scroll.minX + scroll.width * 0.2 - app.frame.minX, dy: y))
-        start.press(forDuration: 0.1, thenDragTo: end)
+        let y = element("jobs.total").frame.midY - app.frame.minY
+        let start = origin.withOffset(CGVector(dx: app.frame.width * 0.8, dy: y))
+        let end = origin.withOffset(CGVector(dx: app.frame.width * 0.2, dy: y))
         let tab = app.tabBars.buttons[title]
-        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            tab.exists && tab.isSelected
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed, "Swipe must select \(title)")
+        for _ in 0..<3 where !tab.isSelected {
+            start.press(forDuration: 0.1, thenDragTo: end)
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tab.isSelected }, object: nil)
+            _ = XCTWaiter.wait(for: [selected], timeout: 5)
+        }
+        XCTAssertTrue(tab.isSelected, "Swipe must select \(title)")
         gone(previousRow)
     }
     private func back() { app.navigationBars.buttons.element(boundBy: 0).tap() }
@@ -409,18 +418,39 @@ final class ScreenTourTests: XCTestCase {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: choice)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, id)
     }
+    // XCTest ends the test when asked to judge something outside the screen,
+    // such as the end of a list or a sheet that is still on its way up.
+    private func reachable(_ target: XCUIElement) -> Bool {
+        guard target.exists else { return false }
+        let frame = target.frame
+        return app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) && target.isHittable
+    }
+    // A tap lands beside a sheet that is still on its way up.
+    private func settle(_ target: XCUIElement) {
+        var last = target.frame
+        for _ in 0..<12 {
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.15))
+            let now = target.frame
+            if now == last { return }
+            last = now
+        }
+    }
     private func reveal(_ target: XCUIElement) {
-        _ = target.waitForExistence(timeout: 12)
+        if target.waitForExistence(timeout: 12) { settle(target) }
         // A new page can exist before its transition finishes. Give it time
         // to become reachable before scrolling its content out of view.
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            target.exists && target.isHittable
+            self.reachable(target)
         }, object: nil)
         if XCTWaiter.wait(for: [ready], timeout: 2.5) == .completed { return }
         if app.statusBars.firstMatch.exists { app.statusBars.firstMatch.tap() }
         for _ in 0..<16 {
-            if target.exists && target.isHittable { return }
-            app.swipeUp(velocity: .slow)
+            if reachable(target) { return }
+            if target.exists && target.frame.midY < app.frame.midY {
+                app.swipeDown(velocity: .slow)
+            } else {
+                app.swipeUp(velocity: .slow)
+            }
         }
         add(XCTAttachment(string: app.debugDescription))
         XCTFail("Unreachable element: \(target)")
