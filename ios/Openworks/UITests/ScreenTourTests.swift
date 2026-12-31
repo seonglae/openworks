@@ -418,12 +418,17 @@ final class ScreenTourTests: XCTestCase {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: choice)
         XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, id)
     }
-    // XCTest ends the test when asked to judge something outside the screen,
-    // such as the end of a list or a sheet that is still on its way up.
+    // XCTest ends the test when asked whether it can tap something hidden, such
+    // as a row past the end of the screen or behind the tab bar or keyboard.
     private func reachable(_ target: XCUIElement) -> Bool {
         guard target.exists else { return false }
-        let frame = target.frame
-        return app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) && target.isHittable
+        let point = CGPoint(x: target.frame.midX, y: target.frame.midY)
+        guard app.frame.contains(point) else { return false }
+        let tabs = app.tabBars.firstMatch
+        if tabs.exists, tabs.frame.contains(point), tabs.buttons.firstMatch.isHittable { return false }
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists, keyboard.frame.contains(point) { return false }
+        return target.isHittable
     }
     // A tap lands beside a sheet that is still on its way up.
     private func settle(_ target: XCUIElement) {
