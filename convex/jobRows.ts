@@ -16,6 +16,12 @@ export function byProvider<T extends DataModel["jobs"] | DataModel["insights"]>(
   return rows.filter((q) => q.or(...names.map((name) => q.eq<Value | undefined>(q.field("provider"), name))));
 }
 
+// Filter before pagination so a page of screenshots can't hide older articles.
+export function visibleJobs(rows: OrderedQuery<DataModel["jobs"]>, providers?: string[], includeAwaiting = false) {
+  const selected = byProvider(rows, providers);
+  return includeAwaiting ? selected : selected.filter((q) => q.neq(q.field("status"), "awaiting"));
+}
+
 // A caption can be as long as a paste. Only fetch it when the link opens.
 export function withoutCaption({ shareCaption, ...job }: Doc<"jobs">) {
   return { ...job, ...(shareCaption ? { hasShareCaption: true } : {}) };
@@ -28,14 +34,20 @@ export function withoutContent(row: Doc<"jobs">) {
 
 // Older active jobs can have no archive flag. Both the charts and their
 // selections need to see these rows while the counters are being initialized.
-export async function chartRows(ctx: QueryCtx, type: Doc<"jobs">["type"], archived = false, providers?: string[]) {
+export async function chartRows(
+  ctx: QueryCtx,
+  type: Doc<"jobs">["type"],
+  archived = false,
+  providers?: string[],
+  includeAwaiting = false,
+) {
   const rows: Doc<"jobs">[] = [];
   for (const flag of archived ? [true] : [false, undefined]) {
     const range = ctx.db
       .query("jobs")
       .withIndex("by_type_archived_createdAt", (q) => q.eq("type", type).eq("archived", flag))
       .order("desc");
-    rows.push(...(await byProvider(range, providers).collect()));
+    rows.push(...(await visibleJobs(range, providers, includeAwaiting).collect()));
   }
   return rows;
 }

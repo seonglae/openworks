@@ -31,6 +31,10 @@ function inWindow(t: number, w: Window) {
   return t >= w.since && t < w.until;
 }
 
+// Declined screenshots still count as archived, but neither they nor
+// undecided uploads have anything to read.
+const countsAsReading = (job: Doc<"jobs">) => job.status !== "awaiting";
+
 function createdIn(ctx: QueryCtx, { since, until }: Window) {
   return ctx.db
     .query("jobs")
@@ -67,10 +71,11 @@ export const countPage = query({
     const range = { since: args.prevSince, until: args.until };
     const rows = args.archived ? archivedIn(ctx, range) : createdIn(ctx, range);
     const page = await rows.paginate({ cursor: args.cursor, numItems: SCAN * 2, maximumBytesRead: 8_000_000 });
-    const current = page.page.filter((j) => (args.archived ? j.archivedAt! : j.createdAt) >= args.since);
+    const items = args.archived ? page.page : page.page.filter(countsAsReading);
+    const current = items.filter((j) => (args.archived ? j.archivedAt! : j.createdAt) >= args.since);
     return {
       ...counts(current),
-      prevTotal: page.page.length - current.length,
+      prevTotal: items.length - current.length,
       next: page.isDone ? null : page.continueCursor,
     };
   },
@@ -87,15 +92,17 @@ function snapshotBudget() {
   let truncated = false;
   async function read<T extends Record<string, Value>>(
     rows: AsyncIterable<T>,
-    { ceilingMiB = 15, limit = SCAN }: ReadLimits = {},
+    { ceilingMiB = 15, limit = SCAN, include }: ReadLimits & { include?: (row: T) => boolean } = {},
   ) {
     const ceiling = ceilingMiB * 1024 * 1024;
     const result: T[] = [];
     if (bytes >= ceiling) return { rows: result, capped: true };
     for await (const row of rows) {
       bytes += getDocumentSize(row);
-      const full = result.length === limit;
-      if (!full) result.push(row);
+      // A skipped upload costs bytes but shouldn't take a summary slot.
+      const keep = !include || include(row);
+      const full = keep && result.length === limit;
+      if (keep && !full) result.push(row);
       if (full || bytes >= ceiling) return { rows: result, capped: true, lastRead: row };
     }
     return { rows: result, capped: false };
@@ -135,7 +142,10 @@ export const snapshot = query({
 
     // ── Jobs in the window (papers, newsletters, articles) ────────────────
     const budget = snapshotBudget();
-    const { rows: jobs, capped: jobsCapped } = await budget.read(createdIn(ctx, w), { ceilingMiB: 4 });
+    const { rows: jobs, capped: jobsCapped } = await budget.read(createdIn(ctx, w), {
+      ceilingMiB: 4,
+      include: countsAsReading,
+    });
     const { byType, total, errored } = counts(jobs);
 
     // Keep the reported period out of both index ranges. Its rows would
@@ -147,11 +157,11 @@ export const snapshot = query({
         .query("jobs")
         .withIndex("by_createdAt", (q) => q.gte("createdAt", w.until))
         .order("desc"),
-      { ceilingMiB: 5 },
+      { ceilingMiB: 5, include: countsAsReading },
     );
     const earlier = await budget.read(
       createdIn(ctx, { since: Math.min(backlogStart, prev?.since ?? backlogStart), until: w.since }),
-      { ceilingMiB: 7 },
+      { ceilingMiB: 7, include: countsAsReading },
     );
     const prevTotal = prev ? earlier.rows.filter((j) => inWindow(j.createdAt, prev)).length : null;
     // The index runs newest first. Once we reach older recommendations,

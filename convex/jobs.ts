@@ -11,7 +11,7 @@ import {
   unclaimed,
   type ClaimOwners,
 } from "./lib/claimLease.ts";
-import { v, type Infer } from "convex/values";
+import { v, type Infer, type ObjectType } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { mutation, query, internalQuery, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -20,13 +20,13 @@ import { requireOwner } from "./auth";
 import { clearPaperAuthors } from "./authors";
 import { fanOutJobSummarized } from "./agentTriggers";
 import {
-  byProvider,
   chartRows,
   dateCounts,
   issueCounts,
   matchesDate,
   matchesScore,
   providersArg,
+  visibleJobs,
   withoutCaption,
   withoutContent,
 } from "./jobRows";
@@ -82,7 +82,7 @@ export async function createJob(
       .query("jobs")
       .withIndex("by_emailId", (q) => q.eq("emailId", args.emailId))
       .first();
-    if (existing) return { jobId: existing._id, imageId: existing.imageId };
+    if (existing) return { jobId: existing._id, imageId: existing.imageId, created: false };
   }
   // Keep imageId = first attachment for the single-image worker path / old UI.
   const imageIds = args.imageIds && args.imageIds.length > 0 ? args.imageIds : undefined;
@@ -103,12 +103,71 @@ export async function createJob(
   });
   if (args.status)
     await fanOutJobSummarized(ctx, { _id: jobId, type: args.type, title: args.title, url: args.url }, args.status);
-  return { jobId, imageId: firstImage };
+  return { jobId, imageId: firstImage, created: true };
 }
 
 export const create = mutation({
   args: createArgs,
   handler: async (ctx, args) => (await createJob(ctx, args)).jobId,
+});
+
+export const awaiting = query({
+  args: { serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    const uploads = await ctx.db
+      .query("jobs")
+      .withIndex("by_status_archived_createdAt", (q) => q.eq("status", "awaiting").eq("archived", false))
+      .order("desc")
+      .collect();
+    // The phone can paint the cards without making a request for each picture.
+    return Promise.all(
+      uploads.map(async ({ content, shareCaption, ...job }) => {
+        const image = job.imageId ?? job.imageIds?.[0];
+        return { ...job, imageUrl: image ? await ctx.storage.getUrl(image) : null };
+      }),
+    );
+  },
+});
+
+export const decideIntake = mutation({
+  args: {
+    jobId: v.id("jobs"),
+    approve: v.boolean(),
+    type: v.optional(v.union(v.literal("article"), v.literal("paper"))),
+    serviceKey: v.optional(v.string()),
+  },
+  handler: async (ctx, { jobId, approve, type, serviceKey }) => {
+    await requireOwner(ctx, serviceKey);
+    const job = await ctx.db.get(jobId);
+    // A stale card on another screen must not reverse the first decision.
+    if (!job || job.status !== "awaiting" || job.archived) return null;
+    if (approve) {
+      await patchJob(ctx, job, { type: type ?? "article", status: "pending" });
+      return "queued";
+    }
+    // Keep the deduplication key and the picture. Unarchiving restores review.
+    await patchJob(ctx, job, { archived: true, archivedAt: Date.now() });
+    return "declined";
+  },
+});
+
+async function deleteUpload(ctx: MutationCtx, job: Doc<"jobs">) {
+  const images = new Set(job.imageIds);
+  if (job.imageId) images.add(job.imageId);
+  for (const image of images) await ctx.storage.delete(image);
+  await removeCounted(ctx, job._id);
+}
+
+export const discardIntake = mutation({
+  args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, { jobId, serviceKey }) => {
+    await requireOwner(ctx, serviceKey);
+    const job = await ctx.db.get(jobId);
+    if (!job || job.status !== "awaiting" || job.archived) return null;
+    await deleteUpload(ctx, job);
+    return "deleted";
+  },
 });
 
 // Clipboard image upload for paper/article submissions: UI requests an
@@ -533,7 +592,7 @@ export const updateStatus = mutation({
     const job = await ctx.db.get(args.jobId);
     // The worker reports a status after its spawn exits, by which time the user
     // may have deleted the row from the UI. Same contract as recordAttemptResult.
-    if (!job) return;
+    if (!job || job.status === "awaiting" || args.status === "awaiting") return;
     // An older worker may still try to requeue long-running jobs by age.
     if (args.status === "pending" && args.serviceKey !== undefined && job.claimedBy && !args.machineId) return;
     if (
@@ -649,6 +708,14 @@ export const listNeedingTldr = query({
   },
 });
 
+// A tab left open during an update may have no label for "awaiting".
+// Let clients opt in once they can display the review controls.
+const readArgs = {
+  includeAwaiting: v.optional(v.boolean()),
+  serviceKey: v.optional(v.string()),
+};
+const listArgs = { ...readArgs, type: v.optional(v.string()), archived: v.optional(v.boolean()) };
+
 // Smallest candidate window any call gets, and the default page size, so a
 // caller asking for 2 rows still looks at as many candidates as the UI does.
 const MIN_CANDIDATE_WINDOW = 50;
@@ -682,8 +749,8 @@ async function takeJobHits(ranges: AsyncIterable<Doc<"jobs">>[], limit: number) 
 // directly. Returns only job docs; no summary/chat bodies cross the wire.
 export const searchWithContent = query({
   args: {
+    ...listArgs,
     type: v.string(),
-    archived: v.optional(v.boolean()),
     query: v.string(),
     providers: providersArg,
     limit: v.optional(v.number()),
@@ -691,7 +758,6 @@ export const searchWithContent = query({
     // by_content_text search index. Off by default — title/summary/chat is
     // usually enough and content blobs can be very large.
     includeContent: v.optional(v.boolean()),
-    serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
@@ -781,6 +847,7 @@ export const searchWithContent = query({
     }
 
     return [...found.values()]
+      .filter((job) => args.includeAwaiting || job.status !== "awaiting")
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, cap)
       .map(withoutContent);
@@ -819,12 +886,13 @@ export const getLatest = query({
 export const getById = query({
   // Accept a raw string (not v.id) so a malformed ?item= from the URL returns
   // null instead of throwing an ArgumentValidationError that would crash the UI.
-  args: { jobId: v.string(), serviceKey: v.optional(v.string()) },
+  args: { jobId: v.string(), ...readArgs },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const id = ctx.db.normalizeId("jobs", args.jobId);
     if (!id) return null;
     const job = await ctx.db.get(id);
+    if (job?.status === "awaiting" && !args.includeAwaiting) return null;
     if (job?.notionConnectorId && job.notionConnectorId !== (await connectedNotion(ctx))?._id)
       return { ...job, ...clearNotion };
     return job;
@@ -833,15 +901,10 @@ export const getById = query({
 
 // Both axes need the same snapshot when an item is added or archived.
 export const jobDateStats = query({
-  args: {
-    type: v.string(),
-    archived: v.optional(v.boolean()),
-    providers: providersArg,
-    serviceKey: v.optional(v.string()),
-  },
+  args: { ...listArgs, type: v.string(), providers: providersArg },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const all = await chartRows(ctx, asJobType(args.type), args.archived, args.providers);
+    const all = await chartRows(ctx, asJobType(args.type), args.archived, args.providers, args.includeAwaiting);
     return dateCounts(all);
   },
 });
@@ -849,17 +912,16 @@ export const jobDateStats = query({
 // A chart selection returns the whole matching set in creation order.
 export const listByDate = query({
   args: {
+    ...listArgs,
     type: v.string(),
-    archived: v.optional(v.boolean()),
     basis: v.optional(v.string()),
     dateKey: v.optional(v.string()),
     source: v.optional(v.string()),
     providers: providersArg,
-    serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const all = await chartRows(ctx, asJobType(args.type), args.archived, args.providers);
+    const all = await chartRows(ctx, asJobType(args.type), args.archived, args.providers, args.includeAwaiting);
     return all
       .filter((job) => matchesDate(job, args))
       .sort((a, b) => b.createdAt - a.createdAt)
@@ -918,15 +980,9 @@ export const listPaperRefs = query({
   },
 });
 
-const listArgs = {
-  type: v.optional(v.string()),
-  archived: v.optional(v.boolean()),
-  serviceKey: v.optional(v.string()),
-};
-
 async function listStream(
   ctx: QueryCtx,
-  { type = "newsletter", archived, providers }: { type?: string; archived?: boolean; providers?: string[] },
+  { type = "newsletter", archived, providers, includeAwaiting }: ObjectType<typeof listArgs> & { providers?: string[] },
 ) {
   // Until old rows have been assigned an archive flag, the creation index
   // is the only one that can interleave both active ranges in cursor order.
@@ -941,7 +997,7 @@ async function listStream(
         .withIndex("by_type_createdAt", (q) => q.eq("type", asJobType(type)))
         .order("desc")
         .filter((q) => q.neq(q.field("archived"), true));
-      return byProvider(active, providers);
+      return visibleJobs(active, providers, includeAwaiting);
     }
   }
   // Restoring a job puts it back at its original creation date. In the
@@ -953,7 +1009,7 @@ async function listStream(
     : ctx.db
         .query("jobs")
         .withIndex("by_type_archived_createdAt", (q) => q.eq("type", asJobType(type)).eq("archived", false));
-  return byProvider(rows.order("desc"), providers);
+  return visibleJobs(rows.order("desc"), providers, includeAwaiting);
 }
 
 export const list = query({
@@ -976,9 +1032,9 @@ export const listOffset = query({
   },
 });
 
-function jobCounts(ctx: QueryCtx, { type = "newsletter", archived }: { type?: string; archived?: boolean }) {
+function jobCounts(ctx: QueryCtx, { type = "newsletter", archived, includeAwaiting }: ObjectType<typeof listArgs>) {
   const kind = JOB_TYPES.find((key) => key === type);
-  return kind ? readCounts(ctx, kind, archived) : { total: 0, providers: {} };
+  return kind ? readCounts(ctx, kind, { archived, includeAwaiting }) : { total: 0, providers: {} };
 }
 
 export const providerCounts = query({
@@ -1018,12 +1074,17 @@ export const retry = mutation({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if ((await ctx.db.get(args.jobId))?.status === "awaiting") return;
     await clearJobOutput(ctx, args.jobId);
     await ctx.db.patch(args.jobId, { status: "pending", ...resetJobFields, ...resetPaperUrlLookup });
     await syncSummaryAggregates(ctx, args.jobId);
     await flushIfReady(ctx);
   },
 });
+
+// A bulk retry must leave both active claims and undecided uploads alone.
+const canRequeue = (status: Doc<"jobs">["status"]) =>
+  status === "pending" || (status !== "awaiting" && isTerminalJobStatus(status));
 
 // One-shot bulk retry for paper jobs whose URL is arxiv/alphaxiv and whose
 // stored content is empty — those were summarized through the old WebFetch
@@ -1041,11 +1102,7 @@ export const retryArxivPapersWithoutContent = mutation({
     let reset = 0;
     for (const j of candidates) {
       if (!j.url || !arxivRe.test(j.url)) continue;
-      // A row that is neither terminal nor still queued has already been
-      // claimed by a worker; resetting it to pending would let a second worker
-      // start the same job. `pending` stays eligible because nothing is running
-      // on it yet and it still needs the stale-summary / tldr cleanup below.
-      if (j.status !== "pending" && !isTerminalJobStatus(j.status)) continue;
+      if (!canRequeue(j.status)) continue;
       if (typeof j.content === "string" && j.content.length > 200) continue;
       await clearJobOutput(ctx, j._id);
       await ctx.db.patch(j._id, { status: "pending", ...resetJobFields, tldr: undefined, tldrPending: false });
@@ -1118,10 +1175,7 @@ export const retryPaperJobsWithoutScores = mutation({
       .collect();
     let marked = 0;
     for (const j of candidates) {
-      // Same reason as retryArxivPapersWithoutContent: a claimed job must not
-      // be flipped back to pending under a running worker. Still-queued
-      // (`pending`) rows are left eligible so the sweep's reach is unchanged.
-      if (j.status !== "pending" && !isTerminalJobStatus(j.status)) continue;
+      if (!canRequeue(j.status)) continue;
       if (typeof j.content !== "string" || j.content.length < 200) continue; // need full content to rescore
       const sums = await ctx.db
         .query("summaries")
@@ -1217,6 +1271,7 @@ export const updateType = mutation({
     await requireOwner(ctx, args.serviceKey);
     const job = await ctx.db.get(args.jobId);
     if (!job) throw new Error("Job not found");
+    if (job.status === "awaiting") return;
     if (job.type !== args.type) {
       await detachJob(ctx, job);
       if (args.type === "paper" || args.type === "article")
@@ -1256,6 +1311,8 @@ export const remove = mutation({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    const upload = await ctx.db.get(args.jobId);
+    if (upload?.status === "awaiting") return deleteUpload(ctx, upload);
     await clearJobOutput(ctx, args.jobId);
     const job = await ctx.db.get(args.jobId);
     if (job) await detachJob(ctx, job);

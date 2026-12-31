@@ -82,6 +82,7 @@ enum UIText {
             "pr": ("PR", "PRs"), "plan": ("계획", "Plans"), "research": ("연구", "Research"), "diet": ("식단", "Diet"),
             "vocab": ("단어", "Vocab"), "insights": ("인사이트", "Insights"), 
             "usage": ("사용량", "Usage"), "search": ("검색", "Search"), "settings": ("설정", "Settings"),
+            "uploads": ("업로드", "Uploads"),
             "dashboard": ("대시보드", "Dashboard"), "authors": ("저자", "Authors"), "mailbox": ("메일함", "Mailbox"), "drawings": ("그림", "Drawings"),
         ]
         return names[key].map { t($0.0, $0.1) } ?? key

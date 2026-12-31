@@ -165,6 +165,7 @@ export const addBatch = mutation({
     await requireOwner(ctx, args.serviceKey);
     const job = await ctx.db.get(args.jobId);
     if (!job) throw new Error(`job ${args.jobId} no longer exists`);
+    if (job.status === "awaiting") throw new Error("Screenshot needs review");
     const output = await connectedNotion(ctx);
     const count = output ? (await saveEdits(ctx, job, args.suggestions, output)).count : 0;
     // Browser automation can supply some or all of a newsletter's edits.

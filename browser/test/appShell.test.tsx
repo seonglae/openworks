@@ -43,6 +43,7 @@ beforeEach(() => {
   convex.queries.clear();
   convex.args.clear();
   convex.listPRs.mockClear();
+  convex.mutate.mockReset().mockResolvedValue(undefined);
   convex.queries.set("drawings:list", []);
   convex.queries.set("flow:counts", { total: 0, counts: {}, providers: {} });
   convex.queries.set("jobs:newsletterStats", { count: 0, done: 0, elements: 0, byDate: [], bySource: {} });
@@ -278,6 +279,86 @@ describe("reading by topic", () => {
 describe("app shell", () => {
   const issue = { _id: "j1", type: "newsletter", title: "Chosen issue", status: "suggested", createdAt: 1 };
 
+  it("opens the notified screenshot once, hides it immediately and waits for decline before undo", async () => {
+    const shot = { _id: "j1", type: "article", status: "awaiting", imageId: "image", createdAt: 1 };
+    window.history.replaceState(null, "", "/?item=j1");
+    convex.queries.set("jobs:getById", shot);
+    convex.queries.set("jobs:list", [shot]);
+    convex.queries.set("jobs:imageUrls", ["https://example.test/capture.png"]);
+    let finish!: () => void;
+    convex.mutate.mockClear().mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve("declined");
+      }),
+    );
+    const view = render(<App />);
+    expect(convex.args.get("jobs:getById")).toEqual({ jobId: "j1", includeAwaiting: true });
+    expect(screen.getAllByRole("img", { name: "Screenshot" })).toHaveLength(1);
+    fireEvent.keyDown(document, { key: "e" });
+    expect(convex.mutate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(convex.mutate).toHaveBeenCalledExactlyOnceWith({ jobId: "j1", approve: false });
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(convex.mutate).toHaveBeenCalledTimes(1);
+    convex.queries.set("jobs:list", []);
+    convex.queries.set("jobs:getById", { ...shot, archived: true });
+    view.rerender(<App />);
+    await act(async () => finish());
+    expect(convex.mutate).toHaveBeenLastCalledWith({ jobId: "j1" });
+    expect(window.location.search).not.toContain("item=j1");
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("requests declined screenshots in the article archive and its date filter", () => {
+    window.history.replaceState(null, "", "/?tab=article&arch=1&date=2026-06-01");
+    const shot = { _id: "j1", type: "article", status: "awaiting", archived: true, createdAt: Date.UTC(2026, 5, 1) };
+    convex.queries.set("jobs:listByDate", [shot]);
+    convex.queries.set("jobs:list", [shot]);
+    convex.queries.set("flow:counts", { total: 1, providers: {} });
+    render(<App />);
+    const list = { type: "article", archived: true, includeAwaiting: true };
+    expect(convex.args.get("jobs:list")).toBe("skip");
+    expect(convex.args.get("jobs:jobDateStats")).toMatchObject(list);
+    expect(convex.args.get("jobs:listByDate")).toMatchObject({ ...list, dateKey: "2026-06-01" });
+    expect(screen.getByRole("button", { name: "Unarchive" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Clear chart filter" }));
+    expect(convex.args.get("jobs:list")).toEqual(list);
+    expect(convex.args.get("flow:counts")).toEqual({ kind: "article", archived: true, includeAwaiting: true });
+    expect(screen.getByTestId("jobs.total")).toHaveTextContent("Archived · 1");
+    expect(screen.getByRole("button", { name: "Unarchive" })).toBeVisible();
+  });
+
+  it("keeps the archive shortcut for the open article beside a waiting screenshot", () => {
+    window.history.replaceState(null, "", "/?tab=article&item=j1");
+    const article = { ...issue, type: "article" };
+    convex.queries.set("jobs:getById", article);
+    convex.queries.set("jobs:list", [
+      { _id: "j2", type: "article", status: "awaiting", imageId: "image", createdAt: 2 },
+      article,
+    ]);
+    render(<App />);
+    fireEvent.keyDown(document, { key: "e" });
+    expect(convex.mutate).toHaveBeenCalledExactlyOnceWith({ jobId: "j1", afterReview: false });
+    expect(window.location.search).not.toContain("item=");
+    expect(screen.getByRole("button", { name: "Decline" })).toBeVisible();
+  });
+
+  it("brings the card back when a decline fails without offering a false undo", async () => {
+    window.history.replaceState(null, "", "/?tab=article");
+    convex.queries.set("jobs:list", [
+      { _id: "j1", type: "article", status: "awaiting", imageId: "image", createdAt: 1 },
+    ]);
+    convex.mutate.mockRejectedValueOnce(new Error("offline"));
+    render(<App />);
+    expect(convex.args.get("jobs:list")).toEqual({ type: "article", archived: false, includeAwaiting: true });
+    expect(convex.args.get("flow:counts")).toEqual({ kind: "article", archived: false, includeAwaiting: true });
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not save your decision.");
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
   it("adds and removes newsletter senders under Gmail in Settings", async () => {
     const settings = { tabs: [], onboarding: { doneAt: 1 } };
     convex.queries.set("settings:get", settings);
@@ -387,7 +468,7 @@ describe("app shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear chart filter" }));
     expect(convex.args.get("jobs:list")).toMatchObject({ providers: ["claude"] });
     fireEvent.click(screen.getByRole("button", { name: "Show every agent" }));
-    expect(convex.args.get("jobs:list")).toEqual({ type: "article", archived: false });
+    expect(convex.args.get("jobs:list")).toEqual({ type: "article", archived: false, includeAwaiting: true });
     expect(window.location.search).toBe("?tab=article");
   });
 

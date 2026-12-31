@@ -93,6 +93,17 @@ struct JobDetailView: View {
     @State private var zoomed: ZoomTarget?
 
     var body: some View {
+        Group {
+            if model.job?["status"] as? String == "awaiting", model.job?["archived"] as? Bool != true {
+                UploadsView(startingAt: jobId)
+            } else {
+                detail
+            }
+        }
+        .task(id: jobId) { await model.load(jobId: jobId) }
+    }
+
+    private var detail: some View {
         List {
             LiquidRefreshHeader()
             if let error = model.error {
@@ -116,9 +127,6 @@ struct JobDetailView: View {
         .liquidRefreshable { await model.load(jobId: jobId) }
         .navigationTitle(UIText.t("요약", "Summary"))
         .inlineNavigationTitle()
-        .task(id: jobId) {
-            await model.load(jobId: jobId)
-        }
     }
 
     private var sourceSection: some View {

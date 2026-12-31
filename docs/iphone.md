@@ -98,7 +98,9 @@ images at a time.
 Review the type below each item. Openworks suggests **Paper** for links
 to research sites such as arXiv, **Article** for other links, **Insight**
 for plain text and **Screenshot** for images. Tap a type to change it.
-You can also choose **Newsletter**. Screenshots appear in **Articles**.
+You can also choose **Newsletter**. Images sent as **Screenshot** appear
+in **Articles** and wait for [your approval](#review-a-screenshot).
+Choose **Article**, **Paper** or **Newsletter** to queue an image right away.
 For an image sent as an insight, the worker reads the text into **Insights**.
 Blank lines in a text insight start new entries.
 
@@ -127,7 +129,7 @@ again to correct the saved address or secret.
 
 [Feed](/docs/feed/#on-the-phone) is the default when enabled. The first four
 visible lists in the phone's order have their own tabs. **More** lists all
-visible tabs plus **Dashboard**, **Mailbox**, **Drawings**, **Search** and
+visible tabs plus **Dashboard**, **Mailbox**, **Uploads**, **Drawings**, **Search** and
 **Settings**.
 
 Closing a window or cancelling a request shows no error. If switching
@@ -215,6 +217,9 @@ out of 10, or when an item has [suggested Notion edits](/docs/intake/#suggested-
 to review. Tap a single notice to open the item. Pending edits appear
 at the top.
 
+You also get one **Screenshot waiting** alert for each new screenshot that
+needs review, as soon as it arrives. Tap it to see that picture first.
+
 Openworks holds these notices while agents write summaries, suggest edits
 or work on [pull request fixes](/docs/pull-requests/#run-a-fix). You get
 one notification when the last of these jobs ends or when 20 notices
@@ -243,11 +248,36 @@ Send an HTTPS POST to `/screenshot` on the deployment's `.convex.site`
 address. Send the raw image bytes with the image's `Content-Type` and
 `Authorization: Bearer <ingest secret>`. Use a different `X-Screenshot-Id`
 for each image. If the upload times out, retry with the same ID. Openworks
-returns the original job ID and keeps only the first image. The screenshot
-counts once in **Articles**.
+returns the original job ID and keeps only the first image. A retry with
+the same ID does not add another item or send another alert.
 
-The response contains `jobId`. Look for the new item in **Articles**.
-To choose a different list, send `X-Openworks-Kind` with `paper` or
+The response contains `jobId`. Leave out `X-Openworks-Kind` or set it
+to `screenshot` to review the picture before an agent reads it.
+To queue it right away, set `X-Openworks-Kind` to `article`, `paper` or
 `newsletter`. Use `insight` to get an `insightId` instead.
+
 For HTTP 503 check both the ingest secret and service key on Convex.
 For 401 check the bearer header. For 400 check the type and image data.
+
+## Review a screenshot
+
+Open **More**, then **Uploads** to see
+screenshots waiting for you, newest first. Pull down to refresh. Tap the
+picture for a closer look. The agent waits until you approve it.
+
+Choose **Article** or **Paper**, then tap **Approve** or swipe right on
+the picture. Follow the job in **Articles** or **Papers**. To skip a
+picture, tap **Decline** or swipe left. Tap **Undo** to bring it back.
+Later, open the **Articles** menu, choose **Archive** and swipe left on
+the row to **Unarchive** it. It returns to **Uploads** for review.
+
+To remove a waiting screenshot permanently, tap **Delete** and confirm.
+This deletes the Openworks copy only. Sending the same ID again after
+deletion creates a new job. Retrying a declined upload leaves it archived.
+You can also [review screenshots on the web](/docs/intake/#review-phone-screenshots).
+
+If **Uploads** is missing or an alert opens **Item not found**, update
+[Convex](/docs/deploy/) first. Run `xcodegen generate` in `ios/Openworks`,
+then [rebuild and reinstall the app](#build-it). Until then, the phone
+leaves waiting and declined screenshots out of the lists and totals.
+Use **Article** on the web to review screenshots.

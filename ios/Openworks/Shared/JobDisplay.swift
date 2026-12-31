@@ -6,7 +6,9 @@ func jobHeadline(_ job: [String: Any]) -> String {
             return value
         }
     }
-    if (job["emailId"] as? String)?.hasPrefix("screenshot:") == true { return UIText.t("스크린샷", "Screenshot") }
+    if job["status"] as? String == "awaiting" || (job["emailId"] as? String)?.hasPrefix("screenshot:") == true {
+        return UIText.t("스크린샷", "Screenshot")
+    }
     if job["imageId"] != nil || job["imageIds"] != nil { return UIText.t("이미지", "Image") }
     return UIText.t("제목 없음", "Untitled")
 }

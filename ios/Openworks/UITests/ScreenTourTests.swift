@@ -59,6 +59,20 @@ final class ScreenTourTests: XCTestCase {
                 menu("jobs.archive", in: "jobs.more")
                 capture("\(kind)-archive", "jobs.row.sample-\(kind)-7")
             }
+            launch("uploads")
+            capture("uploads", "uploads.picture")
+            select("uploads.paper")
+            tap("uploads.decline")
+            capture("uploads-undo", "uploads.undo")
+            XCTAssertTrue(element("uploads.article").isSelected)
+            tap("uploads.undo")
+            gone("uploads.undo")
+            select("uploads.paper")
+            tap("uploads.approve")
+            let nextUpload = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: element("uploads.article"))
+            XCTAssertEqual(XCTWaiter.wait(for: [nextUpload], timeout: 5), .completed)
+            tap("uploads.decline")
+            wait("load.empty")
         }
     }
 
@@ -260,7 +274,7 @@ final class ScreenTourTests: XCTestCase {
             app.tabBars.buttons[language == "en" ? "More" : "더 보기"].tap()
             capture("more", "navigation.plan")
             XCTAssertFalse(element("jobs.row.sample-article-0").exists, "Inactive tab rows must leave accessibility")
-            let keys = ["newsletter", "paper", "article", "pr", "plan", "research", "diet", "vocab", "insights", "usage", "dashboard", "mailbox", "drawings", "search", "settings"]
+            let keys = ["newsletter", "paper", "article", "pr", "plan", "research", "diet", "vocab", "insights", "usage", "dashboard", "mailbox", "uploads", "drawings", "search", "settings"]
             for key in keys { reveal(element("navigation.\(key)")) }
             XCTAssertFalse(element("navigation.authors").exists)
         }
@@ -282,6 +296,7 @@ final class ScreenTourTests: XCTestCase {
                 ("usage", "usage.loading", "usage.tab.paper"),
                 ("authors", "authors.loading", "authors.row.sample-author"),
                 ("mailbox", "mailbox.loading", "mailbox.entry.sample-mail"),
+                ("uploads", "uploads.loading", "uploads.picture"),
                 ("dashboard", "dashboard.loading", "dashboard.loaded")
             ] {
                 launch(tab, delay: 5)

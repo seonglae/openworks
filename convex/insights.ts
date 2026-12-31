@@ -219,7 +219,7 @@ export const statusCounts = query({
   args: { providers: providersArg, serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const tally = await readCounts(ctx, "insight", false, args.providers);
+    const tally = await readCounts(ctx, "insight", args);
     return { ...tally, approx: false };
   },
 });

@@ -106,7 +106,7 @@ struct ConvexHTTP {
     }
 
     static func listJobs(type: String, archived: Bool, skip: Int, limit: Int) async throws -> [[String: Any]] {
-        let args: [String: Any] = ["type": type, "archived": archived, "skip": skip, "limit": limit]
+        let args: [String: Any] = ["type": type, "archived": archived, "skip": skip, "limit": limit, "includeAwaiting": true]
         let value = try await query("jobs:listOffset", args: args)
         guard let value = value as? [[String: Any]] else { throw ConvexError.shape }
         return value
@@ -114,7 +114,7 @@ struct ConvexHTTP {
 
     static func search(type: String, archived: Bool, query text: String) async throws -> [[String: Any]] {
         let value = try await query("jobs:searchWithContent", args: [
-            "type": type, "archived": archived, "query": text, "limit": 60,
+            "type": type, "archived": archived, "query": text, "limit": 60, "includeAwaiting": true,
         ])
         guard let value = value as? [[String: Any]] else { throw ConvexError.shape }
         return value
@@ -139,7 +139,7 @@ struct ConvexHTTP {
     }
 
     static func job(id: String) async throws -> [String: Any]? {
-        let value = try await query("jobs:getById", args: ["jobId": id])
+        let value = try await query("jobs:getById", args: ["jobId": id, "includeAwaiting": true])
         if value is NSNull { return nil }
         guard let value = value as? [String: Any] else { throw ConvexError.shape }
         return value

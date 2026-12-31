@@ -11,6 +11,7 @@ export const send = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if ((await ctx.db.get(args.jobId))?.status === "awaiting") throw new Error("Screenshot needs review");
     await ctx.db.insert("chats", {
       jobId: args.jobId,
       role: "user",

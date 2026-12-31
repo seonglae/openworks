@@ -142,7 +142,7 @@ final class JobsModel: ObservableObject {
         guard !filtered else { return }
         countError = false
         do {
-            let args: [String: Any] = ["kind": type, "archived": archived]
+            let args: [String: Any] = ["kind": type, "archived": archived, "includeAwaiting": true]
             guard let tally = try await ConvexHTTP.query("flow:counts", args: args) as? [String: Any],
                   let value = tally["total"] as? NSNumber else { throw ConvexError.shape }
             if current == countGeneration, !Task.isCancelled { total = value.intValue }
@@ -258,14 +258,14 @@ struct JobsTabView: View {
                                     Task { await model.unarchive(id: id) }
                                 } label: { Label(UIText.t("보관 해제", "Unarchive"), systemImage: "tray.and.arrow.up") }
                                 .tint(.indigo)
-                            } else {
+                            } else if job["status"] as? String != "awaiting" {
                                 Button(role: .destructive) {
                                     Task { await model.archive(id: id) }
                                 } label: { Label(UIText.t("보관", "Archive"), systemImage: "archivebox") }
                             }
                         }
                         .contextMenu {
-                            ForEach(promotableTypes.filter { $0 != model.type }, id: \.self) { t in
+                            ForEach(promotableTypes.filter { $0 != model.type && job["status"] as? String != "awaiting" }, id: \.self) { t in
                                 Button {
                                     Task { await model.promote(id: id, to: t) }
                                 } label: { Label(UIText.t("\(UIText.tab(t))(으)로 이동", "Move to \(t.capitalized)"), systemImage: "arrow.right.circle") }
@@ -388,6 +388,9 @@ struct JobsTabView: View {
                     Task { await model.loadIfNeeded(band: band) }
                 }
                 .liquidRefreshable { await model.reload() }
+                .onReceive(NotificationCenter.default.publisher(for: .uploadsChanged)) { _ in
+                    if model.type == "article" || model.type == "paper" { Task { await model.reload() } }
+                }
                 .task(id: shell.listTarget?.request) {
                     if let target = shell.listTarget, target.type == model.type, target.request != revealedRequest {
                         revealedRequest = target.request

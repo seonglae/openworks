@@ -107,6 +107,7 @@ export const addBatch = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const job = await ctx.db.get(args.jobId);
+    if (job?.status === "awaiting") throw new Error("Screenshot needs review");
     const stories = job?.type === "newsletter" || job?.type === "article";
     for (const { url, title, provider, figures, insight, ...writing } of args.summaries) {
       await ctx.db.insert("summaries", {
@@ -505,7 +506,7 @@ export const restoreBulk = mutation({
     let summariesInserted = 0;
     for (const e of args.entries) {
       const job = await ctx.db.get(e.jobId);
-      if (!job) continue;
+      if (!job || job.status === "awaiting") continue;
       const existing = await ctx.db
         .query("summaries")
         .withIndex("by_jobId", (q) => q.eq("jobId", e.jobId))
@@ -543,7 +544,7 @@ export const resetUnarchivedPastePapers = mutation({
     let summariesDeleted = 0;
     let suggestionsDeleted = 0;
     for (const job of papers) {
-      if (!job.content || job.content.length < 50) continue;
+      if (job.status === "awaiting" || !job.content || job.content.length < 50) continue;
       const removed = await clearJobOutput(ctx, job._id);
       await ctx.db.patch(job._id, { ...resetJobFields, status: "pending" });
       await syncSummaryAggregates(ctx, job._id);
@@ -568,7 +569,7 @@ export const resetArchivedPastePapers = mutation({
     let suggestionsDeleted = 0;
     let touched = 0;
     for (const job of papers) {
-      if (!job.content || job.content.length < 50) continue;
+      if (job.status === "awaiting" || !job.content || job.content.length < 50) continue;
       const removed = await clearJobOutput(ctx, job._id);
       await detachJob(ctx, job);
       await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false });
@@ -628,7 +629,7 @@ export const resetByIds = mutation({
     let suggestionsDeleted = 0;
     for (const id of args.jobIds) {
       const job = await ctx.db.get(id);
-      if (!job) continue;
+      if (!job || job.status === "awaiting") continue;
       const removed = await clearJobOutput(ctx, id);
       await detachJob(ctx, job);
       await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false });
@@ -660,7 +661,7 @@ export const resetAllPastePapers = mutation({
     let summariesDeleted = 0;
     let suggestionsDeleted = 0;
     for (const job of papers) {
-      if (!job.content || job.content.length < 50) continue;
+      if (job.status === "awaiting" || !job.content || job.content.length < 50) continue;
       const removed = await clearJobOutput(ctx, job._id, { dryRun: dry });
       if (!dry) {
         await detachJob(ctx, job);
@@ -689,7 +690,7 @@ export const reconcileMismatched = mutation({
       .collect();
     const fixed: { jobId: string; oldSummaryTitle: string }[] = [];
     for (const job of papers) {
-      if (!job.content || job.content.length < 50) continue;
+      if (job.status === "awaiting" || !job.content || job.content.length < 50) continue;
       const sums = await ctx.db
         .query("summaries")
         .withIndex("by_jobId", (q) => q.eq("jobId", job._id))

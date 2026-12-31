@@ -17,6 +17,7 @@ final class PullRefreshTests: XCTestCase {
             ("authors", "authors.scroll", "authors.row.sample-author"),
             ("dashboard", "dashboard.scroll", "dashboard.loaded"),
             ("mailbox", "mailbox.scroll", "mailbox.entry.sample-mail"),
+            ("uploads", "uploads.scroll", "uploads.picture"),
             ("drawings", "drawings.scroll", "drawings.title.sample-drawing"),
             ("settings", "settings.scroll", "settings.appearance")
         ]

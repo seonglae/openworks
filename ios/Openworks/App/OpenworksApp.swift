@@ -100,7 +100,7 @@ private struct AppTabs: View {
                     ForEach(visible, id: \.self) { row($0) }
                 }
                 ScrollingSection(UIText.t("기타", "More")) {
-                    ForEach(["dashboard", "mailbox", "drawings", "search", "settings"], id: \.self) { row($0) }
+                    ForEach(["dashboard", "mailbox", "uploads", "drawings", "search", "settings"], id: \.self) { row($0) }
                 }
             }
             .liquidList()
@@ -130,6 +130,7 @@ private struct AppTabs: View {
         case "dashboard": return "square.grid.2x2"
         case "settings": return "gearshape"
         case "search": return "magnifyingglass"
+        case "uploads": return "photo.on.rectangle"
         case "drawings": return "scribble"
         default: return theme.icon("kind", key == "insights" ? "insight" : key)
         }
@@ -154,6 +155,7 @@ private struct AppTabs: View {
         case "dashboard": DashboardView()
         case "authors": AuthorsView()
         case "mailbox": MailboxView()
+        case "uploads": UploadsView()
         case "drawings": DrawingsView()
         case "search": SearchView()
         case "settings": SettingsView()

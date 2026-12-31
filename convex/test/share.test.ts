@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CaptureKind } from "@openworks/domain";
+import type { FunctionArgs } from "convex/server";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { captureJobContent } from "../../scripts/content-input.mts";
 import { api, internal } from "../_generated/api";
 import { auth, withConvex } from "./harness.setup";
@@ -11,6 +13,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 const post = (path: string, body: string, headers: Record<string, string> = {}) =>
@@ -245,12 +248,15 @@ it("rejects broken shares and non-web addresses without enqueuing anything", asy
 });
 
 it.each(["paper", "newsletter", "article", "screenshot"])("keeps the first image sent as %s", async (kind) => {
+  vi.useFakeTimers();
   const first = await image(kind);
   const retry = await image(kind, "photo", "changed");
   const [job] = await jobs();
   expect(await first.json()).toEqual({ jobId: job._id });
   expect(await retry.json()).toEqual({ jobId: job._id });
-  expect(job).toMatchObject({ type: kind === "screenshot" ? "article" : kind, status: "pending", url: "" });
+  const review = kind === "screenshot";
+  expect(job).toMatchObject({ type: review ? "article" : kind, status: review ? "awaiting" : "pending", url: "" });
+  expect(await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toHaveLength(review ? 1 : 0);
   if (kind === "newsletter") expect(job.emailId).toBeUndefined();
   expect(await files()).toMatchObject([{ _id: job.imageId }]);
   const stored = await t.run(async (ctx) => {
@@ -258,6 +264,21 @@ it.each(["paper", "newsletter", "article", "screenshot"])("keeps the first image
     return { type: blob?.type, body: await blob?.text() };
   });
   expect(stored).toEqual({ type: "image/png", body: "contents" });
+});
+
+it("keeps the original queue or review state when a phone retries with a different type", async () => {
+  vi.useFakeTimers();
+  const first = await (await image("screenshot")).json();
+  for (const kind of ["paper", "insight"]) expect(await (await image(kind)).json()).toEqual(first);
+  expect(await t.query(api.jobs.getAllPending, auth)).toEqual([]);
+  expect(await insights()).toEqual([]);
+  expect(await t.query(api.jobs.awaiting, auth)).toMatchObject([{ _id: first.jobId }]);
+
+  const direct = await (await image("newsletter", "issue")).json();
+  expect(await (await image("screenshot", "issue")).json()).toEqual(direct);
+  expect(await t.query(api.jobs.getAllPending, auth)).toMatchObject([{ _id: direct.jobId, type: "newsletter" }]);
+  expect(await files()).toHaveLength(2);
+  expect(await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect())).toHaveLength(1);
 });
 
 it("keeps a batch of ten images separate and recognizes the same ID across types", async () => {
@@ -270,16 +291,34 @@ it("keeps a batch of ten images separate and recognizes the same ID across types
 });
 
 it("sends image insights for extraction, even if the phone retries before it gets a reply", async () => {
-  // One after the other: the test database cannot store two files at once.
-  const sent = [await image("insight"), await image("insight")];
+  // The mock's blob writes share a transaction. Race the two saves once
+  // the files exist, just as the HTTP action does after each upload.
+  const images = await t.run(async (ctx) => [
+    await ctx.storage.store(new Blob(["contents"])),
+    await ctx.storage.store(new Blob(["contents"])),
+  ]);
+  const sent = await Promise.all(
+    images.map((imageId) =>
+      t.mutation(internal.share.capture, {
+        ...auth,
+        type: "insight",
+        imageId,
+        shareId: "screenshot:photo",
+        url: "",
+        content: "",
+      }),
+    ),
+  );
   const notes = await insights();
   expect(notes).toMatchObject([{ text: "", origin: "manual", status: "new" }]);
-  for (const response of sent) expect(await response.json()).toEqual({ insightId: notes[0]._id });
+  for (const response of sent) expect(response).toEqual({ insightId: notes[0]._id });
+  expect(await (await image("insight")).json()).toEqual(sent[0]);
   expect(await files()).toMatchObject([{ _id: notes[0].imageId }]);
   expect(await jobs()).toEqual([]);
 });
 
 it("validates the selected kind and rejects empty images before writing files", async () => {
+  expectTypeOf<FunctionArgs<typeof internal.share.capture>["type"]>().toEqualTypeOf<CaptureKind | "screenshot">();
   for (const kind of ["", "other", "pr-fix"]) expect((await image(kind)).status).toBe(400);
   expect((await image("paper", "empty", "")).status).toBe(400);
   await expectEmpty();

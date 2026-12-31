@@ -119,8 +119,8 @@ private final class DashboardModel: ObservableObject {
     }
 
     private func weekCounts(_ type: String) async throws -> [String: Any] {
-        async let active = ConvexHTTP.query("jobs:jobDateStats", args: ["type": type, "archived": false])
-        async let archived = ConvexHTTP.query("jobs:jobDateStats", args: ["type": type, "archived": true])
+        async let active = ConvexHTTP.query("jobs:jobDateStats", args: ["type": type, "archived": false, "includeAwaiting": true])
+        async let archived = ConvexHTTP.query("jobs:jobDateStats", args: ["type": type, "archived": true, "includeAwaiting": true])
         let responses = try await [active, archived]
         var buckets: [String: Int] = [:]
         for response in responses {

@@ -37,6 +37,9 @@ a longer wait, the worker honours it. Other work continues.
 
 ## Read a waiting job
 
+A screenshot marked **awaiting review** waits for you. [Approve it](/docs/intake/#review-phone-screenshots)
+to let a worker start.
+
 A `pending` job can be waiting for a free slot. If you see **Waiting** next
 to it on the web, point to the reason to read the full text.
 

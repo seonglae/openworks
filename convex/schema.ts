@@ -300,7 +300,7 @@ export default defineSchema({
     type: v.optional(literals(JOB_TYPES)),
     status: literals(JOB_STATUSES),
     error: v.optional(v.string()),
-    // Clipboard-pasted screenshot (paper title page / article capture).
+    // Screenshot from a paste or the mobile endpoint.
     // Worker downloads it to ./tmp and the agent identifies the source
     // from the image, finds the canonical URL, and pulls the full text.
     imageId: v.optional(v.id("_storage")),
@@ -413,6 +413,7 @@ export default defineSchema({
   })
     .index("by_bucket_type_archived", ["countBucket", "type", "archived"])
     .index("by_status", ["status"])
+    .index("by_status_archived_createdAt", ["status", "archived", "createdAt"])
     .index("by_createdAt", ["createdAt"])
     .index("by_type_createdAt", ["type", "createdAt"])
     .index("by_topic", ["topicId", "archived", "provider", "createdAt"])

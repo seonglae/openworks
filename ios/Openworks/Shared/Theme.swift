@@ -299,7 +299,7 @@ struct StatusBadge: View {
         let labels = ["awaiting": "검토 대기", "pending": "대기 중", "summarizing": "요약 중",
                       "suggesting": "제안 중", "suggested": "제안 완료", "executing": "실행 중",
                       "done": "완료", "error": "오류", "failed": "실패", "running": "진행 중"]
-        return UIText.t(labels[status] ?? status, status)
+        return UIText.t(labels[status] ?? status, status == "awaiting" ? "awaiting review" : status)
     }
     var body: some View {
         Text(label)

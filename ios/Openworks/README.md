@@ -2,7 +2,7 @@
 
 Openworks is a native SwiftUI client for the same personal content workspace as the browser. It requires iOS 18 or later and uses the existing Convex service-key connection.
 
-The app opens on the Feed: one item per screen, with its suggested Notion edits to apply or turn down. The other tabs follow the browser's order: Newsletters, Papers, Articles, PRs, Plans, Research, Diet, Vocab, Insights and Usage. The first four enabled modes appear in the tab bar; More contains the remaining modes, Dashboard, Mailbox, Drawings, Search and Settings. Authors opens from the Papers menu. Swipe horizontally across an unobstructed part of a root screen to change tab; row actions and nested navigation keep their own gestures.
+The app opens on the Feed: one item per screen, with its suggested Notion edits to apply or turn down. The other tabs follow the browser's order: Newsletters, Papers, Articles, PRs, Plans, Research, Diet, Vocab, Insights and Usage. The first four enabled modes appear in the tab bar. More lists all enabled modes plus Dashboard, Mailbox, Uploads, Drawings, Search and Settings. Authors opens from the Papers menu. Swipe horizontally across an unobstructed part of a root screen to change tab; row actions and nested navigation keep their own gestures.
 
 | Screen                        | Available work                                                                                                                   |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -18,6 +18,7 @@ The app opens on the Feed: one item per screen, with its suggested Notion edits 
 | Authors                       | Ranked authors and their papers                                                                                                  |
 | Dashboard                     | Weekly reading activity, research phases and PR status                                                                           |
 | Mailbox                       | Request unread newsletters and send them for processing                                                                          |
+| Uploads                       | Preview screenshots, approve them as articles or papers, decline them, undo a decline or delete the Openworks copy               |
 | Drawings                      | Thumbnail gallery, rename and delete; drawing creation stays on the web                                                          |
 | Search                        | Search newsletter, paper and article titles and content                                                                          |
 | Settings                      | Service connection, connectors, onboarding, display and agent languages, enabled tabs, notifications and local appearance values |
@@ -66,7 +67,9 @@ There is no map, city metadata or weather layer because this backend lacks `plan
 
 ## Notifications
 
-Enable notifications in Settings after configuring the connection. The app registers through `push:registerDevice`; tapping an item notification reveals the appropriate reading list and opens that item. The backend needs its APNs key configuration, and a device build needs an App ID and provisioning profile with Push Notifications enabled. The app reads the provisioning entitlement to select the APNs environment. Demo mode does not register a device or request notification permission.
+Enable notifications in Settings after configuring the connection. The app registers through `push:registerDevice`. Tap a reading notification to open the item in its list. If a screenshot still needs review, tapping its alert opens Uploads in a sheet with that picture first. Your current tab stays open underneath.
+
+The backend needs its APNs key configuration, and a device build needs an App ID and provisioning profile with Push Notifications enabled. The app reads the provisioning entitlement to select the APNs environment. Demo mode does not register a device or request notification permission.
 
 ## Source layout
 

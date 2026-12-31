@@ -10,6 +10,7 @@ import { NotionFailure, useNotionTab } from "../shared/useNotionTab.tsx";
 import { useUiText } from "../shared/useUiText.ts";
 import { AgentIcon } from "../AgentIcons";
 import { SummaryView } from "../shared/summary";
+import { ScreenshotReview, type DeclinedScreenshot } from "./ScreenshotReview";
 import { isOpenEdit, isTerminalJobStatus, type RejectReason } from "@openworks/domain";
 import { truncateSafe } from "@openworks/core";
 import { useDropletRect } from "../shared/hooks";
@@ -48,6 +49,7 @@ const STEPS: { key: Step; icon: typeof FileText }[] = [
 function stepFromStatus(status: Doc<"jobs">["status"] | undefined): Step {
   if (!status) return "summary";
   switch (status) {
+    case "awaiting":
     case "pending":
     case "summarizing":
       return "summary";
@@ -470,7 +472,7 @@ function useJobDateStats(
   created: { date: string; count: number }[];
   published: { date: string; count: number }[];
 } | null {
-  return useQuery(api.jobs.jobDateStats, { type, archived, providers }) ?? null;
+  return useQuery(api.jobs.jobDateStats, { type, archived, providers, includeAwaiting: true }) ?? null;
 }
 
 export function DateDistribution({
@@ -1048,6 +1050,7 @@ function StepNav({
 function StatusBadge({ status }: { status: Doc<"jobs">["status"] | Doc<"suggestions">["status"] }) {
   const { t } = useUiText();
   const colors: Record<string, string> = {
+    awaiting: "text-ochre bg-ochre-dim border border-ochre/60",
     pending: "text-ochre bg-ochre-dim border border-ochre/60",
     summarizing: "text-slate bg-slate-dim border border-slate/60",
     suggesting: "text-slate bg-slate-dim border border-slate/60",
@@ -1461,6 +1464,7 @@ let activeTldrCloser: (() => void) | null = null;
 export function JobRow({
   job,
   onContentClick,
+  onDecline,
   onDelete,
   onArchive,
   onUnarchive,
@@ -1471,6 +1475,7 @@ export function JobRow({
 }: {
   job: Doc<"jobs"> & { contentPreview?: string; hasShareCaption?: boolean };
   onContentClick: (jobId: Id<"jobs">) => void;
+  onDecline?: (entry: DeclinedScreenshot) => void;
   onDelete?: (jobId: Id<"jobs">) => void;
   onArchive?: (jobId: Id<"jobs">) => void;
   onUnarchive?: (jobId: Id<"jobs">) => void;
@@ -1515,7 +1520,8 @@ export function JobRow({
   // Short-lived URLs of the pasted screenshot(s), so the user can see what they
   // uploaded (thumbnail(s) in the row + full images, laid out horizontally, when
   // expanded).
-  const imageUrls = useQuery(api.jobs.imageUrls, job.imageId ? { jobId: job._id } : "skip");
+  const hasImages = job.imageId || job.imageIds?.length;
+  const imageUrls = useQuery(api.jobs.imageUrls, hasImages ? { jobId: job._id } : "skip");
   const firstImage = imageUrls?.[0];
   const imageCount = imageUrls?.length ?? 0;
 
@@ -1594,6 +1600,21 @@ export function JobRow({
     if (tldrTimerRef.current) clearTimeout(tldrTimerRef.current);
     tldrTimerRef.current = setTimeout(closeTldrSelf, 120);
   };
+  if (job.status === "awaiting") {
+    return (
+      <div className="ruled" ref={rowRef}>
+        <ScreenshotReview
+          job={job}
+          images={hasImages ? imageUrls : []}
+          onDecline={onDecline}
+          onClose={() => onActiveChange?.(false)}
+          onUnarchive={onUnarchive}
+        >
+          <StatusBadge status={job.status} />
+        </ScreenshotReview>
+      </div>
+    );
+  }
   return (
     <div ref={rowRef} className="ruled group relative">
       {hasTldr &&

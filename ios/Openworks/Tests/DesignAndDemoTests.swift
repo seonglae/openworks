@@ -194,6 +194,68 @@ final class DesignAndDemoTests: XCTestCase {
         XCTAssertEqual(shell.pendingJob, "sample-issue")
     }
 
+    func testReviewSwipeRequiresHorizontalIntentAndEnoughTravel() {
+        var scroll = UploadSwipe()
+        scroll.track(CGSize(width: 8, height: 25))
+        scroll.track(CGSize(width: 170, height: 35))
+        XCTAssertNil(scroll.approval(width: 300))
+        var swipe = UploadSwipe()
+        swipe.track(CGSize(width: 60, height: 2))
+        XCTAssertNil(swipe.approval(width: 300))
+        swipe.track(CGSize(width: 100, height: 2))
+        XCTAssertEqual(swipe.approval(width: 300), true)
+        swipe.track(CGSize(width: -100, height: 2))
+        XCTAssertEqual(swipe.approval(width: 300), false)
+    }
+
+    func testUploadReviewStartsAtTheSelectedPictureAndWaitsForDeclineBeforeUndo() async throws {
+        guard DemoMode.isEnabled else { return XCTFail("This test requires demo mode") }
+        let model = UploadsModel()
+        await model.load(startingAt: "sample-upload-1")
+        let upload = try XCTUnwrap(model.pending.first)
+        XCTAssertEqual(upload.id, "sample-upload-1")
+        XCTAssertNotNil(upload.picture)
+        let count = model.pending.count
+        model.decline(upload)
+        XCTAssertEqual(model.pending.count, count - 1)
+        XCTAssertEqual(model.declined?.upload.id, upload.id)
+        await model.undo()
+        XCTAssertNil(model.declined)
+        XCTAssertEqual(model.pending.first?.id, upload.id)
+        let restored = try await ConvexHTTP.job(id: upload.id)
+        XCTAssertEqual(restored?["archived"] as? Bool, false)
+        XCTAssertEqual(restored?["status"] as? String, "awaiting")
+        let shell = Shell()
+        XCTAssertFalse(shell.reveal(job: try XCTUnwrap(restored)))
+        XCTAssertNil(shell.listTarget)
+        let articles = JobsModel(type: "article")
+        await articles.reload()
+        XCTAssertTrue(articles.jobs.contains { $0["_id"] as? String == upload.id })
+        XCTAssertEqual(articles.total, articles.jobs.count)
+        let legacy = try await ConvexHTTP.query("flow:counts", args: ["kind": "article"]) as? [String: Any]
+        XCTAssertEqual(legacy?["total"] as? Int, articles.jobs.count - count)
+
+        await DemoMode.$failures.withValue(["jobs:decideIntake": URLError(.timedOut)]) {
+            model.decline(upload)
+            await model.undo()
+            XCTAssertNotNil(model.error)
+            XCTAssertNil(model.declined)
+            XCTAssertEqual(model.pending.count, count)
+            await model.decide(upload, .approve("paper"))
+            XCTAssertEqual(model.pending.first?.id, upload.id)
+            XCTAssertFalse(model.busy)
+        }
+        await model.decide(upload, .approve("paper"))
+        let queued = try await ConvexHTTP.job(id: upload.id)
+        XCTAssertEqual(queued?["type"] as? String, "paper")
+        XCTAssertEqual(queued?["status"] as? String, "pending")
+        let next = try XCTUnwrap(model.pending.first)
+        await model.decide(next, .delete)
+        let removed = try await ConvexHTTP.job(id: next.id)
+        XCTAssertNil(removed)
+        XCTAssertTrue(model.pending.isEmpty)
+    }
+
     func testFirstLaunchFollowsThePhoneWithoutSavingALanguage() {
         XCTAssertEqual(UIText.phoneLanguage("ko-KR"), "ko")
         XCTAssertEqual(UIText.phoneLanguage("ko"), "ko")

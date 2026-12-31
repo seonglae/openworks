@@ -7,11 +7,14 @@ type Job = WithoutSystemFields<Doc<"jobs">>;
 type Insight = WithoutSystemFields<Doc<"insights">>;
 type Bucket = WithoutSystemFields<Doc<"contentCounts">>;
 
+const listStatus = (archived = false) => (archived ? "archived" : "active");
+const reviewStatus = (archived = false) => (archived ? "declined" : "awaiting");
+
 function jobBucket(job: Job): Bucket | null {
   if (!job.type) return null;
   return {
     kind: job.type,
-    status: job.archived ? "archived" : "active",
+    status: job.status === "awaiting" ? reviewStatus(job.archived) : listStatus(job.archived),
     provider: job.provider ?? "",
     personal: false,
     count: 1,
@@ -92,14 +95,21 @@ export async function removeCounted(ctx: MutationCtx, id: Id<"jobs"> | Id<"insig
 export async function readCounts(
   ctx: QueryCtx,
   kind: NonNullable<Job["type"]> | "insight",
-  archived = false,
-  providers?: string[],
-  personal = false,
+  {
+    archived,
+    providers,
+    personal,
+    includeAwaiting,
+  }: {
+    archived?: boolean;
+    providers?: string[];
+    personal?: boolean;
+    includeAwaiting?: boolean;
+  },
 ) {
   const selected = providers?.length ? new Set(providers) : null;
   const perAgent = new Map<string, number>();
   const counts: Record<string, number> = {};
-  const status = archived ? "archived" : "active";
   let total = 0;
   function add(bucket: Bucket | null) {
     if (!bucket || (kind === "insight" && personal && !bucket.personal)) return;
@@ -113,11 +123,17 @@ export async function readCounts(
     }
     total += count;
   }
-  const buckets = ctx.db.query("contentCounts").withIndex("by_list", (q) => {
-    const list = q.eq("kind", kind);
-    return kind === "insight" ? list : list.eq("status", status);
-  });
-  for await (const bucket of buckets) add(bucket);
+  // Older clients hide screenshots. Separate counters keep their totals
+  // accurate without scanning the pictures on every list refresh.
+  const statuses: (string | undefined)[] = kind === "insight" ? [undefined] : [listStatus(archived)];
+  if (kind !== "insight" && includeAwaiting) statuses.push(reviewStatus(archived));
+  for (const status of statuses) {
+    const buckets = ctx.db.query("contentCounts").withIndex("by_list", (q) => {
+      const list = q.eq("kind", kind);
+      return status === undefined ? list : list.eq("status", status);
+    });
+    for await (const bucket of buckets) add(bucket);
+  }
 
   // During an upgrade, include only rows that still lack a counter. These
   // index ranges are empty on new installations and after initialization.
@@ -131,7 +147,9 @@ export async function readCounts(
       // full paper bodies out of the read budget while initialization runs.
       return archived ? uncounted.eq("archived", true) : uncounted.lt("archived", true);
     });
-    for await (const row of jobs) add(jobBucket(row));
+    for await (const row of jobs) {
+      if (includeAwaiting || row.status !== "awaiting") add(jobBucket(row));
+    }
   }
   return { total, counts, providers: Object.fromEntries(perAgent) };
 }

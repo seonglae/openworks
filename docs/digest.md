@@ -43,6 +43,10 @@ the period and anything new since it ended. The **Read** sections show
 items from the period itself. Archive an item in the app to take it off
 the recommendation list.
 
+Until you [approve a phone screenshot](/docs/intake/#review-phone-screenshots),
+it stays out of the read count and leaves room for older recommendations.
+If you decline it, the digest counts it as archived.
+
 The digest shows archived items, paper scores, reading recommendations,
 research updates, plans and vocabulary due for study. It includes open
 pull requests when the [GitHub connection](/docs/pull-requests/) is

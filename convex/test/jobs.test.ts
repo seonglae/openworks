@@ -373,13 +373,17 @@ describe("jobs:updateStatus", () => {
     expect((await getJob(t, jobId))?.summarizingCompletedAt).toBe(stamped);
   });
 
-  it("accepts every status in the domain vocabulary and rejects anything else", async () => {
+  it("accepts pipeline statuses but cannot move a processed job back into screenshot review", async () => {
     const t = withConvex();
     const jobId = await seedJob(t);
     for (const status of JOB_STATUSES) {
+      if (status === "awaiting") continue;
       await t.mutation(api.jobs.updateStatus, { ...auth, jobId, status });
       expect((await getJob(t, jobId))?.status).toBe(status);
     }
+    await t.mutation(api.jobs.updateStatus, { ...auth, jobId, status: "done" });
+    await t.mutation(api.jobs.updateStatus, { ...auth, jobId, status: "awaiting" });
+    expect((await getJob(t, jobId))?.status).toBe("done");
     await expect(
       t.mutation(api.jobs.updateStatus, { ...auth, jobId, status: "queued" as JobStatus }),
     ).rejects.toThrow();
@@ -1178,6 +1182,24 @@ describe("retry paths", () => {
     expect(res).toEqual({ reset: 1, scanned: 2 });
     expect((await getJob(t, running))?.status).toBe("summarizing");
     expect((await getJob(t, failed))?.status).toBe("pending");
+  });
+
+  it("skips papers awaiting review in retries, rescoring and bulk resets", async () => {
+    const t = withConvex();
+    const base = { type: "paper", status: "awaiting", url: "https://arxiv.org/abs/2406.12" } as const;
+    const empty = await seedJob(t, base);
+    const full = await seedJob(t, { ...base, content: "Content ".repeat(50) });
+    await seedSummary(t, full);
+    const archived = await seedJob(t, { ...base, content: "Content ".repeat(50), archived: true });
+    expect(await t.mutation(api.jobs.retryArxivPapersWithoutContent, auth)).toMatchObject({ reset: 0 });
+    expect(await t.mutation(api.jobs.retryPaperJobsWithoutScores, auth)).toMatchObject({ marked: 0 });
+    expect(await t.mutation(api.summaries.resetUnarchivedPastePapers, auth)).toMatchObject({ touched: 0 });
+    expect(await t.mutation(api.summaries.resetArchivedPastePapers, auth)).toMatchObject({ touched: 0 });
+    expect(await t.mutation(api.summaries.resetAllPastePapers, auth)).toMatchObject({ jobsTouched: 0 });
+    expect(await t.mutation(api.summaries.reconcileMismatched, auth)).toMatchObject({ count: 0 });
+    expect((await getJob(t, empty))?.status).toBe("awaiting");
+    expect((await getJob(t, full))?.status).toBe("awaiting");
+    expect((await getJob(t, archived))?.archived).toBe(true);
   });
 
   it("still cleans a queued arxiv paper, because pending means no worker has claimed it", async () => {

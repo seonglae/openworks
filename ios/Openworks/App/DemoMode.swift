@@ -68,6 +68,10 @@ private final class DemoFixtures {
                                     "contextAfter": "Next experiment", "decidedAt": now]]
             }
         }
+        for index in 0..<2 {
+            jobs.append(["_id": "sample-upload-\(index)", "type": "article", "status": "awaiting", "url": "",
+                         "archived": false, "createdAt": now - Double(index) * 60_000, "imageId": "upload-\(index)"])
+        }
         let fixtureDate = Date(timeIntervalSince1970: now / 1000)
         for ago in 1..<14 {
             let date = Calendar.current.date(byAdding: .day, value: -ago, to: fixtureDate) ?? fixtureDate
@@ -205,7 +209,9 @@ private final class DemoFixtures {
         case "jobs:count": return filteredJobs(args).count
         case "flow:counts", "insights:listPaged":
             if path == "flow:counts", let type = args["kind"] as? String, type != "insight" {
-                return ["total": filteredJobs(["type": type, "archived": args["archived"] as? Bool ?? false]).count]
+                var listArgs = args
+                listArgs["type"] = type
+                return ["total": filteredJobs(listArgs).count]
             }
             let personal = args["personal"] as? Bool == true
             let all = DemoMode.empty ? [] : insights.filter { !personal || ["manual", "notion"].contains($0["origin"] as? String ?? "") }
@@ -249,10 +255,29 @@ private final class DemoFixtures {
         case "jobs:searchWithContent":
             let text = args["query"] as? String ?? ""
             return filteredJobs(args).filter { jobHeadline($0).localizedCaseInsensitiveContains(text) }
-        case "jobs:getById": return jobs.first { $0["_id"] as? String == id } as Any? ?? NSNull()
-        case "jobs:imageUrls": return id == "sample-paper-0" ? [imageURL] : []
-        case "summaries:listByJob":
+        case "jobs:getById":
+            return jobs.first { $0["_id"] as? String == id && visibleJob($0, args) } as Any? ?? NSNull()
+        case "jobs:awaiting":
             if DemoMode.empty { return [] }
+            return jobs.filter { $0["status"] as? String == "awaiting" && $0["archived"] as? Bool != true }
+                .map { $0.merging(["imageUrl": imageURL]) { _, new in new } }
+        case "jobs:decideIntake", "jobs:discardIntake":
+            guard let index = jobs.firstIndex(where: { $0["_id"] as? String == id }),
+                  jobs[index]["status"] as? String == "awaiting", jobs[index]["archived"] as? Bool != true else { return NSNull() }
+            if path == "jobs:discardIntake" {
+                jobs.remove(at: index)
+                return "deleted"
+            }
+            if args["approve"] as? Bool == true {
+                jobs[index]["type"] = args["type"] as? String ?? "article"
+                jobs[index]["status"] = "pending"
+                return "queued"
+            }
+            jobs[index]["archived"] = true
+            return "declined"
+        case "jobs:imageUrls": return id == "sample-paper-0" || id.hasPrefix("sample-upload-") ? [imageURL] : []
+        case "summaries:listByJob":
+            if DemoMode.empty || id.hasPrefix("sample-upload-") { return [] }
             var summary: [String: Any] = [
                 "_id": "summary-\(id)", "title": "Observations and next steps",
                 "summary": """
@@ -430,8 +455,15 @@ private final class DemoFixtures {
         }
     }
 
+    private func visibleJob(_ job: [String: Any], _ args: [String: Any]) -> Bool {
+        args["includeAwaiting"] as? Bool == true || job["status"] as? String != "awaiting"
+    }
+
     private func filteredJobs(_ args: [String: Any]) -> [[String: Any]] {
         if DemoMode.empty { return [] }
-        return jobs.filter { $0["type"] as? String == args["type"] as? String && ($0["archived"] as? Bool ?? false) == (args["archived"] as? Bool ?? false) }
+        return jobs.filter {
+            $0["type"] as? String == args["type"] as? String &&
+            ($0["archived"] as? Bool ?? false) == (args["archived"] as? Bool ?? false) && visibleJob($0, args)
+        }
     }
 }

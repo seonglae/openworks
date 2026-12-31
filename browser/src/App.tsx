@@ -20,6 +20,7 @@ import { ClerkEnabledContext } from "./shared/clerk";
 import { UiLanguageContext } from "./shared/useUiText.ts";
 import { AuthorsView, PaperSubNav } from "./views/AuthorsView";
 import { PRView } from "./views/PRView";
+import { ScreenshotUndo, type DeclinedScreenshot } from "./views/ScreenshotReview";
 import { usePRData } from "./views/usePRData";
 import { ResearchView } from "./views/ResearchView";
 import { PlansView } from "./views/PlansView";
@@ -493,9 +494,10 @@ export default function App() {
   const archiveJob = useMutation(api.jobs.archive);
   const unarchiveJob = useMutation(api.jobs.unarchive);
   const retryJob = useMutation(api.jobs.retry);
+  const [declined, setDeclined] = useState<DeclinedScreenshot | null>(null);
   // Deep-linked job (?item=). Fetched directly so it opens expanded even when
   // it is not on the current page / in the current filter.
-  const openJob = useQuery(api.jobs.getById, linkKey && openItem ? { jobId: openItem } : "skip");
+  const openJob = useQuery(api.jobs.getById, linkKey && openItem ? { jobId: openItem, includeAwaiting: true } : "skip");
   // Switch to the item's own tab so the surrounding list matches it.
   useEffect(() => {
     if (!openJob) return;
@@ -597,7 +599,8 @@ export default function App() {
 
   const providers = agents.length ? agents : undefined;
   const scope = { archived: showArchived, ...(providers ? { providers } : {}) };
-  const listArgs = jobType && { type: jobType, ...scope };
+  const listScope = jobType === "article" ? { ...scope, includeAwaiting: true } : scope;
+  const listArgs = jobType && { type: jobType, ...listScope };
   const isSearching = search.trim().length > 0;
   const debouncedSearch = useDebounced(search.trim());
   const searchArgs =
@@ -610,7 +613,7 @@ export default function App() {
     loadMore: loadMoreJobs,
   } = usePaginatedQuery(api.jobs.list, listArgs && paged ? listArgs : "skip", { initialNumItems: PAGE_SIZE });
   const jobsSentinelRef = useInfiniteScroll(jobsStatus, loadMoreJobs, PAGE_SIZE);
-  const tally = useQuery(api.flow.counts, jobType ? { kind: jobType, ...scope } : "skip");
+  const tally = useQuery(api.flow.counts, jobType ? { kind: jobType, ...listScope } : "skip");
 
   // Subscribe to expensive charts after the first list page so Convex's
   // consistent snapshot doesn't hold the rows behind a chart calculation.
@@ -702,7 +705,8 @@ export default function App() {
     if (filterResolved && openItem && !itemInList) followLink(null);
   }, [filterResolved, openItem, itemInList, followLink, linkKey, linkedJob, agents, paged]);
   const displayJobs = linkedJob ? jobs.filter((job) => job._id !== linkedJob._id) : jobs;
-  const activeJobId = (linkedJob ?? itemInList)?._id;
+  const activeJob = linkedJob ?? itemInList;
+  const activeJobId = activeJob?.status === "awaiting" ? undefined : activeJob?._id;
   const onboarding = appSettingsRaw && !appSettingsRaw.onboarding?.doneAt;
   const overlayOpen = () =>
     capture ||
@@ -777,7 +781,7 @@ export default function App() {
   }, []);
 
   const flushIfOpen = (id: Id<"jobs">) => {
-    if (openItem === id) followLink(null);
+    setSelection((current) => (current.item === id ? { item: null, linkKey: 0, reviewEdits: false } : current));
   };
   const renderJobRow = (job: Doc<"jobs">) => (
     <JobRow
@@ -786,6 +790,7 @@ export default function App() {
       defaultExpanded={job._id === openItem}
       reviewEdits={job._id === openItem && reviewEdits}
       onContentClick={setContentModal}
+      onDecline={setDeclined}
       onRetry={(id) => retryJob({ jobId: id })}
       onArchive={
         job.archived
@@ -929,6 +934,13 @@ export default function App() {
       />
       <div className="min-w-0 flex-1">
         <div className="max-w-4xl mx-auto px-4 pt-6 pb-10 sm:px-6 sm:pt-8">
+          {declined && (
+            <ScreenshotUndo
+              key={declined.jobId}
+              entry={declined}
+              close={() => setDeclined((current) => (current === declined ? null : current))}
+            />
+          )}
           {showDraw ? (
             <DrawingsView
               activeId={activeDrawingId}

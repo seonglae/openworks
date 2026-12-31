@@ -10,6 +10,42 @@ You can also [use a terminal](#capture-from-a-terminal), the
 [iPhone share sheet](/docs/iphone/#share-from-another-app) or
 [a shortcut](/docs/iphone/#screenshots-from-a-shortcut).
 
+## Review phone screenshots
+
+An image you send as **Screenshot** from the iPhone share sheet or a
+shortcut waits for your approval. No agent runs while it says
+**awaiting review**. Choose a reading list when you share the image
+to queue it right away. Images you submit with **Process** or the
+terminal command also go straight to the queue.
+
+Open **Article** on the web. On iPhone, open **More**, then **Uploads**. If you
+have notifications on, you can also open the picture from the alert.
+Select the picture to see it in full.
+
+- Choose **Article** or **Paper**, then **Approve** to queue the image.
+- **Decline** moves it to the article archive. Choose **Undo** to put it
+  back. Later, open **Archived** in **Article** and choose **Unarchive**.
+  The picture waits for your decision again.
+- **Delete** asks for confirmation. It permanently removes the job and
+  its images from Openworks. The picture on your phone stays where it is.
+
+The **Article** total includes screenshots waiting for review. The
+**Archived** total includes the ones you decline. Older versions of the
+web and iPhone apps leave both out of their lists and totals.
+
+If the picture fails to load or a decision fails to save, check your
+connection and refresh the list before trying again.
+If a new screenshot is missing from **Article**, clear any filters and
+reload the tab. A waiting screenshot has no agent or score yet. If you
+[host the web app separately](/docs/deploy/#use-another-host), rebuild
+it after updating Convex.
+
+If **Uploads** is missing under **More** or tapping **Screenshot waiting**
+shows **Item not found**, update [Convex](/docs/deploy/) first. Then
+[rebuild and reinstall the iPhone app](/docs/iphone/#build-it) with Xcode.
+Until you reinstall it, you can review waiting screenshots only in
+**Article** on the web.
+
 ## Newsletters from Gmail
 
 Automatic intake is off until you add a sender.
@@ -101,8 +137,8 @@ address.
 
 ## Follow a job
 
-1. The job appears as `pending`. A **Waiting** message explains when no
-   worker can run it. Point to the message for the full reason.
+1. Once queued, the job appears as `pending`. A **Waiting** message explains
+   when no worker can run it. Point to the message for the full reason.
 2. A worker claims the job with its machine and boot IDs. It gives another
    live computer first choice if that computer has a higher-ranked CLI
    ready for this job. The status changes to `summarizing`.
@@ -147,6 +183,7 @@ from an edit notification, the address includes `step=suggestion`. That
 link opens on **Suggestion** even if you switched to **Summary** before
 copying it. Collapse the item to return to the list. Open it again from
 there to copy a link to **Summary**.
+A screenshot awaiting review opens on the picture and its controls.
 
 You can also ask a [browser agent](/docs/mcp/#read-with-a-browser-agent)
 to find an item and read its summaries.

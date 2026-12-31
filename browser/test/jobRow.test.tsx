@@ -83,9 +83,90 @@ describe("job row label", () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
+
+describe("screenshot review", () => {
+  const upload = { type: "article", status: "awaiting", imageId: "image" };
+  const image = "https://example.test/capture.png";
+
+  it("shows the picture and queue choice immediately instead of retrying or starting a chat", async () => {
+    convex.queries.set("jobs:imageUrls", [image]);
+    const decide = convex.fn("jobs:decideIntake").mockResolvedValue("queued");
+    render(<JobRow job={job(upload)} onRetry={vi.fn()} onContentClick={vi.fn()} />);
+    expect(screen.getByRole("img", { name: "Screenshot" })).toHaveAttribute("src", image);
+    expect(screen.getByRole("link", { name: "View full picture" })).toHaveAttribute("href", image);
+    expect(screen.getByText("awaiting review")).toBeVisible();
+    expect(screen.queryByTitle("Re-process")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Article" })).toHaveAttribute("aria-pressed", "true");
+    click("Paper");
+    expect(decide).not.toHaveBeenCalled();
+    click("Approve");
+    expect(decide).toHaveBeenCalledExactlyOnceWith({ jobId: "j1", approve: true, type: "paper" });
+  });
+
+  it("keeps the selection and offers another try if approval fails", async () => {
+    convex.queries.set("jobs:imageUrls", [image]);
+    const decide = convex
+      .fn("jobs:decideIntake")
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue("queued");
+    render(
+      <UiLanguageContext.Provider value="ko">
+        <JobRow job={job(upload)} onContentClick={vi.fn()} />
+      </UiLanguageContext.Provider>,
+    );
+    click("논문");
+    click("승인");
+    expect(await screen.findByRole("alert")).toHaveTextContent("검토 결과를 저장하지 못했어요.");
+    expect(screen.getByRole("button", { name: "논문" })).toHaveAttribute("aria-pressed", "true");
+    click("승인");
+    expect(decide).toHaveBeenCalledTimes(2);
+  });
+
+  it("confirms permanent deletion and uses the upload-only mutation even if the preview failed", () => {
+    convex.queries.set("jobs:imageUrls", [image]);
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    vi.stubGlobal("confirm", confirm);
+    const discard = convex.fn("jobs:discardIntake").mockResolvedValue("deleted");
+    const remove = vi.fn();
+    render(<JobRow job={job(upload)} onDelete={remove} onContentClick={vi.fn()} />);
+    fireEvent.error(screen.getByRole("img"));
+    expect(screen.getByText(/Screenshot unavailable/)).toBeVisible();
+    click("Delete");
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(discard).not.toHaveBeenCalled();
+    click("Delete");
+    expect(discard).toHaveBeenCalledExactlyOnceWith({ jobId: "j1" });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("shows a missing picture without waiting for an image request", () => {
+    row({ ...upload, imageId: undefined });
+    expect(screen.getByText("Screenshot unavailable.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+  });
+
+  it("restores a declined screenshot to review before offering any decisions", () => {
+    const unarchive = vi.fn();
+    render(
+      <JobRow
+        job={job({ ...upload, archived: true })}
+        onUnarchive={unarchive}
+        onContentClick={vi.fn()}
+        onRetry={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTitle("Re-process")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    click("Unarchive");
+    expect(unarchive).toHaveBeenCalledExactlyOnceWith("j1");
+  });
+});
+
 const edit = { _id: "s1", status: "pending", topic: "Budget", pageName: "Notes", content: "Check the total" };
 
 function openEdits() {

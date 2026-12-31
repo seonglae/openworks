@@ -10,13 +10,14 @@ export const counts = query({
   args: {
     kind: literals(["newsletter", "paper", "article", "insight"] as const),
     archived: v.optional(v.boolean()),
+    includeAwaiting: v.optional(v.boolean()),
     providers: providersArg,
     personal: v.optional(v.boolean()),
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return readCounts(ctx, args.kind, args.archived, args.providers, args.personal);
+    return readCounts(ctx, args.kind, args);
   },
 });
 

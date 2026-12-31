@@ -39,7 +39,7 @@ struct JobSourceMark: View {
 
     @ViewBuilder
     private var sourceMark: some View {
-        if emailId.hasPrefix("screenshot:") {
+        if emailId.hasPrefix("screenshot:") || source?["status"] as? String == "awaiting" {
             Group {
                 if inline {
                     Image(systemName: "iphone").font(theme.font(.meta)).foregroundStyle(Theme.secondary)

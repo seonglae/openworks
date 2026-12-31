@@ -67,6 +67,7 @@ export const PAPER_SOURCES = ["arxiv", "openreview", "manual", "bibtex"] as cons
 export type PaperSource = (typeof PAPER_SOURCES)[number];
 
 export const JOB_STATUSES = [
+  "awaiting",
   "pending",
   "summarizing",
   "suggesting",
@@ -90,11 +91,9 @@ export function isOpenEdit(edit: { status: string; approvedAt?: number }, now = 
   return edit.status === "pending";
 }
 
-// Statuses the pipeline is finished with: no worker will touch the job again
-// without a user action. `suggested` counts because the agent's work is done
-// and it is waiting on a human, not on a worker. Not the same as the set
-// mailbox requests use, which have no `suggested`.
-export const TERMINAL_JOB_STATUSES = ["suggested", "done", "error"] as const;
+// Workers stop until a person acts. An awaiting screenshot has never run,
+// so only a review decision can put it in the queue.
+export const TERMINAL_JOB_STATUSES = ["awaiting", "suggested", "done", "error"] as const;
 
 export function isTerminalJobStatus(status: string): boolean {
   return (TERMINAL_JOB_STATUSES as readonly string[]).includes(status);

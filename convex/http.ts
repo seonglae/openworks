@@ -17,8 +17,8 @@ function ingestKey(request: Request) {
   return key;
 }
 
-function captureType(kind: unknown): CaptureKind | undefined {
-  return kind === "screenshot" ? "article" : CAPTURE_TYPES.find((type) => type === kind);
+function captureType(kind: unknown): CaptureKind | "screenshot" | undefined {
+  return kind === "screenshot" ? kind : CAPTURE_TYPES.find((type) => type === kind);
 }
 
 const ingestShare = httpAction(async (ctx, request) => {
