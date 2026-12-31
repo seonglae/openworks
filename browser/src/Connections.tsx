@@ -15,6 +15,13 @@ import { ConnectorIcon } from "./ConnectorIcons";
 // token, a vault by its folder, Gmail and GitHub through the CLI the worker
 // runs. Settings and the onboarding draw the same cards.
 
+export const OUTPUT_LANGUAGES = [
+  { code: "en", label: "English" },
+  { code: "ko", label: "한국어" },
+  { code: "ja", label: "日本語" },
+  { code: "zh", label: "中文" },
+];
+
 const WORDS = {
   ko: {
     signIn: "Notion으로 로그인",
@@ -23,7 +30,14 @@ const WORDS = {
     connect: "연결",
     save: "저장",
     disconnect: "연결 해제",
-    rootHint: "Notion 검색과 삽입을 이 페이지 아래로 한정",
+    deploymentToken: "배포 토큰",
+    rootHint: "이 페이지 아래에서만 수정을 제안해요.",
+    clearRoot: "루트 해제",
+    language: "제안 언어",
+    pageName: "페이지 이름",
+    search: "검색",
+    noPages: "검색 결과가 없어요. 페이지 접근 권한을 확인하세요.",
+    saveFailed: "설정을 저장하지 못했어요.",
     excluded: "쓰기에서 제외한 페이지",
     excludeHint:
       "제외한 페이지도 읽을 수 있어요. 데이터베이스를 제외하면 새 페이지 추가만 막아요. 기존 페이지와 하위 페이지는 따로 제외하세요.",
@@ -65,7 +79,14 @@ const WORDS = {
     connect: "Connect",
     save: "Save",
     disconnect: "Disconnect",
-    rootHint: "Keeps Notion search and inserts under this page",
+    deploymentToken: "Deployment token",
+    rootHint: "Suggest inserts only on pages under this one.",
+    clearRoot: "Clear root",
+    language: "Suggestion language",
+    pageName: "Page name",
+    search: "Search",
+    noPages: "No pages found. Check page access in Notion.",
+    saveFailed: "Could not save these settings.",
     excluded: "Excluded pages",
     excludeHint:
       "Openworks can still read excluded pages. Excluding a database stops Openworks from creating pages there. Exclude existing pages and subpages separately.",
@@ -174,14 +195,17 @@ function NotionConnect({ returnTo, lang }: { returnTo: string; lang: UiLanguage 
   const t = WORDS[lang];
   const rows = useQuery(api.connectors.list, {});
   const row = rows?.find((r) => r.type === "notion");
-  const hasEnv = useQuery(api.connectors.hasEnvNotion, row?.status === "connected" ? "skip" : {});
+  const hasEnv = useQuery(api.connectors.hasEnvNotion, row ? "skip" : {});
   const adopt = useMutation(api.connectors.adoptEnvNotion);
   const [envError, setEnvError] = useState<string>();
   const begin = useAction(api.connectors.beginNotionOAuth);
   const paste = useAction(api.connectors.connectNotionToken);
   const setConfig = useMutation(api.connectors.setNotionConfig);
   const setExclusion = useMutation(api.connectors.setNotionExclusion);
-  const [allowError, setAllowError] = useState<string>();
+  const search = useAction(api.notion.searchPages);
+  const [pages, setPages] = useState<{ id: string; name: string }[] | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
   const remove = useMutation(api.connectors.remove);
   const [noOAuth, setNoOAuth] = useState(false);
   const [starting, setStarting] = useState(false);
@@ -198,7 +222,7 @@ function NotionConnect({ returnTo, lang }: { returnTo: string; lang: UiLanguage 
 
   const connect = (
     <div className="space-y-2">
-      {hasEnv && row?.status !== "connected" && (
+      {hasEnv && !row && (
         <button className={button} onClick={() => void adopt({}).catch((e) => setEnvError(String(e)))}>
           <Plug size={11} />
           {t.useEnv}
@@ -220,30 +244,71 @@ function NotionConnect({ returnTo, lang }: { returnTo: string; lang: UiLanguage 
     </div>
   );
 
-  if (row?.status !== "connected") return connect;
+  if (!row) return connect;
+  const disconnect = (
+    <button onClick={() => void remove({ id: row._id })} className={`${button} ml-auto`}>
+      <Trash2 size={11} /> {t.disconnect}
+    </button>
+  );
+  if (row.status !== "connected")
+    return (
+      <div className="space-y-2">
+        {disconnect}
+        {connect}
+      </div>
+    );
+  const excluded = row.config?.excludePages ?? [];
+  const save = async (request: Promise<unknown>) => {
+    setSaving(true);
+    setFailed(false);
+    try {
+      await request;
+      setPages(null);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  };
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2 text-[13px] text-ink-2">
         <Check size={13} className="text-emerald-600" />
         {row.name}
         <span className="mono text-[11px] text-ink-4">
-          {row.auth === "oauth" ? "OAuth" : row.auth === "env" ? "NOTION_TOKEN" : "integration token"}
+          {row.auth === "env" ? t.deploymentToken : row.auth === "oauth" ? "OAuth" : "integration token"}
         </span>
-        {row.auth !== "env" && (
-          <button onClick={() => void remove({ id: row._id })} className={`${button} ml-auto`}>
-            <Trash2 size={11} /> {t.disconnect}
-          </button>
-        )}
+        {disconnect}
       </div>
       <Labelled
-        label="Root page id"
+        label="Root page ID"
         hint={row.config?.rootPageId ? `${t.now}: ${row.config.rootPageId} · ${t.rootHint}` : t.rootHint}
       >
         <Field placeholder="page id" action={t.save} onSubmit={(rootPageId) => setConfig({ rootPageId })} />
+        {row.config?.rootPageId && (
+          <button className={button} disabled={saving} onClick={() => void save(setConfig({ rootPageId: "" }))}>
+            {t.clearRoot}
+          </button>
+        )}
       </Labelled>
+      <label className="flex items-center justify-between gap-2 text-[13px] text-ink-2">
+        {t.language}
+        <select
+          value={row.config?.language || "en"}
+          disabled={saving}
+          onChange={(e) => void save(setConfig({ language: e.target.value }))}
+          className="rounded-lg bg-paper-warm/40 border border-ink/10 px-2 py-1 text-ink"
+        >
+          {OUTPUT_LANGUAGES.map(({ code, label }) => (
+            <option key={code} value={code}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
       <Labelled label={t.excluded} hint={t.excludeHint}>
         <Field placeholder={t.page} action={t.exclude} onSubmit={(page) => setExclusion({ page, excluded: true })} />
-        {row.config?.excludePages?.map(({ id, name }) => (
+        {excluded.map(({ id, name }) => (
           <div key={id} className="flex items-center gap-2 text-[13px] text-ink-2">
             <span className="min-w-0 flex-1 truncate" title={id}>
               {name}
@@ -251,21 +316,41 @@ function NotionConnect({ returnTo, lang }: { returnTo: string; lang: UiLanguage 
             <button
               className={button}
               aria-label={`${t.allow} · ${name}`}
-              onClick={() => {
-                setAllowError(undefined);
-                void setExclusion({ page: id, excluded: false }).catch((e) => setAllowError(String(e)));
-              }}
+              disabled={saving}
+              onClick={() => void save(setExclusion({ page: id, excluded: false }))}
             >
               {t.allow}
             </button>
           </div>
         ))}
-        {allowError && (
-          <div role="alert" className="text-[12px] text-red-600 dark:text-red-400">
-            {allowError}
-          </div>
-        )}
+        <Field
+          placeholder={t.pageName}
+          action={t.search}
+          onSubmit={async (query) => {
+            setPages(null);
+            const matches = await search({ query });
+            const key = (id: string) => id.replace(/-/g, "").toLowerCase();
+            const blocked = new Set(excluded.map((page) => key(page.id)));
+            setPages(matches.filter((m) => !blocked.has(key(m.id))).map((m) => ({ id: m.id, name: m.title })));
+          }}
+        />
+        {pages?.map((page) => (
+          <button
+            key={page.id}
+            className={button}
+            disabled={saving}
+            onClick={() => void save(setExclusion({ page: page.id, name: page.name, excluded: true }))}
+          >
+            {t.exclude} {page.name}
+          </button>
+        ))}
+        {pages?.length === 0 && <p className="text-xs text-ink-3">{t.noPages}</p>}
       </Labelled>
+      {failed && (
+        <p role="alert" className="text-xs text-rust">
+          {t.saveFailed}
+        </p>
+      )}
       {row.auth === "env" && (
         <details className="text-[12px] text-ink-3">
           <summary className="cursor-pointer hover:text-ink">{t.envSwitch}</summary>

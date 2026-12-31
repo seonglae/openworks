@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { api } from "../_generated/api";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 it("cleans the agent's writing across the summary, the card and a new score, preserving paper titles", async () => {
   const t = withConvex();
@@ -50,6 +50,7 @@ it("cleans the agent's writing across the summary, the card and a new score, pre
 
 it("keeps the original quote, page names and placement context intact", async () => {
   const t = withConvex();
+  await connectTestNotion(t);
   const jobId = await t.mutation(api.jobs.create, { ...auth, type: "newsletter", url: "https://issue.test" });
   const original = "Place — here";
   const id = await t.run((ctx) =>

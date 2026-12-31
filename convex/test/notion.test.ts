@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "../_generated/api";
-import { auth, withConvex } from "./harness.setup.ts";
+import { auth, connectTestNotion, withConvex } from "./harness.setup.ts";
 import { anchorNeedle, blockSearchText, resolveAnchorIndex } from "../notion";
 
 const read = (...results: unknown[]) => Response.json({ results });
@@ -25,6 +25,7 @@ describe("applying a Notion edit", () => {
 
   it("links to the first new block once and skips an already resolved edit", async () => {
     const t = withConvex();
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
     const suggestionId = await t.run(async (ctx) => {
       const jobId = await ctx.db.insert("jobs", { type: "newsletter", url: "", createdAt: 1, status: "suggested" });
       return ctx.db.insert("suggestions", {
@@ -47,6 +48,7 @@ describe("applying a Notion edit", () => {
 
   it("links to the page when the placement response has no block id", async () => {
     const t = withConvex();
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
     vi.mocked(fetch).mockImplementation(async () => read());
     const insightId = await t.run((ctx) =>
       ctx.db.insert("insights", {
@@ -66,6 +68,7 @@ describe("applying a Notion edit", () => {
 
   it("places the punctuation shown in the Feed and keeps the saved quote in Insights", async () => {
     const t = withConvex();
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
     const raw = "Field notes \u2014 the river rose";
     const { ids } = await t.mutation(api.insights.add, { ...auth, raw, returnIds: true });
     const [insightId] = ids!;
@@ -89,6 +92,7 @@ describe("applying a Notion edit", () => {
 
   it("files an insight before the following passage if the preceding one changed", async () => {
     const t = withConvex();
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
     const insightId = await t.run((ctx) =>
       ctx.db.insert("insights", {
         origin: "manual",
@@ -137,6 +141,7 @@ describe("writing to Notion", () => {
     }[]
   ) {
     const t = withConvex();
+    await connectTestNotion(t);
     const { jobId, ids } = await t.run(async (ctx) => {
       const jobId = await ctx.db.insert("jobs", { type: "newsletter", url: "", createdAt: 1, status: "suggested" });
       const ids = [];
@@ -159,7 +164,6 @@ describe("writing to Notion", () => {
     const apply = (i = 0) => t.action(api.notion.approveAndExecute, { ...auth, suggestionId: ids[i] });
     const statuses = async () => (await t.query(api.suggestions.listByJob, { ...auth, jobId })).map((s) => s.status);
     const exclude = async (id: string) => {
-      await t.mutation(api.connectors.adoptEnvNotion, auth);
       await t.mutation(api.connectors.setNotionConfig, { ...auth, excludePages: [{ id, name: "Private" }] });
     };
     return { t, jobId, ids, apply, statuses, exclude };
@@ -167,6 +171,7 @@ describe("writing to Notion", () => {
 
   async function placement() {
     const t = withConvex();
+    await connectTestNotion(t);
     const id = await t.run((ctx) =>
       ctx.db.insert("insights", {
         origin: "manual",
@@ -274,11 +279,17 @@ describe("writing to Notion", () => {
     expect(await statuses()).toEqual(["executed"]);
   });
 
-  it("returns a previously approved edit to review when the connection is missing", async () => {
-    const { apply, statuses } = await edits({ status: "approved" });
-    vi.stubEnv("NOTION_TOKEN", undefined);
+  it("returns a previously approved edit to review when the connection disappears before writing", async () => {
+    const { t, apply, statuses } = await edits({ status: "approved" });
+    const [workspace] = await t.query(api.connectors.list, auth);
+    vi.mocked(fetch).mockImplementationOnce(async () => {
+      await t.mutation(api.connectors.remove, { ...auth, id: workspace._id });
+      return read();
+    });
     await expect(apply()).rejects.toThrow(/not connected/);
-    expect(fetch).not.toHaveBeenCalled();
+    expect(patches()).toHaveLength(0);
+    expect(await statuses()).toEqual([]);
+    await connectTestNotion(t);
     expect(await statuses()).toEqual(["pending"]);
   });
 
@@ -399,7 +410,7 @@ describe("writing to Notion", () => {
     expect((await t.run((ctx) => ctx.db.get(jobId)))?.status).toBe("suggested");
   });
 
-  it("blocks a saved edit even while writes fall back to the deployment token after disconnect", async () => {
+  it("keeps exclusions when a disconnected deployment token is reconnected for review", async () => {
     const { t, apply, exclude, statuses } = await edits({ status: "pending" }, { status: "pending" });
     await exclude("page-0");
     await t.mutation(internal.connectors.saveNotion, {
@@ -409,6 +420,9 @@ describe("writing to Notion", () => {
     });
     const [workspace] = await t.query(api.connectors.list, auth);
     await t.mutation(api.connectors.remove, { ...auth, id: workspace._id });
+    await expect(apply()).rejects.toThrow(/not connected/);
+    await expect(apply(1)).rejects.toThrow(/not connected/);
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
     await expect(apply()).rejects.toThrow(/Private.*excluded/);
     expect(fetch).not.toHaveBeenCalled();
     await apply(1);
@@ -866,5 +880,440 @@ describe("resolving the insert position", () => {
   it("prefers the last matching line before the edit", () => {
     const ctx = "Leanstral\n[Link](https://mistral.ai/news/leanstral)";
     expect(resolveAnchorIndex(realPage, ctx)).toBe(5);
+  });
+});
+
+describe("suggestions use the current Notion output", () => {
+  const create = {
+    summaryIndex: 0,
+    topic: "Side Effect",
+    action: "create",
+    pageName: "Words",
+    pageId: "DB1",
+    pageUrl: "",
+    content: "An additional effect.",
+  };
+  async function output() {
+    const t = withConvex();
+    await t.mutation(internal.connectors.saveNotion, {
+      name: "Notebook",
+      auth: "token",
+      secret: { accessToken: "test-token" },
+    });
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, databaseId: "db-1" });
+    const jobId = await t.mutation(api.jobs.create, {
+      ...auth,
+      url: "",
+      status: "suggested",
+      type: "article",
+      createdAt: 2,
+    });
+    const job = { ...auth, jobId };
+    const edits = () => t.query(api.suggestions.listByJob, job);
+    const exclude = () =>
+      t.mutation(api.connectors.setNotionConfig, { ...auth, excludePages: [{ id: "Db-1", name: "Private" }] });
+    return { t, job, edits, exclude };
+  }
+  beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("stops draft searches on disconnect even if manual requests have a deployment token", async () => {
+    const { t } = await output();
+    vi.stubEnv("NOTION_TOKEN", "deployment-token");
+    await t.mutation(api.connectors.remove, { ...auth, id: (await t.query(api.connectors.list, auth))[0]._id });
+    await expect(t.action(api.notion.searchPages, { ...auth, query: "Notes", forSuggestion: true })).rejects.toThrow(
+      "not connected",
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  async function untaggedDrafts(t: ReturnType<typeof withConvex>) {
+    const { jobId, suggestionId, insightId } = await t.run(async (ctx) => {
+      const jobId = await ctx.db.insert("jobs", {
+        type: "newsletter",
+        url: "",
+        tldr: ["Issue"],
+        createdAt: 1,
+        status: "suggested",
+      });
+      const suggestionId = await ctx.db.insert("suggestions", {
+        ...create,
+        jobId,
+        action: "insert",
+        status: "pending",
+      });
+      const insightId = await ctx.db.insert("insights", {
+        text: "A quote",
+        origin: "manual",
+        status: "suggested",
+        createdAt: 2,
+        notionPageId: "db1",
+        notionPageName: "Private",
+        notionContent: "> A quote",
+        notionContextAfter: "Next",
+      });
+      return { jobId, suggestionId, insightId };
+    });
+    const job = { ...auth, jobId };
+    const apply = () => t.action(api.notion.approveAndExecute, { ...auth, suggestionId });
+    const insert = () =>
+      t.action(api.notion.executeNotionInsert, { ...auth, suggestionId, pageId: "db1", content: "Edit" });
+    const place = () => t.action(api.notion.placeInsight, { ...auth, insightId });
+    const edits = () => t.query(api.suggestions.listByJob, job);
+    const feed = async () => (await t.query(api.feed.list, auth)).items;
+    return { job, suggestionId, apply, insert, place, edits, feed };
+  }
+
+  async function waiting() {
+    const t = withConvex();
+    vi.stubEnv("NOTION_TOKEN", "original");
+    const id = (await t.mutation(api.connectors.adoptEnvNotion, auth))!;
+    return { t, id, ...(await untaggedDrafts(t)) };
+  }
+
+  it.each(["oauth", "token"] as const)(
+    "keeps edits, quote placements and links that predate an existing %s connection",
+    async (method) => {
+      const t = withConvex();
+      vi.stubEnv("NOTION_TOKEN", "original");
+      const { apply, edits, feed, place } = await untaggedDrafts(t);
+      const url = "https://www.notion.so/db1#saved";
+      const connection = {
+        name: "Notes",
+        auth: method,
+        secret: { accessToken: "signed-in", ...(method === "oauth" ? { workspaceId: "notes" } : {}) },
+      };
+      const id = await t.run(async (ctx) => {
+        await ctx.db.insert("insights", {
+          text: "Saved quote",
+          origin: "manual",
+          status: "placed",
+          createdAt: 3,
+          notionPageUrl: url,
+        });
+        // This installation already had a connection when drafts gained workspace IDs.
+        return ctx.db.insert("connectors", {
+          ...connection,
+          type: "notion",
+          status: "connected",
+          createdAt: 4,
+          updatedAt: 4,
+        });
+      });
+      expect(await edits()).toMatchObject([{ status: "pending" }]);
+      expect(await feed()).toMatchObject([{ place: { pageName: "Private" } }, { notion: 1 }]);
+      const quotes = () => t.query(api.insights.list, auth);
+      expect(await quotes()).toMatchObject([{ notionPageUrl: url }, { notionPageId: "db1" }]);
+      await t.mutation(api.connectors.remove, { ...auth, id });
+      await t.mutation(internal.connectors.saveNotion, {
+        name: "Other",
+        auth: "token",
+        secret: { accessToken: "other" },
+      });
+      expect(await edits()).toEqual([]);
+      expect((await quotes())[0].notionPageUrl).toBeUndefined();
+      await expect(apply()).rejects.toThrow("connection has changed");
+      await expect(place()).rejects.toThrow("connection has changed");
+      expect(fetch).not.toHaveBeenCalled();
+      await t.mutation(internal.connectors.saveNotion, connection);
+      expect(await edits()).toMatchObject([{ status: "pending" }]);
+      vi.mocked(fetch).mockImplementation(async () => read());
+      await expect(apply()).resolves.toHaveProperty("url");
+      await expect(place()).resolves.toHaveProperty("url");
+      expect(patches()).toHaveLength(2);
+    },
+  );
+
+  it("can recover deployment drafts after a different first sign-in without taking that workspace's edits", async () => {
+    const t = withConvex();
+    vi.stubEnv("NOTION_TOKEN", "original");
+    const before = await untaggedDrafts(t);
+    await connectTestNotion(t);
+    const after = await untaggedDrafts(t);
+    expect(await before.edits()).toEqual([]);
+    expect(await after.edits()).toHaveLength(1);
+    const [first] = await t.query(api.connectors.list, auth);
+    await t.mutation(api.connectors.remove, { ...auth, id: first._id });
+    vi.stubEnv("NOTION_TOKEN", "replacement");
+    const replacement = (await t.mutation(api.connectors.adoptEnvNotion, auth))!;
+    expect(await before.edits()).toEqual([]);
+    await t.mutation(api.connectors.remove, { ...auth, id: replacement });
+    vi.stubEnv("NOTION_TOKEN", "original");
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
+    expect(await before.edits()).toHaveLength(1);
+    expect(await after.edits()).toEqual([]);
+    await expect(after.place()).rejects.toThrow("connection has changed");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(["adopt", "same token", "unrelated"])(
+    "only recovers drafts from before Settings with the deployment token (%s)",
+    async (method) => {
+      vi.stubEnv("NOTION_TOKEN", "original");
+      const t = withConvex();
+      const jobId = await t.run(async (ctx) => {
+        const jobId = await ctx.db.insert("jobs", { type: "newsletter", url: "", createdAt: 1, status: "suggested" });
+        await ctx.db.insert("suggestions", { ...create, jobId, status: "pending", action: "insert" });
+        return jobId;
+      });
+      const edits = () => t.query(api.suggestions.listByJob, { ...auth, jobId });
+      expect(await edits()).toEqual([]);
+      if (method === "adopt") await t.mutation(api.connectors.adoptEnvNotion, auth);
+      else
+        await t.mutation(internal.connectors.saveNotion, {
+          name: "Notes",
+          auth: "token",
+          secret: { accessToken: method === "same token" ? "original" : "other" },
+        });
+      expect(await edits()).toHaveLength(method === "unrelated" ? 0 : 1);
+    },
+  );
+
+  it("does not count or change another workspace's proposals from a cached ID", async () => {
+    const { t, id, suggestionId, edits } = await waiting();
+    const pending = async () =>
+      (await t.query(api.digest.snapshot, { ...auth, since: 0, until: Date.now() + 1000 })).suggestions.pending;
+    expect(await pending()).toBe(1);
+    await t.mutation(api.connectors.remove, { ...auth, id });
+    expect(await pending()).toBe(0);
+    expect(await t.query(api.suggestions.getMissingContext, auth)).toEqual([]);
+    const ref = { ...auth, suggestionId };
+    await expect(t.mutation(api.suggestions.updateStatus, { ...ref, status: "rejected" })).rejects.toThrow(
+      "not connected",
+    );
+    await expect(t.mutation(api.suggestions.updateContent, { ...ref, content: "Replaced" })).rejects.toThrow(
+      "not connected",
+    );
+    await expect(t.mutation(api.suggestions.markExecuted, ref)).rejects.toThrow("not connected");
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
+    expect(await edits()).toMatchObject([{ status: "pending", content: create.content }]);
+  });
+
+  it.each(["apply", "insert", "place"] as const)(
+    "blocks a stale %s request with only a deployment token",
+    async (op) => {
+      const pending = await waiting();
+      const { t, id } = pending;
+      await t.mutation(api.connectors.setNotionConfig, { ...auth, excludePages: [{ id: "db1", name: "Private" }] });
+      await t.mutation(api.connectors.remove, { ...auth, id });
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ results: [] }));
+      await expect(pending[op]()).rejects.toThrow("not connected");
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["disconnect", "rotation", "switch"])("keeps older proposals in their workspace after %s", async (change) => {
+    const { t, id, job, edits, feed, apply, insert, place } = await waiting();
+    expect(await edits()).toHaveLength(1);
+    expect(await feed()).toMatchObject([{ place: { pageName: "Private" } }, { notion: 1 }]);
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, excludePages: [{ id: "DB-1", name: "Private" }] });
+    if (change === "rotation") vi.stubEnv("NOTION_TOKEN", "rotated");
+    else await t.mutation(api.connectors.remove, { ...auth, id });
+    if (change === "switch")
+      await t.mutation(internal.connectors.saveNotion, {
+        name: "Other",
+        auth: "token",
+        secret: { accessToken: "other" },
+      });
+    expect(await edits()).toEqual([]);
+    const [quote, issue] = await feed();
+    expect(quote.place).toBeUndefined();
+    expect(quote.title).toBe("A quote");
+    expect(issue.notion).toBe(0);
+    const paginationOpts = { numItems: 10, cursor: null };
+    for (const [row] of [
+      await t.query(api.insights.list, auth),
+      (await t.query(api.insights.listPaged, { ...auth, paginationOpts })).page,
+      (await t.query(api.insights.listPaged, { ...auth, paginationOpts, status: "suggested" })).page,
+    ]) {
+      expect(row.text).toBe("A quote");
+      expect(row.notionPageId).toBeUndefined();
+      expect(row.notionContent).toBeUndefined();
+      expect(row.notionContextAfter).toBeUndefined();
+    }
+    await t.mutation(api.suggestions.rejectAll, job);
+    for (const write of [apply, insert, place]) await expect(write()).rejects.toThrow(/connection|not connected/);
+    expect(fetch).not.toHaveBeenCalled();
+
+    if (change === "rotation") vi.stubEnv("NOTION_TOKEN", "original");
+    else {
+      if (change === "switch")
+        await t.mutation(api.connectors.remove, { ...auth, id: (await t.query(api.connectors.list, auth))[0]._id });
+      expect(await t.mutation(api.connectors.adoptEnvNotion, auth)).toBe(id);
+    }
+    expect(await edits()).toMatchObject([{ status: "pending" }]);
+    expect(await feed()).toMatchObject([{ place: { pageName: "Private" } }, { notion: 1 }]);
+    for (const write of [apply, insert, place]) await expect(write()).rejects.toThrow("Private");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("checks the current root on older placements, approvals and direct inserts", async () => {
+    const { t, apply, insert, place } = await waiting();
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, rootPageId: "root" });
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ parent: { type: "workspace" } }));
+    for (const write of [apply, insert, place]) await expect(write()).rejects.toThrow("root");
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "GET", "GET"]);
+  });
+
+  it.each(["save exclusions", "adopt"])("pins an older deployment connection on %s", async (step) => {
+    const { t, id, edits, place } = await waiting();
+    await t.run((ctx) => ctx.db.patch(id, { notionIdentity: undefined, adoptedNotionDrafts: undefined }));
+    if (step === "adopt") await t.mutation(api.connectors.adoptEnvNotion, auth);
+    else await t.mutation(api.connectors.setNotionConfig, { ...auth, excludePages: [{ id: "db1", name: "Private" }] });
+    expect(await edits()).toHaveLength(1);
+    vi.stubEnv("NOTION_TOKEN", "different");
+    expect(await t.query(api.connectors.list, auth)).toMatchObject([{ status: "error" }]);
+    expect(await edits()).toEqual([]);
+    await expect(place()).rejects.toThrow("not connected");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("accepts one proposal per title across jobs and creates it only on approval", async () => {
+    const { t, job, edits } = await output();
+    const duplicate = { ...create, topic: " side   EFFECT " };
+    await t.mutation(api.suggestions.addBatch, {
+      ...job,
+      suggestions: [create, duplicate, { ...create, pageId: "other", topic: "Elsewhere" }],
+    });
+    const second = await t.mutation(api.jobs.create, {
+      ...auth,
+      url: "",
+      status: "done",
+      type: "article",
+      createdAt: 3,
+    });
+    await t.mutation(api.suggestions.addBatch, { ...auth, jobId: second, suggestions: [duplicate] });
+    expect(await t.query(api.suggestions.listByJob, { ...auth, jobId: second })).toEqual([]);
+    const rows = await edits();
+    expect(rows).toHaveLength(1);
+    expect(fetch).not.toHaveBeenCalled();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ results: [] }))
+      .mockResolvedValueOnce(Response.json({ properties: { Term: { type: "title" } } }))
+      .mockResolvedValueOnce(Response.json({ id: "new-id" }));
+    const result = await t.action(api.notion.approveAndExecute, { ...auth, suggestionId: rows[0]._id });
+    expect(result?.url).toBe("https://www.notion.so/newid");
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[2][1]?.body))).toMatchObject({
+      parent: { database_id: "DB1" },
+      properties: { Term: { title: [{ text: { content: create.topic } }] } },
+    });
+    expect(await edits()).toMatchObject([{ status: "executed", pageUrl: result?.url }]);
+    expect((await t.run((ctx) => ctx.db.get(job.jobId)))?.status).toBe("done");
+  });
+
+  it.each(["single", "bulk"])(
+    "returns a link to an existing page on a later search page during %s approval",
+    async (mode) => {
+      const { t, job, edits } = await output();
+      await t.mutation(api.suggestions.addBatch, { ...job, suggestions: [create] });
+      const match = {
+        id: "other",
+        url: "https://www.notion.so/other",
+        properties: { Name: { type: "title", title: [{ plain_text: "side " }, { plain_text: "EFFECT " }] } },
+      };
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(
+          Response.json({ results: [{ ...match, archived: true }], has_more: true, next_cursor: "next" }),
+        )
+        .mockResolvedValueOnce(Response.json({ results: [match] }));
+      const result =
+        mode === "single"
+          ? t.action(api.notion.approveAndExecute, { ...auth, suggestionId: (await edits())[0]._id })
+          : t.action(api.notion.approveAllAndExecute, job);
+      await expect(result).rejects.toMatchObject({
+        name: "ConvexError",
+        data: { code: "duplicatePage", message: expect.stringContaining("already exists"), url: match.url },
+      });
+      expect(vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+        "/v1/search",
+        "/v1/search",
+      ]);
+      expect(await edits()).toMatchObject([{ status: "pending" }]);
+    },
+  );
+
+  it("checks parent pages before a draft can read or write outside the selected root", async () => {
+    const { t, job, edits, exclude } = await output();
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, rootPageId: "Root" });
+    await t.mutation(api.suggestions.addBatch, { ...job, suggestions: [{ ...create, action: "insert" }] });
+    const suggestionId = (await edits())[0]._id;
+    const read = () => t.action(api.notion.fetchPageAsMarkdown, { ...auth, pageId: "db1", forSuggestion: true });
+    const outside = () => Response.json({ parent: { type: "workspace", workspace: true } });
+    vi.mocked(fetch).mockResolvedValueOnce(outside()).mockResolvedValueOnce(outside());
+    await expect(read()).rejects.toMatchObject({ data: expect.stringContaining("outside the Notion root") });
+    await expect(t.action(api.notion.approveAndExecute, { ...auth, suggestionId })).rejects.toThrow("root");
+    expect(fetch).toHaveBeenCalledTimes(2);
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ parent: { type: "database_id", database_id: "db2" } }))
+      .mockResolvedValueOnce(Response.json({ parent: { type: "page_id", page_id: "root" } }))
+      .mockResolvedValueOnce(Response.json({ results: [paragraph("Allowed")] }));
+    expect(await read()).toContain("Allowed");
+    await exclude();
+    await expect(read()).rejects.toMatchObject({ data: expect.stringContaining("Private is excluded") });
+    expect(fetch).toHaveBeenCalledTimes(5);
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, rootPageId: "" });
+    expect(await t.query(internal.connectors.notionConfig, {})).toEqual({
+      databaseId: "db-1",
+      excludePages: [{ id: "Db-1", name: "Private" }],
+    });
+  });
+
+  it.each([403, 404])("skips a search hit when an ancestor returns %i before the root", async (status) => {
+    const { t } = await output();
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, rootPageId: "root" });
+    const fetchDraft = (pageId: string) =>
+      t.action(api.notion.fetchPageAsMarkdown, { ...auth, pageId, forSuggestion: true });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ parent: { type: "database_id", database_id: "hidden" } }))
+      .mockResolvedValueOnce(new Response("Cannot read database", { status }))
+      .mockResolvedValueOnce(Response.json({ parent: { type: "page_id", page_id: "root" } }))
+      .mockResolvedValueOnce(read(paragraph("Allowed")));
+    await expect(fetchDraft("unrelated")).rejects.toMatchObject({
+      name: "ConvexError",
+      data: "Page is outside the Notion root in Settings",
+    });
+    await expect(fetchDraft("related")).resolves.toContain("Allowed");
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/v1/pages/unrelated",
+      "/v1/databases/hidden",
+      "/v1/pages/related",
+      "/v1/blocks/related/children",
+    ]);
+  });
+
+  it.each([429, 503])("keeps a Notion %i while reading an ancestor as an API failure", async (status) => {
+    const { t } = await output();
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, rootPageId: "root" });
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ parent: { type: "page_id", page_id: "parent" } }))
+      .mockImplementation(async () => new Response("Unavailable", { status, headers: { "Retry-After": "0" } }));
+    await expect(
+      t.action(api.notion.fetchPageAsMarkdown, { ...auth, pageId: "hit", forSuggestion: true }),
+    ).rejects.toThrow(`Notion API ${status}: Unavailable`);
+    expect(fetch).toHaveBeenCalledTimes(status === 429 ? 6 : 2);
+  });
+
+  it("rechecks exclusions on single and bulk approval, direct insert and insight placement", async () => {
+    const { t, job, edits, exclude } = await output();
+    await t.mutation(api.suggestions.addBatch, { ...job, suggestions: [{ ...create, action: "insert" }, create] });
+    const suggestionId = (await edits())[0]._id;
+    const { ids } = await t.mutation(api.insights.add, { ...auth, raw: "First thought", returnIds: true });
+    const insightId = ids![0];
+    const fields = { ...auth, id: insightId, notionPageId: "db1", notionContent: "A thought." };
+    await t.mutation(api.insights.completeEnrich, fields);
+    await exclude();
+    await expect(t.action(api.notion.approveAndExecute, { ...auth, suggestionId })).rejects.toThrow("Private");
+    await expect(t.action(api.notion.approveAllAndExecute, job)).rejects.toThrow("2 of 2");
+    await expect(
+      t.action(api.notion.executeNotionInsert, { ...auth, suggestionId, pageId: "DB1", content: "changed" }),
+    ).rejects.toThrow("Private");
+    await expect(t.action(api.notion.placeInsight, { ...auth, insightId })).rejects.toThrow("Private");
+    expect(await edits()).toMatchObject([{ status: "pending" }, { status: "pending" }]);
+    expect(fetch).not.toHaveBeenCalled();
+    await t.mutation(api.insights.completeEnrich, fields);
+    expect((await t.run((ctx) => ctx.db.get(insightId)))?.notionPageId).toBeUndefined();
   });
 });

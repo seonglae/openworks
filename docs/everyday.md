@@ -60,8 +60,15 @@ See [Configuration](/docs/configuration/#optional) to change calendars.
 ## Insights
 
 Paste text and choose **+ add insight**. Separate multiple entries with
-blank lines. For a screenshot, paste it or choose **+ image**. The worker
-can also extract insights from completed, unarchived newsletters and papers.
+blank lines. For a screenshot, paste it or choose **+ image**.
+
+Without a Notion connection, a summary alone does not start another
+agent run for Insights. The worker looks for quotes only in unarchived
+newsletters and papers marked **settled** (`done`). It skips items
+queued for Notion, even after you disconnect.
+
+With Notion connected, an idea from a paper, article or newsletter can appear in its
+[suggested edit](/docs/intake/#suggested-notion-edits) instead.
 
 On the web, choose one or more agent names to see insights they worked
 on. The status counts update for those agents across the whole list.
@@ -82,8 +89,9 @@ for Notion. Check the page and refresh Insights. Choosing **Place**
 again during the wait won't add a second copy. Dismissing the insight
 stops the next retry. It cannot undo a request already sent to Notion.
 
-Set `NOTION_INSIGHTS_ROOT` on the worker to tell the agent which page
-to search under.
+Set the root page in the Notion connection to limit where the agent
+looks. If you leave it blank, you can set `NOTION_INSIGHTS_ROOT` on the
+worker for Insights alone.
 
 To import, [connect Notion](/docs/configuration/#connectors), open
 **import from notion**, paste a page URL or ID and choose **import**.

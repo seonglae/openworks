@@ -619,9 +619,11 @@ private struct InsightCard: View {
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: theme.space(2)) {
-                    Text(UIText.t("맞는 출력 페이지가 없어요", "No fitting output page") + (row.reason.map { ": \($0)" } ?? ""))
-                        .themeText(.meta)
-                        .foregroundStyle(Theme.secondary)
+                    if let reason = row.reason {
+                        Text(UIText.t("맞는 출력 페이지가 없어요", "No fitting output page") + ": \(reason)")
+                            .themeText(.meta)
+                            .foregroundStyle(Theme.secondary)
+                    }
                     Spacer(minLength: theme.space(1))
                     Button(UIText.t("닫기", "Dismiss")) {
                         Task { await model.setStatus(row, "dismissed") }

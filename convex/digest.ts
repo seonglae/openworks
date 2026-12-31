@@ -6,6 +6,7 @@ import { DIGEST_KINDS, type DigestKind } from "@openworks/domain";
 import { mutation, query } from "./_generated/server";
 import { requireOwner } from "./auth";
 import { literals } from "./validators.ts";
+import { matchesNotion, notionScope } from "./connectors";
 
 const KIND = literals(DIGEST_KINDS);
 
@@ -167,13 +168,18 @@ export const snapshot = query({
 
     // Notion suggestions the user acted on. `suggestions` carries no timestamp
     // of its own, so the window is taken from _creationTime.
-    const inWin = await budget.entries(
-      ctx.db
-        .query("suggestions")
-        .withIndex("by_creation_time", (q) => q.gte("_creationTime", w.since).lt("_creationTime", w.until))
-        .order("desc"),
-      { ceilingMiB: 11, limit: SCAN * 2 },
-    );
+    const scope = await notionScope(ctx);
+    const inWin = scope
+      ? (
+          await budget.entries(
+            ctx.db
+              .query("suggestions")
+              .withIndex("by_creation_time", (q) => q.gte("_creationTime", w.since).lt("_creationTime", w.until))
+              .order("desc"),
+            { ceilingMiB: 11, limit: SCAN * 2 },
+          )
+        ).filter((row) => matchesNotion(scope, row))
+      : [];
     const suggestions = {
       approved: inWin.filter((r) => r.status === "approved" || r.status === "executed").length,
       rejected: inWin.filter((r) => r.status === "rejected").length,

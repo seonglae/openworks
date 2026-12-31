@@ -12,7 +12,7 @@ import {
   type UiLanguage,
 } from "@openworks/domain";
 import { api } from "../../convex/_generated/api";
-import { ConnectorBadge, ConnectorCard } from "./Connections";
+import { ConnectorBadge, ConnectorCard, OUTPUT_LANGUAGES } from "./Connections";
 import { MODES } from "./shared/modes";
 
 // A fresh deployment's first screen. The language comes first, since every
@@ -58,12 +58,6 @@ const WORDS = {
 const APP_LANGUAGES: { code: UiLanguage; label: string }[] = [
   { code: "en", label: "English" },
   { code: "ko", label: "한국어" },
-];
-const OUTPUT_LANGUAGES = [
-  { code: "en", label: "English" },
-  { code: "ko", label: "한국어" },
-  { code: "ja", label: "日本語" },
-  { code: "zh", label: "中文" },
 ];
 
 const tabIcon = (key: string): LucideIcon => MODES.find((m) => m.key === key)?.icon ?? Link2;

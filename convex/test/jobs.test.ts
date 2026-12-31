@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { JOB_STATUSES, JOB_TYPES, type JobStatus, type JobType } from "@openworks/domain";
 import { api, internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 type Harness = ReturnType<typeof withConvex>;
 type JobSeed = Partial<Omit<Doc<"jobs">, "_id" | "_creationTime">>;
@@ -334,6 +334,7 @@ describe("job.summarized", () => {
 
   it("also covers jobs going straight to done during resolution or recovery", async () => {
     const t = withConvex();
+    await connectTestNotion(t);
     await t.mutation(api.agentSubscriptions.subscribe, subscription);
     const resolved = await seedJob(t, { status: "suggesting" });
     await seedSuggestion(t, resolved);

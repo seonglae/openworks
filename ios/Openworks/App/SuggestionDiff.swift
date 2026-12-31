@@ -59,6 +59,9 @@ struct SuggestionDiff: View {
 
     private var heading: some View {
         VStack(alignment: .leading, spacing: theme.space(0.25)) {
+            if suggestion["action"] as? String == "create" {
+                Text(UIText.t("새 페이지", "New page")).themeText(.meta).foregroundStyle(Theme.success)
+            }
             Text((suggestion["pageName"] as? String) ?? UIText.t("페이지", "Page"))
                 .themeText(.title)
                 .lineLimit(compact ? 1 : nil)

@@ -1,7 +1,28 @@
 import { useState } from "react";
+import { ConvexError } from "convex/values";
 import { useUiText } from "./useUiText.ts";
 
 export type OpenNotion = (apply: () => Promise<{ url: string } | null>) => Promise<void>;
+
+export function NotionFailure({ error, fallback }: { error: unknown; fallback?: string }) {
+  const { t } = useUiText();
+  const data = error instanceof ConvexError ? error.data : null;
+  if (
+    data?.code !== "duplicatePage" ||
+    typeof data.message !== "string" ||
+    typeof data.url !== "string" ||
+    !data.url.startsWith("https://")
+  )
+    return fallback ?? t("notionFailed");
+  return (
+    <>
+      {data.message}{" "}
+      <a className="underline" target="_blank" rel="noreferrer" href={data.url}>
+        {t("openNotion")}
+      </a>
+    </>
+  );
+}
 
 export function useNotionTab() {
   const { t } = useUiText();

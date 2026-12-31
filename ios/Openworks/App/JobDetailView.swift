@@ -30,7 +30,7 @@ final class JobDetailModel: ObservableObject {
 
     }
 
-    @Published var suggestionError: String?
+    @Published var suggestionError: AttributedString?
 
     func approve(id: String, jobId: String) async {
         let page = (suggestions.first { $0["_id"] as? String == id }?["pageUrl"] as? String).flatMap(URL.init(string:))
@@ -74,9 +74,9 @@ final class JobDetailModel: ObservableObject {
             suggestions = try await ConvexHTTP.suggestions(jobId: jobId)
             suggestionError = nil
             if status == "approved", suggestions.contains(where: { $0["status"] as? String == "approved" }) {
-                suggestionError = UIText.t("일부 제안을 적용하지 못했어요. 다시 시도하세요.", "Some suggestions could not be applied. Try again.")
+                suggestionError = AttributedString(UIText.t("일부 제안을 적용하지 못했어요. 다시 시도하세요.", "Some suggestions could not be applied. Try again."))
             }
-        } catch { suggestionError = UIText.failure(error) }
+        } catch { suggestionError = UIText.failure(error).map { suggestionNotice(error, fallback: $0) } }
     }
 
     var pendingCount: Int {
@@ -178,12 +178,11 @@ struct JobDetailView: View {
                     .themeText(.meta).foregroundStyle(Theme.failure).glassRow().glassRowLayout()
             }
             if let error = model.suggestionError {
-                LoadFailure(message: error).glassRow().glassRowLayout()
+                Text(error).themeText(.meta).foregroundStyle(Theme.failure).glassRow().glassRowLayout()
             }
             if model.suggestions.isEmpty && model.error == nil {
                 if model.loading {
                     VStack(alignment: .leading, spacing: theme.space(1.5)) {
-                        OutputMark(type: "notion")
                         SuggestionDiff(suggestion: SuggestionDiff.placeholder, busy: false, onApply: {}, onReject: {})
                     }.loadingPlaceholder().glassRow().glassRowLayout()
                 } else if model.job?["notionPush"] as? String != "failed" {

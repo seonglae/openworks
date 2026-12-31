@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { preparePullRequest, prRoot } from "./pr-fix.mts";
 import { createWorkerQueues, createConvexRun } from "./worker-queues.mts";
 import { processJob } from "./job-worker.mts";
+import { writeNotionEdits, insightPlacement } from "./notion-push.mts";
 import { writePaperCard } from "./paper-card.mts";
 import { writeTopicName } from "./topic-name.mts";
 import { createMailbox } from "./mailbox.mts";
@@ -27,6 +28,7 @@ import { connectConvexWatcher, createConvexClient, loadWorkerEnv, sourceReload }
 import {
   brief,
   citationFormat,
+  languageNames,
   newsletterSource,
   readingFile,
   readingPrompt,
@@ -201,12 +203,6 @@ async function validateJobLinks(jobId: string) {
 
 // Resolve the user-configured output language from appSettings (no auth —
 // singleton row). Cached for 30s so we don't hit Convex once per job spawn.
-const LANGUAGE_NAMES: Record<string, string> = {
-  ko: "Korean",
-  en: "English",
-  ja: "Japanese",
-  zh: "Chinese",
-};
 let langCache: { value: string; expiresAt: number } | null = null;
 async function getLanguageName(): Promise<string> {
   const now = Date.now();
@@ -217,7 +213,7 @@ async function getLanguageName(): Promise<string> {
     if (raw) {
       const row = JSON.parse(raw);
       const code = (row?.language as string | undefined) ?? "en";
-      resolved = LANGUAGE_NAMES[code] ?? "Korean";
+      resolved = languageNames[code] ?? "Korean";
     }
   } catch {}
   langCache = { value: resolved, expiresAt: now + 30_000 };
@@ -248,9 +244,7 @@ async function buildLegacyPrompt(job) {
       `   Line 2 = science (biotech, hardware, physics, materials, biology, medicine, regulation, legal, social — anything notable that doesn't fit research or industry).`,
       `   Bundle the most interesting items in each bucket with specific names and numbers. Skip pure sponsor / ad slots. If a bucket has nothing in this issue, the sentence should plainly say so in ${lang}.`,
       `3. Write the array via: ${CONVEX_RUN} jobs:setTldr '{"jobId":"${job._id}","tldr":["<line0>","<line1>","<line2>"]${SK}}'`,
-      `4. Clear the flag: ${CONVEX_RUN} jobs:clearTldrOnly '{"jobId":"${job._id}"${SK}}'`,
-      `5. Restore status to suggested: ${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"suggested"${SK}}'`,
-      `Exit after step 5. Do NOT mark the job done; terminal status for newsletter jobs is 'suggested' (set by the user later via UI approval).`,
+      `4. Restore the status with ${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"suggested"${SK}}' and stop.`,
     ].join("\n");
   }
 
@@ -264,13 +258,8 @@ async function buildLegacyPrompt(job) {
       `Call summaries:addBatch with one row per story in reading order. Include index, title, category, summary and keywords. Write in ${lang} and keep English technical terms.`,
       ...storyFields(lang),
       `After writing summaries, also call jobs:setTldr with a 3-element array of ${lang} strings, one sentence per bucket, ${brief}. Keep English technical terms. Line 0 = research (AI/ML papers, technical findings, new methods, datasets, benchmarks, model releases with concrete capability claims). Line 1 = industry (company moves: IPO, acquisition, layoffs, funding, partnerships, leadership changes, product launches without deep research substance). Line 2 = science (biotech, hardware, physics, materials, biology, medicine, regulation, legal, social — anything notable that does not fit research or industry). Inside each bucket pick the one or two most interesting items by novelty / surprise / significance and bundle them in one sentence with specific names and numbers. Skip pure sponsor / ad slots. If a bucket has nothing in this issue, the sentence should plainly say so in ${lang}.`,
-      "Call suggestions:addBatch after saving the summaries and TLDR, even if the suggestions array is empty.",
-      "When writing suggestions, notion-fetch each target page and extract real markdown content for contextBefore/contextAfter — copy actual page markdown lines around the insertion point, NOT descriptions like 'Separator' or '(end of page)'.",
-      "Insertion placement rules — STRICT: (1) Find the existing block group that already lists related links/papers on the target page (typically a bulleted list of arxiv / github / project URLs). The new entry MUST land inside that group, NOT at the bottom of the page. (2) NEVER append below the page's breadcrumb / final horizontal divider / trailing horizontal rule — anything below the last `---` divider is reserved appendix and must not receive auto-content. (3) If no link-block exists, insert right after the closing paragraph of the most relevant section, still ABOVE any trailing divider.",
-      "Topic-fit rules: pick the Notion page whose core subject matches the paper / item's primary concept. Do NOT slot a paper under a page just because the page name shares one keyword with the company / lab attached to the paper — e.g. a paper about 'World Action Model' should not be parked under a page about 'Spark World Labs' unless that page itself is the canonical home for World Action Model research. Prefer 'no suggestion' over a forced topical fit.",
-      "URL normalization: rewrite any alphaxiv.org/abs/<id> or alphaxiv.org/pdf/<id> link to the corresponding arxiv.org/abs/<id> URL before saving it as the suggestion's URL or inlining it in suggestion content. Always link arXiv abstracts via arxiv.org, never alphaxiv.org.",
-      "LINK VERIFICATION (MANDATORY): every URL you write (inline markdown links inside summaries, each summary's url field, every suggestion URL) must be verified reachable BEFORE you write it: run `curl -s -o /dev/null -w '%{http_code}' -L --max-time 8 '<url>'` and require a 2xx code. NEVER write a URL from memory or by guessing a path (e.g. vendor.com/product-name); guessed paths 404 constantly. If the check prints 404 or fails, WebSearch the correct canonical URL and verify THAT; if nothing verifies, drop the link and write plain text instead. The worker re-validates all links after you finish and strips dead ones, so unverified links are wasted output.",
-      "When suggestions are written, do NOT call jobs:updateStatus done. The terminal status for your run is 'suggested' (set automatically by suggestions:addBatch). 'done' is reserved for AFTER the user approves suggestions through the UI — agent never sets it. If you wrote zero suggestions (e.g. issue had no research items worth dropping into Notion), still leave status at 'suggested' — do NOT mark done. Exit immediately after suggestions:addBatch.",
+      "Verify every summary URL and inline link with `curl -s -o /dev/null -w '%{http_code}' -L --max-time 8 '<url>'`. Require a 2xx code. Never guess a URL. If a check fails, find the canonical URL with WebSearch and verify it. Use plain text if no link works.",
+      `Finish after saving the summaries and TLDR: ${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"suggested"${SK}}'. Leave all other work to the worker.`,
     ].join(" ");
   }
 
@@ -424,7 +413,7 @@ async function buildLegacyPrompt(job) {
       "   - keywords: relevant tags",
       "   - url: the paper URL (or empty string if pasted)",
       `4. Call jobs:setTldr with a 3-element array. Line 1 motivation (what problem this paper attacks and why it matters). Line 2 method + headline result (what they did + the concrete number / outcome). Line 3 takeaway (why a researcher should remember this paper). One short ${lang} sentence each, keep English technical terms.`,
-      "5. Update job status to 'suggested' (skip Notion suggestions).",
+      "5. Update job status to 'suggested' and stop. Leave all other work to the worker.",
     );
     return parts.join("\n");
   }
@@ -588,7 +577,7 @@ ${CONVEX_RUN} jobs:updateStatus '{"jobId":"${job._id}","status":"done"${SK}}'`;
     "   - keywords: relevant tags",
     ...storyFields(lang),
     `4. Call jobs:setTldr with a 3-element array. Line 1 core claim (what the article argues or reports). Line 2 evidence + persuasiveness (key data plus how convincing). Line 3 so-what (why it matters, who should care). One ${lang} sentence each, ${brief}. Keep English technical terms.`,
-    "5. Update job status to 'suggested' (skip Notion suggestions).",
+    "5. Update job status to 'suggested' and stop. Leave all other work to the worker.",
   );
   return parts.join("\n");
 }
@@ -1215,13 +1204,8 @@ async function pollPaperLinks() {
   }
 }
 
-// Insights tab: enrich one collected quote/insight and pick its single best
-// Notion page. Preserves the original text verbatim (image rows have their
-// text extracted from the screenshot first). Mirrors pollPaperLinks.
-//
-// Naming one page narrows the search to the part of the workspace that holds
-// notes. Left unset the agent searches everything, and the larger the
-// workspace the worse the page it settles on.
+// A separate root for quotes can narrow the search when the connection
+// has no root of its own.
 const NOTION_INSIGHTS_ROOT = process.env.NOTION_INSIGHTS_ROOT;
 const activeInsights = new Set<string>();
 async function processInsight(row: { _id: string; text?: string; imageId?: string }) {
@@ -1241,8 +1225,15 @@ async function processInsight(row: { _id: string; text?: string; imageId?: strin
         imgLine = `The insight was pasted as a SCREENSHOT at ${process.cwd()}/${imgPath.replace("./", "")}. Read/view that image FIRST and extract the exact quote text from it (verbatim).`;
       }
     }
+    const connections = await convexFetch("connectors:list");
+    const output = connections.find((r) => r.type === "notion" && r.status === "connected");
+    const placement = insightPlacement(
+      output ? (output.config ?? {}) : null,
+      { run: CONVEX_RUN, key: SK },
+      NOTION_INSIGHTS_ROOT,
+    );
     const prompt = [
-      "You are filing a single short insight/quote (a few sentences, at most one paragraph) into the reader's Notion knowledge base.",
+      "Enrich one short note or quote.",
       "Preserve the ORIGINAL text verbatim; only fix obvious grammar/spacing. Do not paraphrase or expand it.",
       hadText ? `INSIGHT: ${row.text}` : "",
       imgLine,
@@ -1252,17 +1243,15 @@ async function processInsight(row: { _id: string; text?: string; imageId?: strin
       "3. Write a short interpretation (what it means, how it connects).",
       "4. Write a short evaluation (a critical judgment, paper-review tone).",
       "5. Produce 2-5 lowercase tags.",
-      `6. Use notion-search ${NOTION_INSIGHTS_ROOT ? `under the root page (page_url id ${NOTION_INSIGHTS_ROOT})` : "across the workspace"} to find the SINGLE best page to file this quote. notion-fetch that page, note how existing quote blocks there are formatted, and produce the exact markdown to insert. Default format is a Notion quote line then an attribution line:`,
-      "   > <the quote text>",
-      "   — <author, source>",
-      "   Adapt to the page's own convention if it differs. Capture 2-3 real surrounding blocks (verbatim markdown) as contextBefore/After around the insertion point. If NO page genuinely fits, set notionPageId to null and explain why in notionReason.",
-      'Output ONLY a JSON object, no prose: {"text":"","source":"","interpretation":"","evaluation":"","tags":[],"notionPageId":"","notionPageName":"","notionPageUrl":"","notionContent":"","notionContextBefore":"","notionContextAfter":"","notionReason":""}. Use empty string / null where unknown.',
+      "Return only a JSON object with fields text, source, interpretation, evaluation and tags. Use empty strings for unknown details.",
+      placement,
     ]
       .filter(Boolean)
       .join("\n");
     const result = await runActor({
       order: orderFor("insight"),
       prompt,
+      skipMcp: true,
       cwd: process.cwd(),
       env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
       mode: "agent",
@@ -1283,13 +1272,18 @@ async function processInsight(row: { _id: string; text?: string; imageId?: strin
       evaluation: j.evaluation || undefined,
       tags: Array.isArray(j.tags) ? j.tags.slice(0, 8).map(String) : undefined,
       provider: result.provider,
-      notionPageId: j.notionPageId || undefined,
-      notionPageName: j.notionPageName || undefined,
-      notionPageUrl: j.notionPageUrl || undefined,
-      notionContent: j.notionContent || undefined,
-      notionContextBefore: j.notionContextBefore || undefined,
-      notionContextAfter: j.notionContextAfter || undefined,
-      notionReason: j.notionReason || undefined,
+      ...(output
+        ? {
+            notionConnectorId: output._id,
+            notionPageId: j.notionPageId || undefined,
+            notionPageName: j.notionPageName || undefined,
+            notionPageUrl: j.notionPageUrl || undefined,
+            notionContent: j.notionContent || undefined,
+            notionContextBefore: j.notionContextBefore || undefined,
+            notionContextAfter: j.notionContextAfter || undefined,
+            notionReason: j.notionReason || undefined,
+          }
+        : {}),
     });
     console.log(`[worker] insight ${row._id} enriched -> ${j.notionPageName || "no page"}`);
   } catch (e: any) {
@@ -1322,10 +1316,11 @@ async function pollInsights() {
   }
 }
 
-// High-bar auto-harvest: pull only genuinely core insights out of a done
-// newsletter/paper job's summaries (usually zero). Each job scanned once.
+// With Notion connected the draft already covers the useful idea, so
+// the queue only offers standalone insights when there is no connection.
 let harvestRunning = false;
-async function pollInsightHarvest() {
+async function pollInsightHarvest(pushed?: unknown) {
+  if (Array.isArray(pushed) && !pushed.length) return;
   if (harvestRunning || !readyForText()) return;
   const free = freeSlots();
   if (free <= 0) return;
@@ -1358,10 +1353,8 @@ async function pollInsightHarvest() {
           env: { ...process.env, CLAUDECODE: undefined, OPENWORKS_WORKER: "1" },
           mode: "agent",
           signal: background.signal,
-          stillWanted: async () => {
-            const live = await convexFetch("jobs:getById", { jobId: job.jobId });
-            return live?.status === "done" && !live.archived && !live.insightsHarvestedAt;
-          },
+          skipMcp: true,
+          stillWanted: () => convexFetch("insights:harvestWanted", { jobId: job.jobId }),
         });
         const mm = result.stdout.match(/\[[\s\S]*\]/);
         const items = mm ? JSON.parse(mm[0]) : [];
@@ -1986,6 +1979,7 @@ const queues = createWorkerQueues({
   readyForText,
   wake: wakeQueues,
   startChat: answerChat,
+  startNotion: (task, controls) => writeNotionEdits(task, { run: CONVEX_RUN, key: SK }, controls),
   startPaperCard: async (paper, controls) => writePaperCard(paper, await getLanguageName(), controls),
   startTopicName: async (topic, controls) => writeTopicName(topic, await getLanguageName(), controls),
   startJob: (job, provider, signal) =>
@@ -1999,7 +1993,7 @@ const queues = createWorkerQueues({
       defer: () => queues.defer(job._id),
     }),
 });
-const { runWatch, pollJobs, pollStuck, pollChats, pollPaperCards, pollTopicNames } = queues;
+const { runWatch, pollJobs, pollStuck, pollChats, pollPaperCards, pollPaperNotion, pollTopicNames } = queues;
 const { pollWorkflowSteps } = workflowWorker;
 
 type BibEntry = { type: string; key: string; fields: Record<string, string> };
@@ -2275,8 +2269,7 @@ async function pollEmbeddings() {
 // Pickup also got faster: an item arrives as a push instead of waiting out a
 // tick, which is what the 1s request ticker was reaching for.
 // `run` is called with the pushed result when a subscription fires, and with
-// nothing by the sweep. Only the setup queue uses the value, to skip a listing
-// it would otherwise repeat.
+// nothing by the sweep. Queues can reuse pushed IDs to avoid a second read.
 type Watch = { query: string; args?: Record<string, unknown>; run: (pushed?: unknown) => void | Promise<void> };
 const WATCHES: Watch[] = [
   { query: "jobs:getAllPending", run: pollJobs },
@@ -2295,6 +2288,7 @@ const WATCHES: Watch[] = [
   { query: "topics:unlabeled", args: { limit: 3 }, run: pollTopicNames },
   { query: "insights:listNew", run: pollInsights },
   { query: "insights:listHarvestable", args: { limit: 1 }, run: pollInsightHarvest },
+  { query: "notionPush:queue", args: { limit: 2 }, run: pollPaperNotion },
   { query: "mailbox:getPendingRequest", args: workerOwner, run: handleMailbox },
   { query: "calendar:getPendingRequest", args: workerOwner, run: handleCalendar },
   { query: "researchCitations:getPendingRequest", args: workerOwner, run: handleCitations },
@@ -2325,6 +2319,7 @@ const CAPACITY_BOUND: Watch["run"][] = [
   pollTopicNames,
   pollInsights,
   pollInsightHarvest,
+  pollPaperNotion,
 ];
 function wakeQueues() {
   if (!stopping()) for (const run of CAPACITY_BOUND) void runWatch(run);

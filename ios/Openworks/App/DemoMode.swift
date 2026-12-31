@@ -102,7 +102,7 @@ private final class DemoFixtures {
                     "iphoneHiddenTabs": [String](),
                     "onboarding": ["doneAt": now, "inputs": ["links"], "outputs": ["notion"]],
                     "github": ["loggedIn": false], "google": ["loggedIn": false]]
-        connectors = [["_id": "sample-notion", "type": "notion", "name": "Study notebook", "auth": "token", "status": "connected", "config": ["rootPageId": "sample-page"]]]
+        connectors = [["_id": "sample-notion", "type": "notion", "name": "Study notebook", "auth": "env", "status": "connected", "config": ["rootPageId": "sample-page"]]]
     }
 
     private static func sketch() -> UIImage {
@@ -416,7 +416,7 @@ private final class DemoFixtures {
         case "connectors:list": return connectors
         case "setup:latestByKind": return NSNull()
         case "setup:request": return ["id": "sample-check"]
-        case "connectors:connectNotionToken", "connectors:addObsidian", "connectors:setNotionConfig", "connectors:remove": return NSNull()
+        case "connectors:connectNotionToken", "connectors:addObsidian", "connectors:setNotionConfig", "connectors:setNotionExclusion", "connectors:remove": return NSNull()
         case "notion:searchPages": return [["id": "sample-page", "title": "Study notes"]]
         case "notion:exportVocab": return ["count": expressions.count]
         case "notion:importVocabFromNotion": return ["imported": 1, "found": 1]

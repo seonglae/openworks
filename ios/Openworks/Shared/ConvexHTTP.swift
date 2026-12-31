@@ -1,7 +1,7 @@
 import Foundation
 
 enum ConvexError: LocalizedError, Equatable {
-    case notConfigured, badURL, shape, requestFailed, functionFailed(String), server(String)
+    case notConfigured, badURL, shape, requestFailed, functionFailed(String), server(String), duplicatePage(String, URL)
     var errorDescription: String? { message }
     var message: String {
         switch self {
@@ -14,16 +14,25 @@ enum ConvexError: LocalizedError, Equatable {
                             "Try again. If the request still fails, check the server URL and service key in Settings.")
         case .functionFailed("connectors:connectNotionToken"):
             return UIText.t("Notion 통합 토큰을 확인하고 다시 시도해 주세요.", "Check your Notion integration token and try again.")
-        case .functionFailed("connectors:setNotionConfig"):
+        case .functionFailed("connectors:setNotionConfig"), .functionFailed("connectors:setNotionExclusion"):
             return UIText.t("설정에서 Notion을 연결한 후 다시 시도해 주세요.", "Connect Notion in Settings, then try again.")
         case .functionFailed("github:mergePR"):
             return UIText.t("GitHub에서 PR을 열어 충돌이 있는지, 필요한 리뷰를 받았는지 확인하세요.",
                             "Open the pull request on GitHub and check for conflicts or required reviews.")
         case .functionFailed:
             return UIText.t("요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요.", "Could not complete the request. Please try again in a moment.")
-        case .server(let message): return message
+        case .server(let message), .duplicatePage(let message, _): return message
         }
     }
+}
+
+func suggestionNotice(_ error: Error, fallback: String) -> AttributedString {
+    guard let failure = error as? ConvexError, case let .duplicatePage(message, url) = failure else {
+        return AttributedString(fallback)
+    }
+    var link = AttributedString(UIText.t("Notion에서 열기", "Open in Notion"))
+    link.link = url
+    return AttributedString(message + " ") + link
 }
 
 struct ConvexHTTP {
@@ -70,14 +79,18 @@ struct ConvexHTTP {
 
     static func responseValue(_ data: Data, statusCode: Int, path: String) throws -> Any {
         // Convex uses HTTP 560 when the function ran and threw. Its diagnostic can include a stack trace.
-        if statusCode == 560 { throw ConvexError.functionFailed(path) }
-        guard (200..<300).contains(statusCode) else { throw ConvexError.requestFailed }
-        guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw ConvexError.shape }
-        switch result["status"] as? String {
-        case "success": return result["value"] ?? NSNull()
-        case "error": throw ConvexError.functionFailed(path)
-        default: throw ConvexError.shape
+        guard (200..<300).contains(statusCode) || statusCode == 560 else { throw ConvexError.requestFailed }
+        let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        if statusCode == 560 || result?["status"] as? String == "error" {
+            if let details = result?["errorData"] as? [String: Any], details["code"] as? String == "duplicatePage",
+               let message = details["message"] as? String, let address = details["url"] as? String,
+               let url = URL(string: address), url.scheme == "https", url.host != nil {
+                throw ConvexError.duplicatePage(message, url)
+            }
+            throw ConvexError.functionFailed(path)
         }
+        guard let result, result["status"] as? String == "success" else { throw ConvexError.shape }
+        return result["value"] ?? NSNull()
     }
 
     static func query(_ path: String, args: [String: Any] = [:]) async throws -> Any {
@@ -138,8 +151,9 @@ struct ConvexHTTP {
         return value
     }
 
-    static func archive(jobId: String) async throws {
-        try await mutation("jobs:archive", args: ["jobId": jobId])
+    static func archive(jobId: String, afterReview: Bool) async throws -> Bool {
+        let result = try await mutation("jobs:archive", args: ["jobId": jobId, "afterReview": afterReview])
+        return result as? Bool ?? true
     }
 
     static func unarchive(jobId: String) async throws {

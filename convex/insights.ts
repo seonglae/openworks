@@ -4,9 +4,10 @@ import { plain } from "./lib/plain";
 import { v } from "convex/values";
 import { paginationOptsValidator } from "convex/server";
 import { EDIT_WRITE_MS } from "@openworks/domain";
-import { mutation, query, internalMutation, type MutationCtx } from "./_generated/server";
+import { mutation, query, internalMutation, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
+import { connectedNotion, excludedPage, matchesNotion, notionScope } from "./connectors";
 import { rejectReason } from "./validators.ts";
 
 // Display order: whatever still needs the user's attention comes first, then
@@ -126,11 +127,32 @@ export const imageUrl = query({
   },
 });
 
+const clearPlacement = {
+  notionConnectorId: undefined,
+  notionPageId: undefined,
+  notionPageName: undefined,
+  notionPageUrl: undefined,
+  notionContent: undefined,
+  notionContextBefore: undefined,
+  notionContextAfter: undefined,
+  notionReason: undefined,
+};
+const placementFields = Object.keys(clearPlacement);
+const hasPlacement = (row: object) => placementFields.some((key) => key in row);
+
+// The quote and its interpretation stay readable in every workspace.
+async function visibleInsights(ctx: QueryCtx, rows: Doc<"insights">[]): Promise<Doc<"insights">[]> {
+  if (!rows.some(hasPlacement)) return rows;
+  const scope = await notionScope(ctx);
+  return rows.map((row) => (scope && matchesNotion(scope, row) ? row : { ...row, ...clearPlacement }));
+}
+
 export const list = query({
   args: { serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return await ctx.db.query("insights").withIndex("by_createdAt").order("desc").collect();
+    const rows = await ctx.db.query("insights").withIndex("by_createdAt").order("desc").collect();
+    return await visibleInsights(ctx, rows);
   },
 });
 
@@ -161,7 +183,10 @@ export const listPaged = query({
         : source;
       return byProvider(rows, args.providers);
     };
-    if (args.status) return stream(args.status).paginate(args.paginationOpts);
+    if (args.status) {
+      const res = await stream(args.status).paginate(args.paginationOpts);
+      return { ...res, page: await visibleInsights(ctx, res.page) };
+    }
 
     const raw = args.paginationOpts.cursor;
     const sep = raw ? raw.indexOf(":") : -1;
@@ -183,7 +208,7 @@ export const listPaged = query({
     // Exhausting a stream hands the next page to the following status.
     const nextRank = res.isDone ? rankIdx + 1 : rankIdx;
     return {
-      page: res.page,
+      page: await visibleInsights(ctx, res.page),
       isDone: res.isDone && nextRank >= ranks.length,
       continueCursor: `${nextRank}:${res.isDone ? "" : res.continueCursor}`,
     };
@@ -232,13 +257,7 @@ export const updateText = mutation({
       interpretation: undefined,
       evaluation: undefined,
       tags: undefined,
-      notionPageId: undefined,
-      notionPageName: undefined,
-      notionPageUrl: undefined,
-      notionContent: undefined,
-      notionContextBefore: undefined,
-      notionContextAfter: undefined,
-      notionReason: undefined,
+      ...clearPlacement,
       error: undefined,
     });
   },
@@ -262,10 +281,11 @@ export const listNew = query({
   args: { serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    return await ctx.db
+    const rows = await ctx.db
       .query("insights")
       .withIndex("by_status", (q) => q.eq("status", "new"))
       .collect();
+    return await visibleInsights(ctx, rows);
   },
 });
 
@@ -299,6 +319,7 @@ export const completeEnrich = mutation({
     evaluation: v.optional(v.string()),
     tags: v.optional(v.array(v.string())),
     provider: v.optional(v.string()),
+    notionConnectorId: v.optional(v.id("connectors")),
     notionPageId: v.optional(v.string()),
     notionPageName: v.optional(v.string()),
     notionPageUrl: v.optional(v.string()),
@@ -312,6 +333,7 @@ export const completeEnrich = mutation({
     await requireOwner(ctx, args.serviceKey);
     const { id, serviceKey: _sk, text, ...fields } = args;
     const patch: Record<string, unknown> = {
+      ...clearPlacement,
       ...fields,
       status: "suggested",
       placementClaim: undefined,
@@ -319,6 +341,16 @@ export const completeEnrich = mutation({
     };
     for (const field of ["interpretation", "evaluation", "tags", "notionContent", "notionReason", "source"] as const) {
       if (fields[field] !== undefined) patch[field] = plain(fields[field]);
+    }
+    if (hasPlacement(fields)) {
+      const output = await connectedNotion(ctx);
+      if (
+        !output ||
+        (fields.notionConnectorId && fields.notionConnectorId !== output._id) ||
+        (fields.notionPageId && excludedPage(output.config, fields.notionPageId))
+      ) {
+        Object.assign(patch, clearPlacement);
+      } else patch.notionConnectorId = output._id;
     }
     const incoming = typeof text === "string" ? text.trim() : "";
     if (incoming) {
@@ -345,7 +377,26 @@ export const setError = mutation({
   },
 });
 
-// --- worker: auto-harvest from done newsletter/paper jobs ---
+// A connection can change while the worker is reading the summaries.
+async function canHarvest(ctx: Pick<QueryCtx, "db">, jobId: Id<"jobs">) {
+  const job = await ctx.db.get(jobId);
+  return (
+    job?.status === "done" &&
+    (job.type === "newsletter" || job.type === "paper") &&
+    !job.archived &&
+    job.insightsHarvestedAt === undefined &&
+    !job.notionConnectorId &&
+    !(await connectedNotion(ctx))
+  );
+}
+
+export const harvestWanted = query({
+  args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
+  handler: async (ctx, args) => {
+    await requireOwner(ctx, args.serviceKey);
+    return await canHarvest(ctx, args.jobId);
+  },
+});
 
 export const addHarvested = mutation({
   args: {
@@ -356,6 +407,7 @@ export const addHarvested = mutation({
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
+    if (!(await canHarvest(ctx, args.jobId))) return { added: 0 };
     const existing = await ctx.db.query("insights").collect();
     const seen = new Set(existing.map((e) => e.text.trim().toLowerCase()).filter(Boolean));
     let added = 0;
@@ -383,35 +435,39 @@ export const addHarvested = mutation({
 // Nothing but markHarvested ever sets insightsHarvestedAt, so a job the worker
 // never reaches stays harvestable forever. Scanning a window of recent jobs and
 // filtering in memory starved those rows permanently once enough newer jobs
-// existed, so the whole predicate lives in the index instead: every row it
-// yields is already harvestable, and the read is `limit` documents rather than a
-// fixed window.
+// existed. Keep every eligibility check in the index so we only read the
+// requested jobs, even with a backlog of newsletters waiting for review.
 // Rows predating the `archived` field have no key at all, which the index sorts
 // as `undefined` rather than `false`, so both values are walked: those legacy
 // rows are exactly the oldest unharvested jobs this queue exists to rescue.
 // The clamp is a read-size cap, not a paging knob: these are job rows carrying
 // the full pasted `content` (100k+ chars is normal, papers more), and a Convex
 // transaction may read 16MB. 25 x 100KB = 2.5MB leaves room for job rows several
-// times the normal size; the only production caller (worker pollInsightHarvest)
-// asks for 1.
+// times the normal size.
 const HARVESTABLE_LIMIT = 25;
 
 export const listHarvestable = query({
   args: { limit: v.optional(v.number()), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const limit = Math.min(Math.max(args.limit ?? 1, 1), HARVESTABLE_LIMIT);
+    if (await connectedNotion(ctx)) return [];
+    const limit = Math.min(Math.max(Math.floor(args.limit ?? 1), 1), HARVESTABLE_LIMIT);
     const out: { jobId: string; type: string }[] = [];
     for (const type of ["newsletter", "paper"] as const) {
       for (const archived of [false, undefined]) {
         const jobs = await ctx.db
           .query("jobs")
           .withIndex("by_type_archived_status_harvested", (q) =>
-            q.eq("type", type).eq("archived", archived).eq("status", "done").eq("insightsHarvestedAt", undefined),
+            q
+              .eq("type", type)
+              .eq("archived", archived)
+              .eq("status", "done")
+              .eq("insightsHarvestedAt", undefined)
+              .eq("notionConnectorId", undefined),
           )
           .order("desc")
           .take(limit - out.length);
-        for (const j of jobs) out.push({ jobId: j._id, type });
+        for (const job of jobs) out.push({ jobId: job._id, type });
         if (out.length >= limit) return out;
       }
     }
@@ -423,7 +479,7 @@ export const markHarvested = mutation({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    await ctx.db.patch(args.jobId, { insightsHarvestedAt: Date.now() });
+    if (await canHarvest(ctx, args.jobId)) await ctx.db.patch(args.jobId, { insightsHarvestedAt: Date.now() });
   },
 });
 
@@ -449,6 +505,8 @@ export const claimPlacement = internalMutation({
       throw new Error("This insight is already being placed");
     await ctx.db.patch(id, { placementClaim: { token, renewedAt: now } });
     return {
+      _creationTime: row._creationTime,
+      notionConnectorId: row.notionConnectorId,
       pageId: row.notionPageId,
       content: row.notionContent,
       contextBefore: row.notionContextBefore,

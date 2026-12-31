@@ -47,6 +47,7 @@ import type * as machine from "../machine.js";
 import type * as mailbox from "../mailbox.js";
 import type * as notifications from "../notifications.js";
 import type * as notion from "../notion.js";
+import type * as notionPush from "../notionPush.js";
 import type * as paperCards from "../paperCards.js";
 import type * as paperLinks from "../paperLinks.js";
 import type * as plans from "../plans.js";
@@ -127,6 +128,7 @@ declare const fullApi: ApiFromModules<{
   mailbox: typeof mailbox;
   notifications: typeof notifications;
   notion: typeof notion;
+  notionPush: typeof notionPush;
   paperCards: typeof paperCards;
   paperLinks: typeof paperLinks;
   plans: typeof plans;

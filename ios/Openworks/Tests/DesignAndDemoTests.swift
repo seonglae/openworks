@@ -5,6 +5,22 @@ import UIKit
 
 @MainActor
 final class DesignAndDemoTests: XCTestCase {
+    func testDuplicateApprovalOffersTheExistingPageWhenTheServerMessageIsHidden() throws {
+        let url = "https://www.notion.so/notes"
+        let details = ["code": "duplicatePage", "message": "This page already exists.", "url": url]
+        let response: [String: Any] = [
+            "status": "error", "errorMessage": "Server Error", "errorData": details
+        ]
+        let data = try JSONSerialization.data(withJSONObject: response)
+        for status in [200, 560] {
+            XCTAssertThrowsError(try ConvexHTTP.responseValue(data, statusCode: status, path: "notion:approveAndExecute")) { error in
+                let notice = suggestionNotice(error, fallback: "Could not apply this edit.")
+                XCTAssertTrue(String(notice.characters).contains("already exists"))
+                XCTAssertTrue(notice.runs.contains { $0.link?.absoluteString == url })
+            }
+        }
+    }
+
     func testTextColorsMeetContrastOnBothSurfaces() {
         for style in [UIUserInterfaceStyle.light, .dark] {
             let traits = UITraitCollection(userInterfaceStyle: style)

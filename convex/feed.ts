@@ -2,6 +2,8 @@ import { v } from "convex/values";
 import { asUiLanguage, feedCard, isOpenEdit, type CardBlock } from "@openworks/domain";
 import type { Doc, Id } from "./_generated/dataModel";
 import { query, type QueryCtx } from "./_generated/server";
+import { visibleEdits } from "./suggestions";
+import { matchesNotion, notionScope, type NotionScope } from "./connectors";
 import { requireOwner } from "./auth";
 
 // One page of the Feed: a summarized item that still waits on the owner, or an
@@ -156,11 +158,12 @@ export const list = query({
     if (want("productivity"))
       sources.push(...jobSources("article"), ...jobSources("newsletter"), { type: "insight", key: "insight" });
     const { page, cursor } = await scanPage(ctx, sources, limit, args.cursor);
+    const scope = await notionScope(ctx);
 
     const items: FeedItem[] = [];
     for (const r of page) {
       if ("url" in r) {
-        items.push(await jobRow(ctx, r, KINDS[r.type!]));
+        items.push(await jobRow(ctx, r, KINDS[r.type!], scope));
         continue;
       }
       items.push({
@@ -174,7 +177,7 @@ export const list = query({
         lines: r.interpretation ? [r.text, r.interpretation] : [r.text],
         open: { tab: "insights" },
         insightId: r._id,
-        ...(r.notionPageId && r.notionContent
+        ...(r.notionPageId && r.notionContent && scope && matchesNotion(scope, r)
           ? {
               place: {
                 pageName: r.notionPageName ?? "Notion",
@@ -200,11 +203,13 @@ export const list = query({
   },
 });
 
-async function jobRow(ctx: QueryCtx, j: Doc<"jobs">, kind: { label: string; island: string }): Promise<FeedItem> {
-  const edits = await ctx.db
-    .query("suggestions")
-    .withIndex("by_jobId", (q) => q.eq("jobId", j._id))
-    .collect();
+async function jobRow(
+  ctx: QueryCtx,
+  j: Doc<"jobs">,
+  kind: (typeof KINDS)[string],
+  scope: NotionScope | null,
+): Promise<FeedItem> {
+  const edits = await visibleEdits(ctx, j._id, scope);
   const screenshot = j.imageIds?.[0] ?? j.imageId;
   const image = !j.figure && screenshot ? await ctx.storage.getUrl(screenshot) : null;
   return {

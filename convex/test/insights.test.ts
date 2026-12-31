@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { JobStatus, JobType } from "@openworks/domain";
 import { api, internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 type Harness = ReturnType<typeof withConvex>;
 type InsightSeed = Partial<Omit<Doc<"insights">, "_id" | "_creationTime">>;
@@ -300,6 +300,55 @@ describe("paginating insights", () => {
 });
 
 describe("editing and status changes", () => {
+  it("shows a placement only with the connection that proposed it and drops a late result after a switch", async () => {
+    const t = withConvex();
+    const connect = async (workspaceId: string) => {
+      await t.mutation(internal.connectors.saveNotion, {
+        name: "Notes",
+        auth: "token",
+        secret: { workspaceId, accessToken: workspaceId },
+      });
+      return (await t.query(api.connectors.list, auth))[0]._id;
+    };
+    await connect("first");
+    const notionConnectorId = await connect("second");
+    const id = await seedInsight(t);
+    const fields = { ...auth, id, notionPageId: "private", notionContent: "> Quote" };
+    await t.mutation(api.insights.completeEnrich, fields);
+    expect((await listAll(t))[0].notionPageId).toBe("private");
+    await connect("first");
+    expect((await listAll(t))[0].notionPageId).toBeUndefined();
+    expect((await t.query(api.feed.list, auth)).items[0].place).toBeUndefined();
+    const late = await seedInsight(t);
+    await t.mutation(api.insights.completeEnrich, {
+      ...fields,
+      id: late,
+      interpretation: "Meaning",
+      notionConnectorId,
+    });
+    expect((await readInsight(t, late))?.interpretation).toBe("Meaning");
+    expect((await readInsight(t, late))?.notionPageId).toBeUndefined();
+    await connect("second");
+    expect((await walkPaged(t, 5)).rows.find((row) => row._id === id)?.notionPageId).toBe("private");
+    await t.mutation(api.insights.updateText, { ...auth, id, text: "Revised quote" });
+    expect((await readInsight(t, id))?.notionConnectorId).toBeUndefined();
+  });
+
+  it("keeps the interpretation without a placement if an older worker finishes after disconnect", async () => {
+    const t = withConvex();
+    const id = await seedInsight(t);
+    await t.mutation(api.insights.completeEnrich, {
+      ...auth,
+      id,
+      interpretation: "Meaning",
+      notionPageId: "private",
+      notionContent: "> Quote",
+    });
+    const row = await readInsight(t, id);
+    expect(row?.notionPageId).toBeUndefined();
+    expect(row?.interpretation).toBe("Meaning");
+  });
+
   it("re-queues an edited insight and drops the enrichment written for the old text", async () => {
     const t = withConvex();
     const id = await seedInsight(t, {
@@ -396,10 +445,12 @@ describe("editing and status changes", () => {
 describe("worker enrichment", () => {
   it("hands the worker only the rows waiting to be enriched", async () => {
     const t = withConvex();
-    await seedInsight(t, { text: "waiting", status: "new" });
+    await seedInsight(t, { text: "waiting", status: "new", notionPageId: "old-page" });
     await seedInsight(t, { text: "already suggested", status: "suggested" });
     await seedInsight(t, { text: "failed", status: "error" });
-    expect((await t.query(api.insights.listNew, { ...auth })).map((r) => r.text)).toEqual(["waiting"]);
+    const waiting = await t.query(api.insights.listNew, auth);
+    expect(waiting.map((r) => r.text)).toEqual(["waiting"]);
+    expect(waiting[0].notionPageId).toBeUndefined();
   });
 
   it("accepts a typo-level cleanup of the original wording", async () => {
@@ -466,6 +517,92 @@ describe("worker enrichment", () => {
 });
 
 describe("harvesting insights from finished jobs", () => {
+  async function addSummary(t: Harness, type: "paper" | "newsletter") {
+    const jobId = await t.mutation(api.jobs.create, { ...auth, type, url: "", status: "summarizing" });
+    await t.mutation(api.summaries.addBatch, {
+      ...auth,
+      jobId,
+      summaries: [
+        { index: 0, title: "Costs", summary: "Costs fell by half.", url: "", category: "research", keywords: [] },
+      ],
+    });
+    return jobId;
+  }
+
+  it.each(["paper", "newsletter"] as const)("never harvests a %s just because it has a summary", async (type) => {
+    const t = withConvex();
+    const older = await seedJob(t, { type, status: "suggested", archived: undefined });
+    const recent = await addSummary(t, type);
+    await t.mutation(api.jobs.updateStatus, { ...auth, jobId: recent, status: "suggested" });
+    expect(await t.query(api.insights.listHarvestable, auth)).toEqual([]);
+    for (const jobId of [older, recent]) {
+      const job = { ...auth, jobId };
+      expect(await t.query(api.insights.harvestWanted, job)).toBe(false);
+      expect(
+        await t.mutation(api.insights.addHarvested, { ...job, origin: type, items: [{ text: "A reusable idea" }] }),
+      ).toEqual({ added: 0 });
+      await t.mutation(api.insights.markHarvested, job);
+      expect((await t.run((ctx) => ctx.db.get(jobId)))?.insightsHarvestedAt).toBeUndefined();
+    }
+    expect(await t.query(api.insights.listNew, auth)).toEqual([]);
+  });
+
+  it("offers done jobs only while disconnected and skips jobs queued for Notion even after disconnect", async () => {
+    const t = withConvex();
+    const paper = await seedJob(t, { type: "paper" });
+    const newsletter = await seedJob(t, { type: "newsletter" });
+    const list = () => t.query(api.insights.listHarvestable, { ...auth, limit: 10 });
+    const wanted = () => t.query(api.insights.harvestWanted, { ...auth, jobId: paper });
+    const jobs = [
+      { jobId: newsletter, type: "newsletter" },
+      { jobId: paper, type: "paper" },
+    ];
+    expect(await list()).toEqual(jobs);
+    expect(await wanted()).toBe(true);
+    await connectTestNotion(t);
+    const [output] = await t.query(api.connectors.list, auth);
+    expect(await list()).toEqual([]);
+    expect(await wanted()).toBe(false);
+    const args = { ...auth, jobId: paper, origin: "paper" as const, items: [{ text: "A reusable idea" }] };
+    expect(await t.mutation(api.insights.addHarvested, args)).toEqual({ added: 0 });
+    await t.mutation(api.insights.markHarvested, { ...auth, jobId: paper });
+    const queued = await addSummary(t, "paper");
+    await t.mutation(api.jobs.updateStatus, { ...auth, jobId: queued, status: "done" });
+    await t.mutation(api.connectors.remove, { ...auth, id: output._id });
+    expect(await list()).toEqual(jobs);
+    expect(await t.query(api.insights.harvestWanted, { ...auth, jobId: queued })).toBe(false);
+    expect(await wanted()).toBe(true);
+    expect(await t.mutation(api.insights.addHarvested, args)).toEqual({ added: 1 });
+    expect(await listAll(t)).toMatchObject([{ text: "A reusable idea", originJobId: paper }]);
+    await t.mutation(api.insights.markHarvested, { ...auth, jobId: paper });
+    expect(await wanted()).toBe(false);
+  });
+
+  it("reaches a done paper without reading the contents of newsletters waiting for review", async () => {
+    const t = withConvex();
+    const paper = await seedJob(t, { type: "paper" });
+    for (const archived of [false, undefined]) {
+      const jobId = await seedJob(t, { status: "suggested", archived, content: "x".repeat(100_000) });
+      await t.run((ctx) =>
+        ctx.db.insert("suggestions", {
+          jobId,
+          summaryIndex: 0,
+          topic: "Costs",
+          pageId: "notes",
+          pageName: "Notes",
+          pageUrl: "",
+          action: "insert",
+          content: "Half the cost.",
+          status: "pending",
+        }),
+      );
+    }
+    const jobs = await t.query((ctx) =>
+      ctx.runQuery(api.insights.listHarvestable, auth, { transactionLimits: { bytesRead: 4096 } }),
+    );
+    expect(jobs).toEqual([{ jobId: paper, type: "paper" }]);
+  });
+
   it("attaches the origin job and skips blanks and quotes already captured", async () => {
     const t = withConvex();
     const jobId = await seedJob(t, { type: "newsletter" });
@@ -610,6 +747,7 @@ describe("placement from the notion action", () => {
     const t = withConvex();
     const id = await seedInsight(t, { ...target, notionContextBefore: "Intro", notionContextAfter: "End" });
     expect(await t.mutation(internal.insights.claimPlacement, { id, token: "first" })).toEqual({
+      _creationTime: expect.any(Number),
       pageId: "page-1",
       content: "> Note",
       contextBefore: "Intro",
@@ -638,6 +776,7 @@ describe("placement from the notion action", () => {
 
   it("discards the old placement when a new target is suggested for the same insight", async () => {
     const t = withConvex();
+    await connectTestNotion(t);
     const id = await seedInsight(t, target);
     const old = { id, token: "first" };
     await t.mutation(internal.insights.claimPlacement, old);

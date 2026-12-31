@@ -3,7 +3,7 @@ import { CAPTURE_TYPES, type CaptureKind } from "@openworks/domain";
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { exchangeNotionCode } from "./connectors";
+import { connectNotion, exchangeNotionCode } from "./connectors";
 
 // Only the deployment needs the workspace key. Check both settings before
 // accepting bytes so a disabled connection cannot leave an orphaned upload.
@@ -99,7 +99,7 @@ const notionCallback = httpAction(async (ctx, request) => {
   const code = params.get("code");
   if (!code) return back("notion-denied");
   try {
-    await ctx.runMutation(internal.connectors.saveNotion, { auth: "oauth", ...(await exchangeNotionCode(code)) });
+    await connectNotion(ctx, { auth: "oauth", ...(await exchangeNotionCode(code)) });
   } catch {
     return back("notion-error");
   }

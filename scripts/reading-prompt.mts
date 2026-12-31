@@ -4,6 +4,7 @@ import { captureJobContent, type IntakeJob } from "./content-input.mts";
 
 export const brief = "at most 90 characters in Korean or 180 in a Latin script";
 export const citationFormat = "Authors, Venue Year. Title";
+export const languageNames: Record<string, string> = { en: "English", ko: "Korean", ja: "Japanese", zh: "Chinese" };
 
 // End with the writing rule even when an example in the task uses other punctuation.
 export function writingPrompt(task: string) {

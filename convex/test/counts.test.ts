@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { api, internal } from "../_generated/api";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 describe("list totals", () => {
   it("checks access and keeps unnamed jobs in the total through claims, handoffs, moves and deletion", async () => {
@@ -65,7 +65,7 @@ describe("list totals", () => {
     const t = withConvex();
     const all = { ...auth, kind: "insight" as const };
     const personal = { ...all, personal: true };
-    const jobId = await t.mutation(api.jobs.create, { ...auth, url: "" });
+    const jobId = await t.mutation(api.jobs.create, { ...auth, url: "", type: "newsletter", status: "done" });
     await t.mutation(api.insights.addHarvested, {
       ...auth,
       jobId,
@@ -77,6 +77,7 @@ describe("list totals", () => {
     await t.mutation(api.insights.addBatchTexts, { ...auth, texts: ["Imported", "Imported"] });
     const { ids } = await t.mutation(api.insights.add, { ...auth, raw: "Thought", returnIds: true });
     const id = ids![0];
+    await connectTestNotion(t);
     const target = { notionPageId: "page", notionContent: "> Thought" };
     for (const provider of ["claude", "codex", "codex"])
       await t.mutation(api.insights.completeEnrich, { ...auth, id, provider, ...target });
@@ -119,6 +120,7 @@ describe("list totals", () => {
 
   it("moves the agent's count to placed only when the current Notion write succeeds", async () => {
     const t = withConvex();
+    await connectTestNotion(t);
     const { ids } = await t.mutation(api.insights.add, { ...auth, raw: "Thought", returnIds: true });
     const id = ids![0];
     await t.mutation(api.insights.completeEnrich, {

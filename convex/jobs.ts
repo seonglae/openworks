@@ -35,6 +35,12 @@ import { discardNotifications, flushIfReady } from "./notifications";
 import { JOB_STATUSES, JOB_TYPES, isTerminalJobStatus } from "@openworks/domain";
 import { literals } from "./validators";
 import { clearJobOutput, syncSummaryAggregates } from "./summaryAggregates";
+import { connectedNotion } from "./connectors";
+import { clearNotion, queueNotion, unfinishedDraft, visibleEdits } from "./suggestions";
+
+// A stopped draft can share a worker boot with the next summary attempt.
+const pauseDraft = (job: Doc<"jobs">) =>
+  job.notionClaim ? { notionClaim: undefined, notionPush: "pending" as const } : {};
 
 const JOB_TYPE = literals(JOB_TYPES);
 const JOB_STATUS = literals(JOB_STATUSES);
@@ -428,10 +434,15 @@ export const updateStatus = mutation({
     const retry = args.status === "pending" && args.serviceKey === undefined;
     await ctx.db.patch(args.jobId, {
       status: args.status,
+      ...(!succeeded ? pauseDraft(job) : {}),
+      // Keep the flag through the decision to request edits for this run.
+      ...(succeeded && job.tldrOnly ? { tldrOnly: undefined } : {}),
       ...(succeeded || retry ? resetJobFields : terminal || args.status === "pending" ? unclaimed : {}),
       ...(args.error !== undefined ? { error: args.error } : {}),
       ...(stampCompleted ? { summarizingCompletedAt: Date.now() } : {}),
     });
+    if (succeeded && !job.notionPush && !isTerminalJobStatus(job.status) && (job.type ?? "newsletter") === "newsletter")
+      await queueNotion(ctx, job);
     await fanOutJobSummarized(ctx, job, args.status);
     if (activeJob(job) && args.status !== "summarizing" && args.status !== "suggesting") await flushIfReady(ctx);
   },
@@ -690,7 +701,10 @@ export const getById = query({
     await requireOwner(ctx, args.serviceKey);
     const id = ctx.db.normalizeId("jobs", args.jobId);
     if (!id) return null;
-    return await ctx.db.get(id);
+    const job = await ctx.db.get(id);
+    if (job?.notionConnectorId && job.notionConnectorId !== (await connectedNotion(ctx))?._id)
+      return { ...job, ...clearNotion };
+    return job;
   },
 });
 
@@ -956,6 +970,7 @@ export const queueTldrRetry = mutation({
         status: "pending",
         tldrOnly: true,
         tldrPending: true,
+        ...pauseDraft(j),
         ...resetJobFields,
       });
       marked++;
@@ -992,7 +1007,7 @@ export const retryPaperJobsWithoutScores = mutation({
       if (sums.length === 0) continue;
       const missing = sums.some((s) => !s.scores || !s.researchLevel || !s.reasoning || !s.priorWork);
       if (!missing) continue;
-      await ctx.db.patch(j._id, { status: "pending", scoresOnly: true, ...resetJobFields });
+      await ctx.db.patch(j._id, { status: "pending", scoresOnly: true, ...resetJobFields, ...pauseDraft(j) });
       marked++;
     }
     return { marked, scanned: candidates.length };
@@ -1023,7 +1038,7 @@ export const retryArticleJobsWithoutScores = mutation({
         .collect();
       if (sums.length === 0) continue;
       if (!args.force && !sums.some((s) => !s.articleScores)) continue;
-      await ctx.db.patch(j._id, { status: "pending", scoresOnly: true, ...resetJobFields });
+      await ctx.db.patch(j._id, { status: "pending", scoresOnly: true, ...resetJobFields, ...pauseDraft(j) });
       marked++;
     }
     return { marked, scanned: candidates.length };
@@ -1031,21 +1046,31 @@ export const retryArticleJobsWithoutScores = mutation({
 });
 
 export const archive = mutation({
-  args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
+  args: { jobId: v.id("jobs"), afterReview: v.optional(v.boolean()), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const job = await ctx.db.get(args.jobId);
-    if (!job) return;
+    if (!job) return false;
+    // Older phones omit the flag after a decision. The next batch may
+    // even have arrived since the phone read the empty list.
+    const afterReview =
+      args.afterReview ??
+      ((job.type ?? "newsletter") === "newsletter" &&
+        job.notionPush &&
+        (await visibleEdits(ctx, job._id)).some((s) => s.status === "rejected" || s.status === "executed"));
+    if (afterReview && (job.status !== "done" || unfinishedDraft(job))) return false;
     // The CLI will stop. Restoring the row must not resurrect a claim
     // whose original process may still be sending heartbeats.
     await patchJob(ctx, job, {
       archived: true,
       archivedAt: Date.now(),
       cardClaim: undefined,
+      ...pauseDraft(job),
       ...(activeJob(job) ? { ...unclaimed, status: "pending" as const } : {}),
     });
     await discardNotifications(ctx, job._id);
     if (activeJob(job)) await flushIfReady(ctx);
+    return true;
   },
 });
 

@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useAction, useMutation, useQuery } from "convex/react";
 import { feedCard, isOpenEdit, type CardAction, type CardBlock, type RejectReason } from "@openworks/domain";
 import { Archive, ArrowUpRight, Check, Link2, X } from "lucide-react";
@@ -8,7 +8,7 @@ import type { Id } from "../../../convex/_generated/dataModel";
 import { Md } from "../components/markdown";
 import { DiffBlock } from "../shared/diff";
 import { BlockSkeleton } from "../shared/ui";
-import { useNotionTab, type OpenNotion } from "../shared/useNotionTab.tsx";
+import { NotionFailure, useNotionTab, type OpenNotion } from "../shared/useNotionTab.tsx";
 import { RejectReasonPicker } from "../shared/RejectReasonPicker.tsx";
 import { StoryPicture } from "../shared/StoryPicture";
 import { useUiText } from "../shared/useUiText.ts";
@@ -155,7 +155,7 @@ function FeedItem({
   const edits = useQuery(api.suggestions.listByJob, jobId && card.some((b) => b.type === "diffs") ? { jobId } : "skip");
   const pending = (edits ?? []).filter((s) => isOpenEdit(s));
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
 
   const decide = async (decision: Decision | "dismiss", suggestionId?: Id<"suggestions">) => {
     setError(null);
@@ -173,8 +173,8 @@ function FeedItem({
         });
       }
       if (insightId) onGone();
-    } catch {
-      setError(t(decision === "apply" ? "notionFailed" : "decisionFailed"));
+    } catch (e) {
+      setError(decision === "apply" ? <NotionFailure error={e} /> : t("decisionFailed"));
     } finally {
       setBusy(false);
     }
@@ -206,7 +206,7 @@ function FeedItem({
               label={label}
               onClick={() => {
                 onGone();
-                void archiveJob({ jobId });
+                void archiveJob({ jobId, afterReview: false });
               }}
             >
               <Archive size={20} />
@@ -366,7 +366,14 @@ function Edit({
   maxLines,
   onDecide,
 }: {
-  edit: { pageName: string; topic?: string; content: string; contextBefore?: string; contextAfter?: string };
+  edit: {
+    pageName: string;
+    action?: string;
+    topic?: string;
+    content: string;
+    contextBefore?: string;
+    contextAfter?: string;
+  };
   busy: boolean;
   maxLines: number;
   onDecide: (decision: Decision) => void;
@@ -376,7 +383,10 @@ function Edit({
     <div className="rounded-xl border border-rule-light bg-paper/60 p-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[16px] font-medium text-ink">{edit.pageName}</p>
+          <p className="truncate text-[16px] font-medium text-ink">
+            {edit.action === "create" && <span className="mono text-xs mr-2 text-sage">{t("newPage")}</span>}
+            {edit.pageName}
+          </p>
           {edit.topic && <p className="truncate text-sm text-ink-3">{edit.topic}</p>}
         </div>
         <RejectReasonPicker

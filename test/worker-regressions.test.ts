@@ -104,6 +104,7 @@ function queues(slots = 1) {
   const startChat = vi.fn().mockResolvedValue(undefined);
   const startPaperCard = vi.fn();
   const startTopicName = vi.fn();
+  const startNotion = vi.fn();
   const wake = vi.fn();
   const q = createWorkerQueues({
     owner,
@@ -112,12 +113,13 @@ function queues(slots = 1) {
     startChat,
     startPaperCard,
     startTopicName,
+    startNotion,
     wake,
     freeSlots: () => slots - q.size,
     stopping: () => false,
     readyForText: () => true,
   });
-  return { q, convex, startJob, startChat, startPaperCard, startTopicName, wake };
+  return { q, convex, startJob, startChat, startPaperCard, startNotion, startTopicName, wake };
 }
 it("reserves one slot for a topic and saves the answer against the same claim", async () => {
   const { q, convex, startTopicName, wake } = queues();
@@ -159,6 +161,72 @@ it("releases a topic if naming fails and defers it until the next sweep", async 
   expect(convex).toHaveBeenLastCalledWith("topics:release", convex.mock.calls[1][1]);
   await q.runWatch(q.pollTopicNames);
   expect(startTopicName).toHaveBeenCalledOnce();
+});
+
+it("leaves an empty Notion subscription idle until it reports work", async () => {
+  const { q, convex, startNotion } = queues();
+  await q.runWatch(q.pollPaperNotion, []);
+  await q.runWatch(q.pollPaperNotion);
+  expect(convex).not.toHaveBeenCalled();
+  expect(startNotion).not.toHaveBeenCalled();
+  convex.mockResolvedValueOnce(null);
+  await q.runWatch(q.pollPaperNotion, ["j"]);
+  expect(convex).toHaveBeenCalledExactlyOnceWith("notionPush:claim", expect.objectContaining({ jobId: "j" }));
+});
+
+it("never starts a drafting agent when Notion has revoked the connection", async () => {
+  const { q, convex, startNotion, wake } = queues();
+  convex.mockResolvedValueOnce({ type: "paper" }).mockRejectedValueOnce(new Error("Notion rejected this token"));
+  await q.runWatch(q.pollPaperNotion, ["j"]);
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+  const claim = convex.mock.calls[0][1];
+  expect(startNotion).not.toHaveBeenCalled();
+  expect(convex).toHaveBeenNthCalledWith(2, "notionPush:verify", claim);
+  expect(convex).toHaveBeenLastCalledWith("notionPush:release", claim);
+  expect(q.size).toBe(0);
+});
+
+it("only spends a slot on a claimed Notion task and releases it on a failed response", async () => {
+  const { q, convex, startNotion, wake } = queues();
+  convex.mockResolvedValueOnce(["j"]).mockResolvedValueOnce(null);
+  await q.runWatch(q.pollPaperNotion);
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+  expect(startNotion).not.toHaveBeenCalled();
+  q.retryDeferred();
+  const task = { type: "article" };
+  convex.mockResolvedValueOnce(["j", "b"]).mockResolvedValueOnce(task).mockResolvedValueOnce(true);
+  startNotion.mockRejectedValueOnce(new Error("invalid response"));
+  await q.runWatch(q.pollPaperNotion);
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2));
+  const request = convex.mock.calls[3][1];
+  expect(request).toMatchObject({ ...owner, jobId: "j", attempt: expect.any(String) });
+  expect(convex).toHaveBeenLastCalledWith("notionPush:release", request);
+  expect(startNotion).toHaveBeenCalledOnce();
+  expect(q.size).toBe(0);
+});
+
+it("stops checking the same Notion work once a slot is reserved and saves under that claim", async () => {
+  const { q, convex, startNotion, wake } = queues();
+  const result = { suggestions: [], none: [{ summaryIndex: 1, reason: "No page" }] };
+  let finish!: () => void;
+  startNotion.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve(result);
+      }),
+  );
+  convex.mockResolvedValueOnce({ type: "paper" }).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+  await q.runWatch(q.pollPaperNotion, ["j"]);
+  await q.runWatch(q.pollJobs);
+  const claim = convex.mock.calls[0][1];
+  expect(convex).toHaveBeenCalledTimes(2);
+  expect(convex).toHaveBeenCalledWith("notionPush:claim", claim);
+  expect(convex).toHaveBeenLastCalledWith("notionPush:verify", claim);
+  expect(await startNotion.mock.calls[0][1].stillWanted()).toBe(true);
+  expect(convex).toHaveBeenLastCalledWith("notionPush:wanted", claim);
+  finish();
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledOnce());
+  expect(convex).toHaveBeenLastCalledWith("notionPush:save", { ...claim, ...result });
 });
 
 it("shares slots and cancellation with paper cards and saves only the claimed work", async () => {

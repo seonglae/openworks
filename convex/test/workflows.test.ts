@@ -857,7 +857,10 @@ describe("workflow connectors", () => {
     http.mockReset();
     vi.stubGlobal("fetch", http);
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 
   const mockToken = crypto.randomUUID();
   function notion(t: Harness) {
@@ -1001,6 +1004,55 @@ describe("workflow connectors", () => {
       expect(await run.read()).toMatchObject({ status: "stopped", steps: [{ status: "cancelled" }] });
     },
   );
+
+  it("keeps workflow exclusions and the database when replacing a deployment token", async () => {
+    const t = withConvex();
+    vi.stubEnv("NOTION_TOKEN", "deployment-token");
+    await t.mutation(api.connectors.adoptEnvNotion, auth);
+    await t.mutation(api.connectors.setNotionConfig, {
+      ...auth,
+      databaseId: "words",
+      excludePages: [{ id: "dest", name: "Private" }],
+    });
+    http
+      .mockResolvedValueOnce(Response.json({ id: "new", bot: { workspace_id: "notes" } }))
+      .mockResolvedValueOnce(Response.json({ id: "original", bot: { workspace_id: "notes" } }));
+    await t.action(api.connectors.connectNotionToken, { ...auth, token: mockToken });
+    http.mockClear();
+    const blocked = await queue(t, workflow([{ ...append, params: { page: "dest", markdown: "Blocked" } }]));
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await blocked.read()).toMatchObject({ status: "failed", reason: expect.stringContaining("Private") });
+    expect(http).not.toHaveBeenCalled();
+    http
+      .mockResolvedValueOnce(Response.json({ results: [] }))
+      .mockResolvedValueOnce(Response.json({ properties: { Term: { type: "title" } } }))
+      .mockResolvedValueOnce(Response.json({ id: "added" }));
+    const run = await queue(t, workflow([create]));
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await run.read()).toMatchObject({ status: "finished" });
+    const request = http.mock.calls[2][1];
+    expect(request.headers).toMatchObject({ Authorization: `Bearer ${mockToken}` });
+    expect(JSON.parse(String(request.body)).parent).toEqual({ database_id: "words" });
+  });
+
+  it("keeps the existing page address readable in a failed create step", async () => {
+    const t = withConvex();
+    await notion(t);
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, databaseId: "db" });
+    const url = "https://www.notion.so/ink";
+    http.mockResolvedValueOnce(
+      Response.json({
+        results: [{ id: "ink", url, properties: { Topic: { type: "title", title: [{ plain_text: "Ink" }] } } }],
+      }),
+    );
+    const run = await queue(t, workflow([create]));
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await run.read()).toMatchObject({
+      status: "failed",
+      steps: [{ error: `A page titled "Ink" already exists. ${url}` }],
+    });
+    expect(http).toHaveBeenCalledOnce();
+  });
 
   it("honours exclusions, cancellation and the engine's failure policies for cloud operations", async () => {
     const t = withConvex();

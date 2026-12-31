@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobStatus, JobType } from "@openworks/domain";
 import { api } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 type T = ReturnType<typeof withConvex>;
 
@@ -115,6 +115,7 @@ function queuedPushes(t: T) {
 }
 
 async function seedSuggestion(t: T, jobId: Id<"jobs">) {
+  await connectTestNotion(t);
   return await t.run(async (ctx) =>
     ctx.db.insert("suggestions", {
       jobId,

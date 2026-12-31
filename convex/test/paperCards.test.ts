@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, internal } from "../_generated/api";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 const first = { machineId: "a", bootId: "1", attempt: "a1" };
 const second = { machineId: "b", bootId: "2", attempt: "b2" };
@@ -101,6 +101,7 @@ it("gives the worker the figure caption and shows one edit with translated label
   expect(input?.formula).toBeFalsy();
   await t.mutation(api.paperCards.save, { ...claim, roles, visualCaption: "Costs fall." });
   await t.mutation(api.settings.setUiLanguage, { ...auth, uiLanguage: "ko" });
+  await connectTestNotion(t);
   const edit = {
     summaryIndex: 0,
     action: "append",

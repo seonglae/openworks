@@ -53,7 +53,7 @@ See [Auth and sharing](/docs/auth/).
 | `GITHUB_TOKEN`                                           | Convex cannot fetch pull requests from GitHub. Deployment.                                                                        |
 | `NOTION_OAUTH_CLIENT_ID`, `NOTION_OAUTH_CLIENT_SECRET`   | Settings accepts a Notion integration token but hides the sign-in button. Deployment.                                             |
 | `NOTION_TOKEN`                                           | Connect Notion in Settings to enable edits. Deployment.                                                                           |
-| `NOTION_INSIGHTS_ROOT`                                   | The agent searches the whole workspace for a place to file an insight.                                                            |
+| `NOTION_INSIGHTS_ROOT`                                   | The agent uses the root in Settings or searches the connected workspace for a place to file an insight.                           |
 | `SCREENSHOT_INGEST_SECRET`                               | The [iPhone share sheet](/docs/iphone/#share-from-another-app) and screenshot shortcut get HTTP 503. Deployment.                  |
 | `OPENALEX_MAILTO`                                        | OpenAlex author lookups use the common pool. Deployment.                                                                          |
 | `OPENWORKS_EMBED_MODEL`                                  | Related reading uses the default local model. If you change it, use the same model on the worker and deployment.                  |
@@ -110,26 +110,67 @@ For Notion, paste an internal integration token in Settings or create a
 public integration for sign-in. Set its redirect URI to
 `https://<your deployment>.convex.site/oauth/notion/callback`. Set
 `NOTION_OAUTH_CLIENT_ID` and `NOTION_OAUTH_CLIENT_SECRET` on the deployment.
-Convex uses `NOTION_TOKEN` when no workspace is connected. If you use
-that token, open **Settings** on the web. Under **Connections**, expand
-**Notion** and choose **Use NOTION_TOKEN** to manage the connection.
+Convex can use `NOTION_TOKEN` for individual requests such as imports.
+[Suggested edits](/docs/intake/#suggested-notion-edits) and quote
+placements need a connected Notion output. If you use a deployment
+token, open **Settings** on the web. Under **Connections**, expand
+**Notion** and choose **Use NOTION_TOKEN**. This makes any waiting
+edits for that token available for review. You can also connect the
+token from the checkout root.
+
+```bash
+npx convex run connectors:adoptEnvNotion '{"serviceKey":"<your service key>"}'
+```
+
+Open **Settings**, **Connections**, **Output**, then **Notion**.
+**Suggestion language** starts at English. It controls new edits
+independently of the language you use for summaries. Set **Root page ID**
+to keep proposed inserts under one page. Give the connection access to
+that page and its contents. Choose **Clear root** to use the whole
+workspace again.
+
+If Notion hides a parent page, Openworks cannot check whether the
+page is under your root. It skips that match and keeps looking.
+If no page matches, give the connection access to the parent pages
+and choose **Retry** under **Suggestion** to check again.
 
 To protect a page, expand **Notion** in **Settings** after connecting.
-Under **Excluded pages**, paste the full `https://` URL or page ID and
-choose **Exclude**. Openworks can still read the page. It skips new
-edit suggestions and blocks writes from saved edits, Insights and
-workflows. Exclude each subpage separately.
+Under **Excluded pages**, search by name and choose **Exclude** beside
+a page. On the web, you can also paste the full `https://` URL or page
+ID and choose **Exclude**. Openworks can still read the page. It skips
+new edit suggestions and blocks writes from saved edits, Insights and
+workflows. Exclude each subpage separately. Choose **Allow writes** on
+the web or **Allow** on iPhone to remove an exclusion.
 
-Excluding a database stops Vocab and workflows from creating pages in
-it. Openworks can still edit the pages inside. Exclude each one you
-want to protect. If you copy the address while a page is open in a
+Excluding a database stops Vocab, suggested edits and workflows from
+creating pages in it. Openworks can still edit the pages inside. Exclude
+each one you want to protect. If you copy the address while a page is open in a
 database preview, the exclusion applies to that page. Close the preview
 to copy the database URL.
 
-**Disconnect** clears the saved token, root page and database settings.
-Your exclusions still apply if Convex uses `NOTION_TOKEN` or you connect
-again. To remove an exclusion, connect and choose **Allow writes**
-beside the entry.
+To replace a **Deployment token**, leave `NOTION_TOKEN` in place. Choose
+**Connect another way** and paste the new token or sign in on the web.
+Openworks checks the old token if it still needs to identify the workspace.
+If Settings shows **Check failed**, check whether `NOTION_TOKEN` changed
+or is missing. Restore the original value and try again. If Notion
+refuses the old token, choose **Disconnect** before connecting again.
+Use **Disconnect** first for a token you pasted in Settings too.
+
+Choose **Disconnect** on the web or iPhone to stop automatic Notion
+drafts and remove any credentials saved in Settings. It leaves
+`NOTION_TOKEN` on the deployment. If you disconnected a deployment
+token, choose **Use NOTION_TOKEN** again to resume with it. Your
+exclusions still apply to exports that use the deployment token.
+
+While disconnected or showing **Check failed**, Openworks hides waiting
+edits and proposed quote placements. You can still read summaries and
+quotes. **Apply** and **Place** cannot write to Notion in this state.
+
+When Openworks recognizes the same workspace, it keeps your settings
+and waiting edits and resumes unfinished work. A different workspace
+gets separate settings and edits, even if it has the same name. If
+Notion gives no workspace ID, use the same integration. If Openworks
+could not identify either one, reconnect with the original token.
 
 ## Machine-local
 

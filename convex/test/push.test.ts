@@ -5,7 +5,7 @@ import http2 from "node:http2";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import webpush from "web-push";
 import { api, internal } from "../_generated/api";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 vi.mock("../apnsToken", () => ({ providerToken: () => "test-token" }));
 
@@ -74,6 +74,7 @@ it("delivers a group once to each subscribed browser and iPhone", async () => {
     keys: { p256dh: "a", auth: "b" },
   });
   await t.mutation(api.push.registerDevice, { ...auth, token: "phone", environment: "sandbox", bundleId: "test.app" });
+  await connectTestNotion(t);
   const create = (title: string) => t.mutation(api.jobs.create, { ...auth, title, url: "", status: "suggesting" });
   const first = await create("Issue 1");
   const second = await create("Issue 2");

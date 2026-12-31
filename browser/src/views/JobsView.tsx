@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useId } from "react";
+import { useState, useEffect, useRef, useCallback, useId, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "../../../convex/_generated/api";
@@ -6,7 +6,7 @@ import type { Id, Doc } from "../../../convex/_generated/dataModel";
 import { Md } from "../components/markdown";
 import { DiffBlock } from "../shared/diff";
 import { RejectReasonPicker } from "../shared/RejectReasonPicker.tsx";
-import { useNotionTab } from "../shared/useNotionTab.tsx";
+import { NotionFailure, useNotionTab } from "../shared/useNotionTab.tsx";
 import { useUiText } from "../shared/useUiText.ts";
 import { AgentIcon } from "../AgentIcons";
 import { SummaryView } from "../shared/summary";
@@ -1116,9 +1116,7 @@ function scorePct(score: number) {
   return `${Math.round(score * 100)}%`;
 }
 
-// Paper tab suggestion step: agent-judged "Related research" (paper worth
-// referencing in one of your projects) + vector-only "Related papers". Replaces
-// the Notion-suggestion flow, which does not apply to paper jobs.
+// Research links are available even without a connected output.
 function PaperSuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
   const { t } = useUiText();
   const summaries = useQuery(api.summaries.listByJob, { jobId });
@@ -1242,16 +1240,21 @@ function PaperSuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
   );
 }
 
-function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
+function SuggestionView({ job }: { job: Doc<"jobs"> }) {
+  const jobId = job._id;
   const { t } = useUiText();
   const suggestions = useQuery(api.suggestions.listByJob, { jobId });
-  const job = useQuery(api.jobs.getById, { jobId });
+  const connections = useQuery(api.connectors.list, job.notionConnectorId ? {} : "skip");
+  const push = connections?.some((row) => row._id === job.notionConnectorId && row.status === "connected")
+    ? job.notionPush
+    : undefined;
+  const retry = useMutation(api.notionPush.retry);
   const updateStatus = useMutation(api.suggestions.updateStatus);
   const rejectAll = useMutation(api.suggestions.rejectAll);
   const { openNotion, notionLink } = useNotionTab();
   const approve = useAction(api.notion.approveAndExecute);
   const approveAll = useAction(api.notion.approveAllAndExecute);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ReactNode>(null);
   const [applying, setApplying] = useState(false);
 
   const apply = async (suggestionId?: Id<"suggestions">) => {
@@ -1261,7 +1264,9 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
       if (suggestionId) await openNotion(() => approve({ suggestionId }));
       else await approveAll({ jobId });
     } catch (e) {
-      setError(e instanceof Error ? `${t("notionFailed")} ${e.message}` : t("notionFailed"));
+      setError(
+        <NotionFailure error={e} fallback={e instanceof Error ? `${t("notionFailed")} ${e.message}` : undefined} />,
+      );
     } finally {
       setApplying(false);
     }
@@ -1281,10 +1286,8 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
     return <BlockSkeleton rows={4} className="py-4" />;
   }
 
-  if (job?.type === "paper") return <PaperSuggestionView jobId={jobId} />;
-
-  if (suggestions.length === 0) {
-    const note = job?.type === "article" ? "skipArticle" : job?.type === "pr-fix" ? "skipPr" : "noSuggestions";
+  if (!suggestions.length && !push && job.type !== "paper") {
+    const note = job.type === "pr-fix" ? "skipPr" : "noSuggestions";
     return <div className="text-ink-4 mono text-xs py-8 italic text-center">{t(note)}</div>;
   }
 
@@ -1301,6 +1304,26 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
         </div>
       )}
       {notionLink}
+      {push && push !== "done" && !job.archived && (
+        <div className="flex items-center gap-2 py-3 text-sm text-ink-3">
+          {push === "failed"
+            ? t("draftFailed")
+            : push === "none"
+              ? job.notionPushNote || t("noPage")
+              : t("draftingEdits")}
+          {(push === "failed" || push === "none") && (
+            <button
+              className="underline text-rust"
+              onClick={() => {
+                setError(null);
+                void retry({ jobId }).catch(() => setError(t("draftFailed")));
+              }}
+            >
+              {t("retry")}
+            </button>
+          )}
+        </div>
+      )}
       {hasPending && (
         <div className="flex flex-wrap gap-2 mb-4 anim">
           <button
@@ -1326,6 +1349,7 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
           <div key={s._id} className={`ruled py-4 anim d${Math.min(i + 1, 6)}`}>
             <div className="flex flex-wrap items-center gap-x-2">
               <div className="flex flex-1 items-center gap-2 min-w-0">
+                {s.action === "create" && <span className="mono text-xs shrink-0 text-sage">{t("newPage")}</span>}
                 <span className="serif text-base truncate min-w-0">
                   {s.topic} &rarr;{" "}
                   <a href={s.pageUrl} target="_blank" rel="noopener noreferrer" className="text-rust hover:underline">
@@ -1363,6 +1387,7 @@ function SuggestionView({ jobId }: { jobId: Id<"jobs"> }) {
           </div>
         ))}
       </div>
+      {job.type === "paper" && <PaperSuggestionView jobId={jobId} />}
     </div>
   );
 }
@@ -1808,7 +1833,7 @@ export function JobRow({
             ))}
           <StepNav active={viewStep} onSelect={setViewStep} jobStatus={job.status} provider={job.provider} />
           {viewStep === "summary" && <SummaryView jobId={job._id} jobType={job.type} />}
-          {viewStep === "suggestion" && <SuggestionView jobId={job._id} />}
+          {viewStep === "suggestion" && <SuggestionView job={job} />}
           {viewStep === "execution" && <ExecutionView jobId={job._id} />}
         </div>
       )}

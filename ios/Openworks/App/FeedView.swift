@@ -12,7 +12,7 @@ struct ReelsView: View {
     @State private var opened: String?
     @State private var diffs: [String: [[String: Any]]] = [:]
     @State private var deciding: Set<String> = []
-    @State private var notices: [String: String] = [:]
+    @State private var notices: [String: AttributedString] = [:]
     @State private var fetching: Set<String> = []
     @State private var leftAt: Date?
 
@@ -128,7 +128,7 @@ struct ReelsView: View {
                 notices[item.key] = UIText.failure(error).map { message in
                     let action = apply ? UIText.t("넣지 못했어요.", "Could not place this insight.")
                                        : UIText.t("닫지 못했어요.", "Could not dismiss this insight.")
-                    return "\(action) \(message)"
+                    return AttributedString("\(action) \(message)")
                 }
             }
             deciding.remove(insight)
@@ -145,12 +145,12 @@ struct ReelsView: View {
             notices[item.key] = UIText.failure(error).map { message in
                 let action = apply ? UIText.t("적용하지 못했어요.", "Could not apply this edit.")
                                    : UIText.t("거절하지 못했어요.", "Could not reject this edit.")
-                return "\(action) \(message)"
+                return suggestionNotice(error, fallback: "\(action) \(message)")
             }
         }
         let shouldArchive = await loadDiffs(item, jobId: jobId, decidedID: decidedID)
         deciding.remove(id)
-        if shouldArchive, notices[item.key] == nil { await model.archive(item) }
+        if shouldArchive, notices[item.key] == nil { await model.archive(item, afterReview: true) }
     }
 
     // The Notion app opens on the block that landed; the https link is the
@@ -234,7 +234,7 @@ private struct ReelPage: View {
     let item: FeedItem
     let suggestions: [[String: Any]]?
     let deciding: Set<String>
-    let notice: String?
+    let notice: AttributedString?
     let onOpen: () -> Void
     let onArchive: () -> Void
     let onDismiss: () -> Void
@@ -991,10 +991,9 @@ final class FeedModel: ObservableObject {
         return fresh.sorted { rank[$0.key, default: 0] < rank[$1.key, default: 0] }
     }
 
-    func archive(_ item: FeedItem) async {
-        guard let id = item.jobId else { return }
+    func archive(_ item: FeedItem, afterReview: Bool = false) async {
+        guard let id = item.jobId, (try? await ConvexHTTP.archive(jobId: id, afterReview: afterReview)) == true else { return }
         items.removeAll { $0.key == item.key }
-        try? await ConvexHTTP.archive(jobId: id)
     }
 
     func dismiss(_ item: FeedItem) async {

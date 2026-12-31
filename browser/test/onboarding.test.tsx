@@ -18,7 +18,8 @@ vi.mock("convex/react", async () => {
       return null;
     },
     useMutation: (ref: unknown) => async (args: unknown) => void convex.calls.push([name(ref), args]),
-    useAction: () => async () => null,
+    useAction: (ref: unknown) => async () =>
+      name(ref) === "notion:searchPages" ? [{ id: "01234567-89ab-cdef-0123-456789abcdef", title: "Drafts" }] : null,
   };
 });
 
@@ -143,6 +144,52 @@ describe("the first-run onboarding", () => {
     window.history.replaceState(null, "", "/?connector=notion");
     render(<Onboarding />);
     expect(screen.getByRole("heading", { name: "Connect" })).toBeTruthy();
+    expect(screen.queryByLabelText("Suggestion language")).toBeNull();
     expect(window.location.search).toBe("");
+  });
+
+  it.each(["connected", "error"])("can disconnect a deployment token while its status is %s", async (status) => {
+    convex.connectors = [{ _id: "n", name: "Notebook", type: "notion", auth: "env", status }];
+    convex.settings = { ...fresh(), onboarding: { inputs: ["links"], outputs: ["notion"] } };
+    window.history.replaceState(null, "", "/?connector=notion");
+    render(<Onboarding />);
+    if (status === "connected") await click("Connect another way");
+    expect(screen.getByText("Sign in with Notion")).toBeTruthy();
+    await click("Disconnect");
+    expect(convex.calls.at(-1)).toEqual(["connectors:remove", { id: "n" }]);
+  });
+
+  it("sets a separate language and adds and removes page exclusions on a connected output", async () => {
+    const blocked = { id: "b", name: "Private" };
+    convex.connectors = [
+      {
+        _id: "n",
+        name: "Notebook",
+        type: "notion",
+        auth: "token",
+        status: "connected",
+        config: { language: "ja", rootPageId: "root", excludePages: [blocked] },
+      },
+    ];
+    convex.settings = { ...fresh(), onboarding: { inputs: ["links"], outputs: ["notion"] } };
+    window.history.replaceState(null, "", "/?connector=notion");
+    render(<Onboarding />);
+    const select = screen.getByLabelText("Suggestion language");
+    expect(select).toHaveValue("ja");
+    await act(async () => {
+      fireEvent.change(select, { target: { value: "ko" } });
+    });
+    expect(convex.calls.at(-1)).toEqual(["connectors:setNotionConfig", { language: "ko" }]);
+    fireEvent.change(screen.getByPlaceholderText("Page name"), { target: { value: "Drafts" } });
+    await click("Search");
+    await click("Exclude Drafts");
+    expect(convex.calls.at(-1)).toEqual([
+      "connectors:setNotionExclusion",
+      { page: "01234567-89ab-cdef-0123-456789abcdef", name: "Drafts", excluded: true },
+    ]);
+    await click("Allow writes");
+    expect(convex.calls.at(-1)).toEqual(["connectors:setNotionExclusion", { page: blocked.id, excluded: false }]);
+    await click("Clear root");
+    expect(convex.calls.at(-1)).toEqual(["connectors:setNotionConfig", { rootPageId: "" }]);
   });
 });

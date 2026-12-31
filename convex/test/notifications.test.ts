@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 const deliver = vi.hoisted(() => vi.fn());
 vi.mock("../pushNode", async () => {
@@ -46,8 +46,12 @@ function setup() {
   const t = withConvex();
   const job = (title: string, status: Doc<"jobs">["status"], type: Doc<"jobs">["type"] = "newsletter") =>
     t.mutation(api.jobs.create, { ...auth, type, status, title, url: "" });
-  const suggest = (jobId: Id<"jobs">, suggestions = [edit, edit]) =>
-    t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions });
+  // An edit is kept only while Notion is connected.
+  let connected: ReturnType<typeof connectTestNotion> | undefined;
+  const suggest = async (jobId: Id<"jobs">, suggestions = [edit, edit]) => {
+    await (connected ??= connectTestNotion(t));
+    return await t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions });
+  };
   const recommend = (jobId: Id<"jobs">) => t.mutation(api.summaries.addBatch, { ...auth, jobId, summaries: [story] });
   const pending = () => t.run((ctx) => ctx.db.query("pendingNotifications").collect());
   const settle = () => t.finishAllScheduledFunctions(vi.runAllTimers);

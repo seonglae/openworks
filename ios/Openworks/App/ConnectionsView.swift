@@ -312,13 +312,13 @@ private struct NotionConnect: View {
                           "To connect or manage settings, open Settings → Connections → Output → Notion in the web app. Grant access to the pages you want to use, choose a root page, then refresh here."))
                 .themeText(.meta).foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if let row, (row["status"] as? String) == "connected" {
+            if let row {
                 HStack {
-                    ListIcon(systemName: "checkmark").foregroundStyle(Theme.success)
+                    if connected { ListIcon(systemName: "checkmark").foregroundStyle(Theme.success) }
                     Text((row["name"] as? String) ?? "Notion").themeText(.meta)
                     Text(authLabel(row["auth"] as? String)).themeText(.meta, design: .monospaced).foregroundStyle(Theme.secondary)
                     Spacer()
-                    if (row["auth"] as? String) != "env", let id = row["_id"] as? String {
+                    if let id = row["_id"] as? String {
                         Button(UIText.t("연결 해제", "Disconnect"), role: .destructive) {
                             Task {
                                 do {
@@ -328,14 +328,18 @@ private struct NotionConnect: View {
                             }
                         }
                         .themeText(.meta)
+                        .accessibilityIdentifier("notion.disconnect")
                     }
                 }
+            }
+            if let row, connected {
                 let root = (row["config"] as? [String: Any])?["rootPageId"] as? String
                 Text(UIText.t("루트 페이지 ID", "Root page ID") + (root.map { " · \($0)" } ?? "")).themeText(.meta, design: .monospaced).foregroundStyle(Theme.secondary)
                 Field(placeholder: UIText.t("페이지 ID", "Page ID"), action: UIText.t("저장", "Save")) { value in
                     _ = try await ConvexHTTP.mutation("connectors:setNotionConfig", args: ["rootPageId": value])
                     await model.load()
                 }
+                NotionSuggestions(model: model, config: row["config"] as? [String: Any] ?? [:])
                 if (row["auth"] as? String) == "env" {
                     DisclosureGroup(UIText.t("다른 방법으로 연결", "Connect another way")) {
                         connect.padding(.top, theme.space(1.5))
@@ -364,10 +368,75 @@ private struct NotionConnect: View {
     private func authLabel(_ auth: String?) -> String {
         switch auth {
         case "oauth": "OAuth"
+        case "env": UIText.t("배포 토큰", "Deployment token")
         default: UIText.t("통합 토큰", "Integration token")
         }
     }
 
+}
+
+private struct NotionSuggestions: View {
+    @ObservedObject var model: ConnectionsModel
+    let config: [String: Any]
+    @State private var matches: [[String: String]]?
+    @State private var saving = false
+    private var excluded: [[String: String]] { config["excludePages"] as? [[String: String]] ?? [] }
+
+    var body: some View {
+        Group {
+            if let root = config["rootPageId"] as? String, !root.isEmpty {
+                Button(UIText.t("루트 해제", "Clear root")) { save(["rootPageId": ""]) }
+            }
+            Picker(UIText.t("제안 언어", "Suggestion language"), selection: Binding(
+                get: { config["language"] as? String ?? "en" },
+                set: { save(["language": $0]) }
+            )) {
+                Text("English").tag("en")
+                Text("한국어").tag("ko")
+                Text("日本語").tag("ja")
+                Text("中文").tag("zh")
+            }
+            .accessibilityIdentifier("notion.language")
+            Text(UIText.t("제외할 페이지", "Excluded pages")).themeText(.meta).foregroundStyle(Theme.secondary)
+            ForEach(excluded, id: \.self) { page in
+                Button(UIText.t("허용 ", "Allow ") + (page["name"] ?? "")) {
+                    if let id = page["id"] { save(["page": id, "excluded": false], path: "connectors:setNotionExclusion") }
+                }
+            }
+            Field(placeholder: UIText.t("페이지 이름", "Page name"), action: UIText.t("검색", "Search")) { query in
+                let result = try await ConvexHTTP.action("notion:searchPages", args: ["query": query])
+                guard let pages = result as? [[String: Any]] else { throw ConvexError.shape }
+                matches = pages.compactMap { row in
+                    guard let id = row["id"] as? String, let name = row["title"] as? String else { return nil }
+                    let key = id.replacingOccurrences(of: "-", with: "").lowercased()
+                    guard !excluded.contains(where: { $0["id"]?.replacingOccurrences(of: "-", with: "").lowercased() == key }) else { return nil }
+                    return ["id": id, "name": name]
+                }
+            }
+            if matches?.isEmpty == true { Text(UIText.t("검색 결과가 없어요.", "No pages found.")) }
+            ForEach(matches ?? [], id: \.self) { page in
+                Button(UIText.t("제외 ", "Exclude ") + (page["name"] ?? "")) {
+                    if let id = page["id"], let name = page["name"] {
+                        save(["page": id, "name": name, "excluded": true], path: "connectors:setNotionExclusion")
+                    }
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(saving)
+    }
+
+    private func save(_ changes: [String: Any], path: String = "connectors:setNotionConfig") {
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                _ = try await ConvexHTTP.mutation(path, args: changes)
+                matches = nil
+                await model.load()
+            } catch { model.error = UIText.failure(error) }
+        }
+    }
 }
 
 private struct ObsidianConnect: View {

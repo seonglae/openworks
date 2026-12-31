@@ -5,6 +5,7 @@
 // collected as a test file either.
 
 import { convexTest } from "convex-test";
+import { internal } from "../_generated/api";
 import schema from "../schema";
 
 // Typed inline rather than through vite/client: vite is a browser-only
@@ -16,6 +17,13 @@ const modules = (import.meta as unknown as { glob: (p: string) => Record<string,
 
 export const withConvex = () => convexTest(schema, modules);
 export const withConvexLimits = () => convexTest({ schema, modules, transactionLimits: true });
+
+export const connectTestNotion = (t: ReturnType<typeof withConvex>) =>
+  t.mutation(internal.connectors.saveNotion, {
+    name: "Notes",
+    auth: "token",
+    secret: { accessToken: "test-token" },
+  });
 
 // An unconfigured deployment is closed, so the suite has to authenticate like
 // any other caller. It used to pass nothing and rely on the gate being open,

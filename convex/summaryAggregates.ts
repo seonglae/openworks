@@ -12,6 +12,7 @@ import { JOB_TYPES } from "@openworks/domain";
 import { literals } from "./validators";
 import { detachJob } from "./topics";
 import { discardNotifications, RECOMMEND_THRESHOLD } from "./notifications";
+import { clearNotion } from "./suggestions";
 
 export async function removeSummary(ctx: MutationCtx, row: Doc<"summaries">) {
   for (const id of row.figureCopies ?? []) await ctx.storage.delete(id);
@@ -90,6 +91,7 @@ export async function syncSummaryAggregates(ctx: MutationCtx, jobId: Id<"jobs">)
   const prev = job.summaryScores ?? [];
   const scoresChanged = prev.length !== scores.length || prev.some((s, i) => s !== scores[i]);
   const patch: Partial<Doc<"jobs">> = {};
+  if (job.notionPush && !rows.length) Object.assign(patch, clearNotion);
   const paper = job.type === "paper" ? lowestBy(rows, (r) => r.index) : undefined;
   const story = preview(job.type === "newsletter" || job.type === "article" ? rows : []);
   const figure = paper?.figuresCheckedAt !== undefined ? paper.figures?.[0] : story.figure;

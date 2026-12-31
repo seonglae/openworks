@@ -151,7 +151,7 @@ final class JobsModel: ObservableObject {
         }
     }
 
-    func archive(id: String) async { await update(id: id, path: "jobs:archive") }
+    func archive(id: String) async { await update(id: id, path: "jobs:archive", extra: ["afterReview": false]) }
     func unarchive(id: String) async { await update(id: id, path: "jobs:unarchive") }
     func promote(id: String, to type: String) async { await update(id: id, path: "jobs:updateType", extra: ["type": type]) }
     private func update(id: String, path: String, extra: [String: Any] = [:]) async {

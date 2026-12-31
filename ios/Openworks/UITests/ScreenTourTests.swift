@@ -231,6 +231,11 @@ final class ScreenTourTests: XCTestCase {
                 reveal(card)
                 if card.value as? String != (language == "en" ? "Expanded" : "펼침") { tapCardHeader(card) }
                 capture("connection-\(id)", "connection.details.\(id)")
+                if key == "notion" {
+                    XCTAssertTrue(element("notion.disconnect").exists)
+                    XCTAssertTrue(element("notion.language").exists)
+                    XCTAssertTrue(app.staticTexts[language == "en" ? "Excluded pages" : "제외할 페이지"].exists)
+                }
                 reveal(card)
                 tapCardHeader(card)
             }

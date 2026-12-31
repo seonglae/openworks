@@ -17,6 +17,7 @@ import { patchJob } from "./lib/contentCounts";
 import { resetJobFields } from "./lib/claimLease.ts";
 import { detachJob } from "./topics";
 import { discardNotifications, flushIfReady, queueNotification, RECOMMEND_THRESHOLD } from "./notifications";
+import { queueNotion } from "./suggestions";
 
 async function notifyRecommended(
   ctx: MutationCtx,
@@ -120,6 +121,13 @@ export const addBatch = mutation({
     }
     await syncSummaryAggregates(ctx, args.jobId);
     await notifyRecommended(ctx, job, args.summaries);
+    // A newsletter may still supply its own edits after the last story.
+    if (
+      job &&
+      args.summaries.length &&
+      (job.type === "paper" || job.type === "article" || job.status === "suggested" || job.status === "done")
+    )
+      await queueNotion(ctx, job);
     if (stories && args.summaries.length)
       await ctx.scheduler.runAfter(0, internal.figures.fetchStories, { jobId: args.jobId });
   },

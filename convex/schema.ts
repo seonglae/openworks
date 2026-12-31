@@ -114,6 +114,7 @@ export default defineSchema({
         // tab exports into.
         rootPageId: v.optional(v.string()),
         databaseId: v.optional(v.string()),
+        language: v.optional(v.string()),
         vaultPath: v.optional(v.string()),
         vaultDevices: v.optional(v.array(v.object({ machineId: v.string(), path: v.string() }))),
         excludePages: v.optional(v.array(v.object({ id: v.string(), name: v.string() }))),
@@ -126,6 +127,18 @@ export default defineSchema({
         refreshToken: v.optional(v.string()),
         botId: v.optional(v.string()),
         workspaceId: v.optional(v.string()),
+      }),
+    ),
+    // An existing connection already had access to drafts made before sign-in.
+    // A new connection can recover them with the original deployment token.
+    adoptedNotionDrafts: v.optional(v.boolean()),
+    notionDraftTokenHash: v.optional(v.string()),
+    // Deployment tokens and disconnected workspaces have no stored credentials.
+    notionIdentity: v.optional(
+      v.object({
+        workspaceId: v.optional(v.string()),
+        botId: v.optional(v.string()),
+        tokenHash: v.optional(v.string()),
       }),
     ),
     error: v.optional(v.string()),
@@ -325,12 +338,25 @@ export default defineSchema({
         attempt: v.string(),
       }),
     ),
+    // Filing must never take over a summary's status or its worker claim.
+    notionConnectorId: v.optional(v.id("connectors")),
+    notionPush: v.optional(literals(["pending", "running", "failed", "none", "done"] as const)),
+    notionPushAt: v.optional(v.number()),
+    notionRetried: v.optional(v.literal(true)),
+    notionPushNote: v.optional(v.string()),
+    notionClaim: v.optional(
+      v.object({
+        claimedBy: v.string(),
+        claimBoot: v.string(),
+        attempt: v.string(),
+        configAt: v.number(),
+      }),
+    ),
     // True while the backfill script is actively generating tldr for this
     // job. Cleared as soon as tldr is written (or on explicit fail). UI shows
     // a spinner while this is true.
     tldrPending: v.optional(v.boolean()),
-    // Set once pollInsightHarvest has scanned this done job for core insights,
-    // so a given newsletter/paper job is harvested for insights exactly once.
+    // A finished paper or newsletter only needs one pass for Insights.
     insightsHarvestedAt: v.optional(v.number()),
     // Set when the stored full content was stripped because it is re-fetchable
     // from the job's arXiv URL (cleanup.stripArxivContent). The content field
@@ -390,14 +416,17 @@ export default defineSchema({
     .index("by_type_archived_createdAt", ["type", "archived", "createdAt"])
     .index("by_cardQueue", ["type", "archived", "status", "cardPending", "createdAt"])
     .index("by_archived_archivedAt", ["archived", "archivedAt"])
+    .index("by_notionPush", ["notionConnectorId", "archived", "status", "notionPush", "notionRetried", "notionPushAt"])
     .index("by_type_archived_archivedAt", ["type", "archived", "archivedAt"])
-    // Insight harvest queue (insights.listHarvestable). Every column of the
-    // predicate is in the key, including `insightsHarvestedAt: undefined`, so
-    // the worker reads only jobs it can actually harvest instead of scanning a
-    // recent window that older unharvested jobs fall out of forever. `archived`
-    // stays in the key even though the query walks both of its values, because
-    // it comes before `status` in the field order the other job indexes use.
-    .index("by_type_archived_status_harvested", ["type", "archived", "status", "insightsHarvestedAt", "createdAt"])
+    // Disconnecting must not send the backlog of Notion drafts to Insights.
+    .index("by_type_archived_status_harvested", [
+      "type",
+      "archived",
+      "status",
+      "insightsHarvestedAt",
+      "notionConnectorId",
+      "createdAt",
+    ])
     .index("by_emailId", ["emailId"])
     .index("by_shareId", ["shareId"])
     .index("by_url", ["url"])
@@ -420,6 +449,8 @@ export default defineSchema({
     title: v.string(),
     category: v.string(),
     summary: v.string(),
+    notionCoveredAt: v.optional(v.number()),
+    notionNote: v.optional(v.string()),
     keywords: v.array(v.string()),
     url: v.string(),
     insight: v.optional(v.string()),
@@ -509,6 +540,8 @@ export default defineSchema({
 
   suggestions: defineTable({
     jobId: v.id("jobs"),
+    notionConnectorId: v.optional(v.id("connectors")),
+    createTitle: v.optional(v.string()),
     summaryIndex: v.number(),
     topic: v.string(),
     pageName: v.string(),
@@ -523,6 +556,7 @@ export default defineSchema({
     // When the write that `approved` stands for began.
     approvedAt: v.optional(v.number()),
   })
+    .index("by_createTitle", ["notionConnectorId", "createTitle"])
     .index("by_jobId", ["jobId"])
     .index("by_status", ["status"]),
 
@@ -1314,10 +1348,8 @@ export default defineSchema({
 
   // Insights tab: short quotes / core ideas the user collects (a few sentences,
   // at most one paragraph). Each row is enriched by the worker (interpretation,
-  // evaluation, source, tags) and assigned the single best Notion page
-  // for placement as a quote block. Entry is manual paste (text), a pasted
-  // screenshot (worker extracts the quote from the image), or high-bar
-  // auto-harvest from done newsletter/paper jobs.
+  // evaluation, source, tags). A connected output can also suggest where
+  // to place the quote.
   insights: defineTable({
     countBucket: v.optional(v.id("contentCounts")),
     shareId: v.optional(v.string()),
@@ -1331,6 +1363,7 @@ export default defineSchema({
     evaluation: v.optional(v.string()),
     tags: v.optional(v.array(v.string())),
     provider: v.optional(v.string()),
+    notionConnectorId: v.optional(v.id("connectors")),
     notionPageId: v.optional(v.string()),
     notionPageName: v.optional(v.string()),
     notionPageUrl: v.optional(v.string()),

@@ -113,10 +113,14 @@ the controls in reach. Tap the job to read more.
 Tap a picture to see it full screen. Pinch to zoom. Tap again to close.
 Pictures can arrive after the text. Pull down to check again.
 
-When the phone finds no more edits after you apply or reject one in Feed,
-it archives that job automatically. If the phone cannot load the remaining
-edits, the job stays in the Feed. Only the edit you applied or rejected
-disappears. Pull down to check again.
+After you apply or reject the last edit in Feed, the phone archives the
+job automatically if the worker has finished checking it. If the phone
+cannot load the remaining edits, the job stays in the Feed. Only the edit
+you applied or rejected disappears. Pull down to check again.
+
+A long newsletter can have more edits on the way. If it disappears
+between batches, pull down to refresh. You can choose **Archive** on
+the web to stop checking the remaining stories.
 
 ## Nothing new yet
 

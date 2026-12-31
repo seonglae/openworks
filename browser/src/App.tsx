@@ -752,7 +752,7 @@ export default function App() {
       setCapture({});
     } else if (e.key === "e" && activeJobId && !showArchived) {
       followLink(null);
-      void archiveJob({ jobId: activeJobId });
+      void archiveJob({ jobId: activeJobId, afterReview: false });
     } else return;
     e.preventDefault();
   });
@@ -792,7 +792,7 @@ export default function App() {
           ? undefined
           : (id) => {
               flushIfOpen(id);
-              archiveJob({ jobId: id });
+              archiveJob({ jobId: id, afterReview: false });
             }
       }
       onUnarchive={

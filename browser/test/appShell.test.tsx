@@ -140,7 +140,7 @@ describe("reading by topic", () => {
     fireEvent.click(screen.getByRole("button", { name: /Distant study/ }));
     expect(window.location.search).toContain("item=old");
     fireEvent.click(screen.getByTitle("Archive"));
-    expect(convex.mutate).toHaveBeenLastCalledWith({ jobId: "old" });
+    expect(convex.mutate).toHaveBeenLastCalledWith({ jobId: "old", afterReview: false });
     expect(window.location.search).not.toContain("item=");
     fireEvent.click(screen.getByRole("button", { name: "Clear topic" }));
     expect(screen.getByText("Recent study")).toBeVisible();

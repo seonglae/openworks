@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobStatus } from "@openworks/domain";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { auth, withConvex } from "./harness.setup";
+import { auth, connectTestNotion, withConvex } from "./harness.setup";
 
 type T = ReturnType<typeof withConvex>;
 type SuggestionStatus = "pending" | "approved" | "rejected" | "executed";
@@ -16,6 +16,7 @@ afterEach(() => {
 });
 
 async function seedJob(t: T, status: JobStatus = "suggesting") {
+  await connectTestNotion(t);
   return await t.run(async (ctx) =>
     ctx.db.insert("jobs", {
       url: "https://example.com/newsletter",
@@ -181,6 +182,7 @@ describe("queuing a batch of Notion suggestions", () => {
 
   it("clears the error a failed attempt left behind and stamps the completion", async () => {
     const t = withConvex();
+    await connectTestNotion(t);
     const jobId = await t.run(async (ctx) =>
       ctx.db.insert("jobs", {
         url: "https://example.com/newsletter",
@@ -517,6 +519,7 @@ describe("closing the parent job", () => {
 
   it("clears a stale error and stamps the completion when it closes the job", async () => {
     const t = withConvex();
+    await connectTestNotion(t);
     const jobId = await t.run(async (ctx) =>
       ctx.db.insert("jobs", {
         url: "https://example.com/newsletter",

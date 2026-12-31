@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FeedView } from "../src/views/FeedView.tsx";
 import { InsightsView } from "../src/views/InsightsView.tsx";
@@ -57,6 +58,40 @@ function insight(hasPage = true) {
 }
 
 describe("Feed decisions", () => {
+  it("identifies a deliberate Archive while the newsletter can still have more edits", () => {
+    feed({ jobId: "j1", notion: 1 });
+    click("Archive");
+    expect(convex.mutate).toHaveBeenCalledExactlyOnceWith("jobs:archive", { jobId: "j1", afterReview: false });
+  });
+
+  it("keeps a duplicate edit open for rejection and links to the existing page", async () => {
+    const close = vi.fn();
+    vi.spyOn(window, "open").mockReturnValue({ close } as unknown as Window);
+    const data = {
+      code: "duplicatePage",
+      message: 'A page titled "Costs" already exists.',
+      url: "https://www.notion.so/costs",
+    };
+    const error = new ConvexError(data);
+    error.message = "Server Error";
+    convex.act.mockRejectedValueOnce(error);
+    feed({ jobId: "j1", notion: 1 });
+    click("Apply");
+    expect(await screen.findByRole("alert")).toHaveTextContent(data.message);
+    expect(screen.getByRole("link", { name: "Open in Notion" })).toHaveAttribute("href", data.url);
+    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("distinguishes creating a page from editing its contents", () => {
+    convex.data.set("feed:list", {
+      items: [{ kind: "job", key: "one", title: "One", at: Date.now(), jobId: "j1", notion: 1 }],
+    });
+    convex.data.set("suggestions:listByJob", [{ ...edit, action: "create", topic: "A term" }]);
+    render(<FeedView onOpen={vi.fn()} />);
+    expect(screen.getByText("New page")).toBeVisible();
+    expect(screen.getByText("A term")).toBeVisible();
+  });
   it("leaves a pending edit visible until the reason is chosen", async () => {
     feed({ jobId: "j1", notion: 1 });
     click("Reject");
@@ -150,6 +185,7 @@ describe("Insights decisions", () => {
 
   it("dismisses without a reason if there was no proposed page", () => {
     insight(false);
+    expect(screen.queryByText(/No fitting Notion page/)).toBeNull();
     click("Dismiss");
     expect(convex.mutate).toHaveBeenCalledExactlyOnceWith("insights:setStatus", { id: "i1", status: "dismissed" });
   });

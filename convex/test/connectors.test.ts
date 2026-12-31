@@ -120,6 +120,137 @@ describe("connectors", () => {
     await expect(exclude(`${url}invalid`)).rejects.toThrow(/ID/);
   });
 
+  it("recognizes a replacement token by its bot when Notion omits the workspace ID", async () => {
+    const t = withConvex();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ id: "bot-1", bot: { workspace_name: "Notes" } })),
+    );
+    await t.action(api.connectors.connectNotionToken, { ...auth, token: "first" });
+    const [row] = await t.query(api.connectors.list, auth);
+    await t.mutation(api.connectors.remove, { ...auth, id: row._id });
+    await t.action(api.connectors.connectNotionToken, { ...auth, token: "second" });
+    expect(await t.query(api.connectors.list, auth)).toMatchObject([{ _id: row._id }]);
+    expect(await t.query(internal.connectors.notionSecret, {})).toBe("second");
+  });
+
+  it.each(["first", "other"])(
+    "checks an adopted token before the first draft when switching to workspace %s",
+    async (workspaceId) => {
+      const t = withConvex();
+      process.env.NOTION_TOKEN = "deployment-token";
+      const id = await t.mutation(api.connectors.adoptEnvNotion, auth);
+      const config = { rootPageId: "notes", databaseId: "words", excludePages: [{ id: "b", name: "Private" }] };
+      await t.mutation(api.connectors.setNotionConfig, { ...auth, ...config });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) => {
+          const original = new Headers(init.headers).get("Authorization") === "Bearer deployment-token";
+          return Response.json({
+            id: original ? "old-bot" : "new-bot",
+            bot: { workspace_name: "Notion", workspace_id: original ? "first" : workspaceId },
+          });
+        }),
+      );
+      await t.action(api.connectors.connectNotionToken, { ...auth, token: "new-token" });
+      const [row] = await t.query(api.connectors.list, auth);
+      if (workspaceId === "first") {
+        expect(row).toMatchObject({ _id: id, config, auth: "token" });
+      } else {
+        expect(row._id).not.toBe(id);
+        expect(row.config).toBeUndefined();
+        await t.mutation(internal.connectors.saveNotion, {
+          name: "Notion",
+          auth: "oauth",
+          secret: { accessToken: "third", workspaceId: "first" },
+        });
+        expect(await t.query(api.connectors.list, auth)).toMatchObject([{ _id: id, config }]);
+      }
+    },
+  );
+
+  it("matches an unidentified connection only with the same token and never keeps the token on disconnect", async () => {
+    const t = withConvex();
+    const connect = (accessToken: string) =>
+      t.mutation(internal.connectors.saveNotion, { name: "Notes", auth: "token", secret: { accessToken } });
+    await connect("original-token");
+    const [row] = await t.query(api.connectors.list, auth);
+    await t.mutation(api.connectors.remove, { ...auth, id: row._id });
+    expect(JSON.stringify(await t.run((ctx) => ctx.db.get(row._id)))).not.toContain("original-token");
+    await connect("another-token");
+    expect((await t.query(api.connectors.list, auth))[0]._id).not.toBe(row._id);
+    await connect("original-token");
+    expect(await t.query(api.connectors.list, auth)).toEqual([expect.objectContaining({ _id: row._id })]);
+  });
+
+  it("prefers the current deployment settings to an older sign-in to the same workspace", async () => {
+    const t = withConvex();
+    await t.mutation(internal.connectors.saveNotion, {
+      name: "Notes",
+      auth: "oauth",
+      secret: { accessToken: "old", workspaceId: "notes" },
+    });
+    const [old] = await t.query(api.connectors.list, auth);
+    await t.mutation(api.connectors.remove, { ...auth, id: old._id });
+    process.env.NOTION_TOKEN = "deployment-token";
+    const id = await t.mutation(api.connectors.adoptEnvNotion, auth);
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, rootPageId: "active" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ bot: { workspace_id: "notes" } })),
+    );
+    await t.action(api.connectors.connectNotionToken, { ...auth, token: "new-token" });
+    expect(await t.query(api.connectors.list, auth)).toMatchObject([{ _id: id, config: { rootPageId: "active" } }]);
+    await t.mutation(api.connectors.remove, { ...auth, id: id! });
+    await t.action(api.connectors.connectNotionToken, { ...auth, token: "new-token" });
+    expect(await t.query(api.connectors.list, auth)).toMatchObject([{ _id: id, config: { rootPageId: "active" } }]);
+  });
+
+  it.each(["refused", "missing IDs"])(
+    "preserves an unidentified deployment connection on a failed check (%s)",
+    async (failure) => {
+      const t = withConvex();
+      process.env.NOTION_TOKEN = "expired";
+      const id = (await t.mutation(api.connectors.adoptEnvNotion, auth))!;
+      await t.mutation(api.connectors.setNotionConfig, { ...auth, rootPageId: "notes" });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string, init: RequestInit) =>
+          new Headers(init.headers).get("Authorization") === "Bearer expired"
+            ? failure === "refused"
+              ? new Response(null, { status: 401 })
+              : Response.json({ name: "Notes" })
+            : Response.json({ id: "another-bot" }),
+        ),
+      );
+      const replace = () => t.action(api.connectors.connectNotionToken, { ...auth, token: "new-token" });
+      await expect(replace()).rejects.toThrow("deployment token");
+      expect(await t.query(api.connectors.list, auth)).toMatchObject([
+        { _id: id, auth: "env", config: { rootPageId: "notes" } },
+      ]);
+      await t.mutation(api.connectors.remove, { ...auth, id });
+      await replace();
+      const [replacement] = await t.query(api.connectors.list, auth);
+      expect(replacement._id).not.toBe(id);
+      expect(replacement.config).toBeUndefined();
+    },
+  );
+
+  it("keeps separate settings when a sign-in changes workspaces without disconnecting first", async () => {
+    const t = withConvex();
+    const signIn = (workspaceId: string) =>
+      t.mutation(internal.connectors.saveNotion, { name: "Notes", auth: "oauth", secret: { ...secret, workspaceId } });
+    await signIn("first");
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, language: "ko" });
+    const [first] = await t.query(api.connectors.list, auth);
+    await signIn("second");
+    const [second] = await t.query(api.connectors.list, auth);
+    expect(second._id).not.toBe(first._id);
+    expect(second.config).toBeUndefined();
+    await signIn("first");
+    expect(await t.query(api.connectors.list, auth)).toMatchObject([{ _id: first._id, config: { language: "ko" } }]);
+  });
+
   it("checks a pasted token with Notion before keeping it", async () => {
     vi.stubGlobal(
       "fetch",
@@ -189,6 +320,28 @@ describe("the Notion sign-in callback", () => {
 
     const again = await t.fetch(`/oauth/notion/callback?state=${state}&code=c`, { method: "GET" });
     expect(again.status).toBe(400);
+  });
+
+  it("matches a sign-in to an adopted workspace before a worker has checked it", async () => {
+    const { t, state } = await start();
+    process.env.NOTION_TOKEN = "deployment-token";
+    const id = await t.mutation(api.connectors.adoptEnvNotion, auth);
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, language: "ko" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        if (url.endsWith("/oauth/token"))
+          return Response.json({ access_token: "oauth-token", bot_id: "new", workspace_id: "first" });
+        expect(new Headers(init.headers).get("Authorization")).toBe("Bearer deployment-token");
+        return Response.json({ id: "old", bot: { workspace_id: "first" } });
+      }),
+    );
+    const res = await t.fetch(`/oauth/notion/callback?state=${state}&code=c`, { method: "GET" });
+    expect(res.headers.get("Location")).toContain("connector=notion");
+    expect(await t.query(api.connectors.list, auth)).toMatchObject([
+      { _id: id, auth: "oauth", config: { language: "ko" } },
+    ]);
+    expect(await t.query(internal.connectors.notionSecret, {})).toBe("oauth-token");
   });
 
   it("returns to the app, not an error page, when Notion refuses the code", async () => {

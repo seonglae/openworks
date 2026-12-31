@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ConvexError } from "convex/values";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JobRow } from "../src/views/JobsView";
 import { UiLanguageContext } from "../src/shared/useUiText.ts";
@@ -95,6 +96,32 @@ function openEdits() {
 }
 
 describe("suggestion decisions in an opened item", () => {
+  it.each(["paper", "article"])("shows the proposed edit for a %s before approval", (type) => {
+    convex.queries.set("jobs:getById", job({ type }));
+    convex.queries.set("suggestions:listByJob", [{ ...edit, action: type === "article" ? "create" : "insert" }]);
+    row({ title: "Reading", status: "suggested", type });
+    click(/Reading/);
+    click("Suggestion");
+    if (type === "article") expect(screen.getByText("New page")).toBeVisible();
+    else expect(screen.queryByText("New page")).toBeNull();
+    expect(screen.getByText(edit.content)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeVisible();
+    if (type === "paper") {
+      expect(screen.getByText("Related research")).toBeVisible();
+      expect(screen.getByText("Related papers")).toBeVisible();
+    }
+  });
+
+  it.each(["none", "failed"])("can retry a %s result without reprocessing the summary", (notionPush) => {
+    convex.queries.set("suggestions:listByJob", []);
+    convex.queries.set("connectors:list", [{ type: "notion", status: "connected", _id: "n" }]);
+    row({ title: "News", type: "article", status: "suggested", notionConnectorId: "n", notionPush });
+    click(/News/);
+    click("Suggestion");
+    click("Retry");
+    expect(convex.fn("notionPush:retry")).toHaveBeenCalledExactlyOnceWith({ jobId: "j1" });
+    expect(convex.fn("jobs:retry")).not.toHaveBeenCalled();
+  });
   it("only rejects the chosen edit, after a reason is selected", () => {
     openEdits();
     const reject = convex.fn("suggestions:updateStatus");
@@ -141,6 +168,27 @@ describe("suggestion decisions in an opened item", () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Approve" })[0]);
     expect(approve).toHaveBeenCalledExactlyOnceWith({ suggestionId: "s1" });
     await waitFor(() => expect(tab.location.href).toBe("https://www.notion.so/notes#new"));
+  });
+
+  it.each(["Approve", "Approve All"])("links to the existing page when %s finds a duplicate", async (button) => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const data = {
+      code: "duplicatePage",
+      message: 'A page titled "Budget" already exists.',
+      url: "https://www.notion.so/budget",
+    };
+    const error = new ConvexError(data);
+    error.message = "Server Error";
+    convex
+      .fn(button === "Approve" ? "notion:approveAndExecute" : "notion:approveAllAndExecute")
+      .mockRejectedValueOnce(error);
+    openEdits();
+    fireEvent.click(screen.getAllByRole("button", { name: button })[0]);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(data.message);
+    expect(alert).not.toHaveTextContent("Server Error");
+    expect(screen.getByRole("link", { name: "Open in Notion" })).toHaveAttribute("href", data.url);
+    expect(screen.getAllByRole("button", { name: "Reject" })[0]).toBeEnabled();
   });
 });
 
@@ -305,13 +353,14 @@ describe("display language inside an item", () => {
     expect(screen.queryByRole("group", { name: "거절 이유" })).not.toBeInTheDocument();
   });
 
-  it("explains why an article has no Notion suggestions", () => {
+  it("leaves Notion out of a disconnected article", () => {
     convex.queries.set("jobs:getById", job({ type: "article" }));
     convex.queries.set("suggestions:listByJob", []);
     koreanRow({ title: "Article", status: "suggested", type: "article" });
     click(/Article/);
     click("제안");
-    expect(screen.getByText("아티클에는 Notion 수정 제안이 없어요.")).toBeVisible();
+    expect(screen.queryByText(/Notion/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "다시 시도" })).not.toBeInTheDocument();
   });
 });
 

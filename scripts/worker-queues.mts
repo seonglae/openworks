@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ActorStopped, type ProviderName } from "./actor.mts";
 import { jobCandidates, jobOrder } from "./job-worker.mts";
+import type { writeNotionEdits } from "./notion-push.mts";
 import type { writePaperCard } from "./paper-card.mts";
 import type { writeTopicName } from "./topic-name.mts";
 
@@ -18,6 +19,10 @@ type QueueOptions = {
     topic: Parameters<typeof writeTopicName>[0],
     controls: Parameters<typeof writeTopicName>[2],
   ) => ReturnType<typeof writeTopicName>;
+  startNotion: (
+    task: Parameters<typeof writeNotionEdits>[0],
+    controls: Parameters<typeof writeNotionEdits>[2],
+  ) => ReturnType<typeof writeNotionEdits>;
   freeSlots: () => number;
   readyForText: () => boolean;
   stopping: () => boolean;
@@ -44,6 +49,7 @@ export function createWorkerQueues({
   startChat,
   startPaperCard,
   startTopicName,
+  startNotion,
   freeSlots,
   readyForText,
   stopping,
@@ -52,8 +58,15 @@ export function createWorkerQueues({
   const polling = new Set<Poll>();
   const active = new Map<string, AbortController>();
   const deferred = new Set<string>();
+  let notionIdle = false;
 
   async function runWatch(run: Poll, pushed?: unknown) {
+    // A subscription wakes on connection and new work. Hosts without a
+    // subscription still need to poll when a slot opens.
+    if (run === pollPaperNotion) {
+      if (Array.isArray(pushed)) notionIdle = pushed.length === 0;
+      if (notionIdle) return;
+    }
     if (stopping() || polling.has(run)) return;
     polling.add(run);
     try {
@@ -131,13 +144,13 @@ export function createWorkerQueues({
     }
   }
 
-  // Reserve the slot through the claim, CLI call and save. Both writing
-  // queues can be picked up by another computer after a restart.
+  // Reserve the slot through the claim, CLI call and save. Every writing
+  // queue can be picked up by another computer after a restart.
   function write(
     key: string,
-    queue: "paperCards" | "topics",
+    queue: "notionPush" | "paperCards" | "topics",
     id: { jobId: string } | { topicId: string },
-    start: QueueOptions["startPaperCard"] | QueueOptions["startTopicName"],
+    start: QueueOptions["startNotion"] | QueueOptions["startPaperCard"] | QueueOptions["startTopicName"],
   ) {
     if (active.has(key) || deferred.has(key)) return;
     const controller = new AbortController();
@@ -150,11 +163,12 @@ export function createWorkerQueues({
           deferred.add(key);
           return;
         }
+        if (queue === "notionPush" && !(await convex("notionPush:verify", args))) return;
         const answer = await start(task, {
           signal: controller.signal,
           stillWanted: () => convex(queue + ":wanted", args),
         });
-        await convex(queue === "topics" ? "topics:setLabel" : "paperCards:save", { ...args, ...answer });
+        await convex(queue === "topics" ? "topics:setLabel" : queue + ":save", { ...args, ...answer });
       } catch (error) {
         // Even a failed request may have committed the claim.
         await convex(queue + ":release", args).catch(() => {});
@@ -175,17 +189,24 @@ export function createWorkerQueues({
     }
   }
 
-  async function pollPaperCards() {
+  async function pollFollowup(
+    queue: "notionPush" | "paperCards",
+    start: QueueOptions["startNotion"] | QueueOptions["startPaperCard"],
+    pushed?: unknown,
+  ) {
     if (freeSlots() <= 0 || !readyForText()) return;
     // A backfill can trigger another push as soon as the first two claims land.
-    const slots = 2 - [...active.keys()].filter((key) => key.startsWith("card:")).length;
+    const slots = 2 - [...active.keys()].filter((key) => key.startsWith(queue + ":")).length;
     if (slots <= 0) return;
-    const ids: string[] = await convex("paperCards:queue", { limit: 2 });
+    const ids: string[] = Array.isArray(pushed) ? pushed : await convex(queue + ":queue", { limit: 2 });
     for (const jobId of ids.slice(0, slots)) {
       if (stopping() || freeSlots() <= 0) break;
-      write("card:" + jobId, "paperCards", { jobId }, startPaperCard);
+      write(queue + ":" + jobId, queue, { jobId }, start);
     }
   }
+
+  const pollPaperCards: Poll = (pushed) => pollFollowup("paperCards", startPaperCard, pushed);
+  const pollPaperNotion: Poll = (pushed) => pollFollowup("notionPush", startNotion, pushed);
 
   return {
     runWatch,
@@ -194,6 +215,7 @@ export function createWorkerQueues({
     pollChats,
     pollPaperCards,
     pollTopicNames,
+    pollPaperNotion,
     get size() {
       return active.size;
     },

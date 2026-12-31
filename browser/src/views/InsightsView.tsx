@@ -328,9 +328,11 @@ export function InsightsView() {
                       </div>
                     ) : (
                       <div className="flex items-center gap-2">
-                        <span className="mono text-[11px] text-ink-4 break-words">
-                          {t("noPage")} {it.notionReason}
-                        </span>
+                        {it.notionReason && (
+                          <span className="mono text-[11px] text-ink-4 break-words">
+                            {t("noPage")} {it.notionReason}
+                          </span>
+                        )}
                         <button
                           onClick={() => dismiss(it._id)}
                           className="mono text-[11px] tracking-wider text-ink-4 hover:text-rust"

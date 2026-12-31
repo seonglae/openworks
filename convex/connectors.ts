@@ -21,15 +21,31 @@ const NOTION_API = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
 const STATE_TTL_MS = 10 * 60_000;
 
-export type ConnectorView = Omit<Doc<"connectors">, "secret"> & { hasSecret: boolean };
+export type ConnectorView = Omit<
+  Doc<"connectors">,
+  "secret" | "notionIdentity" | "adoptedNotionDrafts" | "notionDraftTokenHash"
+> & {
+  hasSecret: boolean;
+};
 
-const view = ({ secret, ...row }: Doc<"connectors">): ConnectorView => ({ ...row, hasSecret: secret !== undefined });
+async function view(row: Doc<"connectors">): Promise<ConnectorView> {
+  const {
+    secret,
+    notionIdentity: _identity,
+    adoptedNotionDrafts: _adopted,
+    notionDraftTokenHash: _hash,
+    ...fields
+  } = row;
+  if (row.type === "notion" && row.status === "connected" && !(await hasOutputToken(row))) fields.status = "error";
+  return { ...fields, hasSecret: secret !== undefined };
+}
 
 export const list = query({
   args: { serviceKey: v.optional(v.string()) },
   handler: async (ctx, args): Promise<ConnectorView[]> => {
     await requireOwner(ctx, args.serviceKey);
-    return (await ctx.db.query("connectors").collect()).map(view);
+    const rows = await ctx.db.query("connectors").collect();
+    return await Promise.all(rows.filter((row) => row.status !== "disconnected").map(view));
   },
 });
 
@@ -48,12 +64,6 @@ export const devices = query({
     };
   },
 });
-
-export const notionRow = (ctx: Pick<QueryCtx, "db">) =>
-  ctx.db
-    .query("connectors")
-    .withIndex("by_type", (q) => q.eq("type", "notion"))
-    .first();
 
 // In a database preview the path names the database and p names the open
 // page. A broken preview link must never fall back to the database.
@@ -81,23 +91,94 @@ export function notionPageId(page: string) {
   return id;
 }
 
-export function excludedNotionPage(row: Doc<"connectors"> | null, page: string) {
-  const exclusions = row?.config?.excludePages;
+const notionRows = (ctx: Pick<QueryCtx, "db">) =>
+  ctx.db.query("connectors").withIndex("by_type", (q) => q.eq("type", "notion"));
+
+export const notionRow = (ctx: Pick<QueryCtx, "db">) =>
+  notionRows(ctx)
+    .filter((q) => q.neq(q.field("status"), "disconnected"))
+    .first();
+
+export function outputToken(row: Doc<"connectors">) {
+  return row.auth === "env" ? process.env.NOTION_TOKEN : row.secret?.accessToken;
+}
+
+async function hasOutputToken(row: Doc<"connectors">) {
+  const token = outputToken(row);
+  if (!token) return false;
+  // Changing a deployment variable can point an existing queue at a different workspace.
+  const adopted = row.notionIdentity?.tokenHash;
+  return !adopted || adopted === (await tokenHash(token));
+}
+
+// A deployment token alone is not consent to run an agent on each new item.
+export async function connectedNotion(ctx: Pick<QueryCtx, "db">) {
+  const row = await notionRow(ctx);
+  if (row?.status !== "connected" || !(await hasOutputToken(row))) return null;
+  return row;
+}
+
+export const notionId = (id: string) => id.trim().replace(/-/g, "").toLowerCase();
+export const notionTitle = (title: string) => title.trim().replace(/\s+/g, " ").toLowerCase();
+export function excludedPage(config: Doc<"connectors">["config"], page: string) {
+  const exclusions = config?.excludePages;
   if (!exclusions?.length) return;
   // A malformed suggestion fails when applied, without losing its whole batch.
   const key = parseNotionPageId(page)?.toLowerCase();
   if (key) return exclusions.find((p) => parseNotionPageId(p.id)?.toLowerCase() === key);
 }
 
-// The Notion token every Notion action uses: the connected workspace's, or the
-// deployment's NOTION_TOKEN when Notion was set up that way.
+export type Draft = Pick<Doc<"suggestions">, "_creationTime" | "notionConnectorId">;
+export type NotionScope = { id: Doc<"connectors">["_id"]; legacyFrom?: number; legacyBefore?: number };
+
+export async function notionScope(ctx: Pick<QueryCtx, "db">): Promise<NotionScope | null> {
+  const row = await connectedNotion(ctx);
+  return row ? await scopeFor(ctx, row) : null;
+}
+
+async function scopeFor(ctx: Pick<QueryCtx, "db">, row: Doc<"connectors">): Promise<NotionScope> {
+  const first = await notionRows(ctx).first();
+  const id = row._id;
+  // The connection already in Settings could review deployment drafts too.
+  // Only new sign-ins have an explicit decision about those earlier drafts.
+  if (first?._id === id) return { id, legacyFrom: row.adoptedNotionDrafts === false ? row._creationTime : 0 };
+  return first && row.adoptedNotionDrafts ? { id, legacyBefore: first._creationTime } : { id };
+}
+
+export function matchesNotion(scope: NotionScope, draft: Draft) {
+  if (draft.notionConnectorId) return draft.notionConnectorId === scope.id;
+  if (scope.legacyBefore !== undefined) return draft._creationTime < scope.legacyBefore;
+  return scope.legacyFrom !== undefined && draft._creationTime >= scope.legacyFrom;
+}
+
+export function requireDraftConnection(scope: NotionScope | null, draft: Draft) {
+  if (!scope) throw new Error("Notion is not connected");
+  if (!matchesNotion(scope, draft)) throw new Error("The Notion connection has changed");
+}
+
+// Read the token and its restrictions together, including for an approval
+// from a client that still has an old edit on screen.
+export const suggestionOutput = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const row = await connectedNotion(ctx);
+    if (!row) throw new Error("Notion is not connected");
+    return { ...(await scopeFor(ctx, row)), token: outputToken(row)!, config: row.config ?? {} };
+  },
+});
+
+// Standalone requests such as imports can still use a deployment token.
 export const notionSecret = internalQuery({
   args: { writeTo: v.optional(v.string()) },
   handler: async (ctx, { writeTo }): Promise<string | null> => {
     const row = await notionRow(ctx);
     if (writeTo !== undefined) {
-      const blocked = excludedNotionPage(row, writeTo);
-      if (blocked) throw new Error(`${blocked.name} is excluded from Notion writes in Settings`);
+      // A manual export can still use the deployment token after disconnect.
+      const outputs = row ? [row] : await notionRows(ctx).collect();
+      for (const output of outputs) {
+        const blocked = excludedPage(output.config, writeTo);
+        if (blocked) throw new Error(`${blocked.name} is excluded from Notion writes in Settings`);
+      }
     }
     return row?.secret?.accessToken ?? null;
   },
@@ -108,8 +189,8 @@ export const notionSecret = internalQuery({
 export const notionConfig = internalQuery({
   args: {},
   handler: async (ctx) => {
-    const row = await notionRow(ctx);
-    if (row?.status !== "connected") throw new Error("Notion is not connected");
+    const row = await connectedNotion(ctx);
+    if (!row) throw new Error("Notion is not connected");
     return row.config ?? {};
   },
 });
@@ -118,6 +199,108 @@ export async function notionToken(ctx: ActionCtx, writeTo?: string): Promise<str
   const token = (await ctx.runQuery(internal.connectors.notionSecret, { writeTo })) ?? process.env.NOTION_TOKEN;
   if (!token) throw new Error("Notion is not connected: connect it in Settings");
   return token;
+}
+
+// Older token connections have neither Notion ID. Until verified, only the
+// very same token can identify them. Workspace names are not unique.
+async function tokenHash(token: string) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return btoa(String.fromCharCode(...new Uint8Array(hash)));
+}
+
+async function savedTokenHash(row: Doc<"connectors">) {
+  if (row.notionIdentity?.tokenHash) return row.notionIdentity.tokenHash;
+  const token = outputToken(row);
+  return token ? await tokenHash(token) : undefined;
+}
+
+async function disconnectNotion(ctx: MutationCtx, row: Doc<"connectors">) {
+  if (row.status === "disconnected") return;
+  const { workspaceId, botId } = row.secret ?? row.notionIdentity ?? {};
+  const deployment = process.env.NOTION_TOKEN;
+  await ctx.db.patch(row._id, {
+    status: "disconnected",
+    secret: undefined,
+    notionIdentity: { workspaceId, botId, tokenHash: await savedTokenHash(row) },
+    ...(row.adoptedNotionDrafts === undefined && deployment && deployment !== outputToken(row)
+      ? { adoptedNotionDrafts: true, notionDraftTokenHash: await tokenHash(deployment) }
+      : {}),
+    updatedAt: Math.max(row.updatedAt + 1, Date.now()),
+  });
+}
+
+type NotionCredentials = {
+  name: string;
+  secret: NonNullable<Doc<"connectors">["secret"]>;
+};
+
+async function activateNotion(ctx: MutationCtx, connection: NotionCredentials & { auth: "env" | "token" | "oauth" }) {
+  const rows = await notionRows(ctx).collect();
+  const first = rows[0];
+  // An adopted token can turn out to belong to a workspace used before.
+  // Keep the settings and edits from the connection most recently in use.
+  rows.sort(
+    (a, b) => Number(a.status === "disconnected") - Number(b.status === "disconnected") || b.updatedAt - a.updatedAt,
+  );
+  const { name, auth, secret } = connection;
+  const { workspaceId, botId, accessToken } = secret;
+  const hash =
+    auth === "env" || first?.notionDraftTokenHash || rows.some((r) => r.notionIdentity?.tokenHash)
+      ? await tokenHash(accessToken)
+      : undefined;
+  const existing = rows.find((row) => {
+    const saved = row.secret ?? row.notionIdentity;
+    if (workspaceId && saved?.workspaceId) return notionId(workspaceId) === notionId(saved.workspaceId);
+    if (botId && saved?.botId) return notionId(botId) === notionId(saved.botId);
+    if (row.notionIdentity?.tokenHash) return row.notionIdentity.tokenHash === hash;
+    return row.status !== "disconnected" && outputToken(row) === accessToken;
+  });
+  const active = rows.find((row) => row.status !== "disconnected");
+  if (active && active._id !== existing?._id) await disconnectNotion(ctx, active);
+  const now = Math.max((existing?.updatedAt ?? 0) + 1, Date.now());
+  const previous = existing?.secret ?? existing?.notionIdentity;
+  const ids = { workspaceId: workspaceId ?? previous?.workspaceId, botId: botId ?? previous?.botId };
+  // A token in Settings can differ from the one that made the earlier
+  // drafts. Reserve those drafts for that token even across later sign-ins.
+  const deployment = process.env.NOTION_TOKEN;
+  const adopt = first?.notionDraftTokenHash && first.notionDraftTokenHash === hash;
+  if (adopt) await ctx.db.patch(first._id, { adoptedNotionDrafts: false, notionDraftTokenHash: undefined });
+  const fields = {
+    name,
+    auth,
+    ...(adopt ? { adoptedNotionDrafts: true } : {}),
+    secret: auth === "env" ? undefined : { ...secret, ...ids },
+    notionIdentity: auth === "env" ? { ...ids, tokenHash: hash } : undefined,
+    status: "connected" as const,
+    error: undefined,
+    checkedAt: now,
+    updatedAt: now,
+  };
+  if (!existing)
+    return await ctx.db.insert("connectors", {
+      type: "notion",
+      createdAt: now,
+      adoptedNotionDrafts: !first && accessToken === deployment,
+      notionDraftTokenHash:
+        !first && deployment && deployment !== accessToken ? await tokenHash(deployment) : undefined,
+      ...fields,
+    });
+  await ctx.db.patch(existing._id, fields);
+  return existing._id;
+}
+
+// Learning an ID must not invalidate the draft that verified this token.
+export async function rememberNotionIdentity(
+  ctx: MutationCtx,
+  row: Doc<"connectors">,
+  workspaceId?: string,
+  botId?: string,
+) {
+  const known = row.secret ?? row.notionIdentity;
+  if ((known?.workspaceId || !workspaceId) && (known?.botId || !botId)) return;
+  const ids = { workspaceId: known?.workspaceId ?? workspaceId, botId: known?.botId ?? botId };
+  if (row.secret) await ctx.db.patch(row._id, { secret: { ...row.secret, ...ids } });
+  else await ctx.db.patch(row._id, { notionIdentity: { ...ids, tokenHash: await savedTokenHash(row) } });
 }
 
 export const saveNotion = internalMutation({
@@ -130,13 +313,16 @@ export const saveNotion = internalMutation({
       botId: v.optional(v.string()),
       workspaceId: v.optional(v.string()),
     }),
+    verifiedEnv: v.optional(
+      v.object({ id: v.id("connectors"), workspaceId: v.optional(v.string()), botId: v.optional(v.string()) }),
+    ),
   },
-  handler: async (ctx, args) => {
-    const now = Date.now();
-    const fields = { ...args, status: "connected" as const, error: undefined, checkedAt: now, updatedAt: now };
-    const existing = await notionRow(ctx);
-    if (existing) await ctx.db.patch(existing._id, fields);
-    else await ctx.db.insert("connectors", { type: "notion", createdAt: now, ...fields });
+  handler: async (ctx, { verifiedEnv, ...args }) => {
+    if (verifiedEnv) {
+      const row = await ctx.db.get(verifiedEnv.id);
+      if (row?.auth === "env") await rememberNotionIdentity(ctx, row, verifiedEnv.workspaceId, verifiedEnv.botId);
+    }
+    await activateNotion(ctx, args);
   },
 });
 
@@ -148,43 +334,92 @@ export const hasEnvNotion = query({
   },
 });
 
+// Connections created before token checks have no saved fingerprint.
+async function pinDeploymentToken(ctx: MutationCtx, row: Doc<"connectors">) {
+  const token = process.env.NOTION_TOKEN;
+  if (row.auth === "env" && token && !row.notionIdentity?.tokenHash)
+    await ctx.db.patch(row._id, { notionIdentity: { ...row.notionIdentity, tokenHash: await tokenHash(token) } });
+}
+
 export const adoptEnvNotion = mutation({
   args: { serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     if (!process.env.NOTION_TOKEN) return null;
-    const existing = await notionRow(ctx);
-    if (existing && existing.status !== "disconnected") return null;
-    const now = Date.now();
-    if (existing) {
-      await ctx.db.patch(existing._id, { auth: "env", status: "connected", updatedAt: now });
-      return existing._id;
+    const row = await notionRow(ctx);
+    if (row) {
+      await pinDeploymentToken(ctx, row);
+      return null;
     }
-    return await ctx.db.insert("connectors", {
-      type: "notion",
+    return await activateNotion(ctx, {
       name: "Notion",
       auth: "env",
-      status: "connected",
-      createdAt: now,
-      updatedAt: now,
+      secret: { accessToken: process.env.NOTION_TOKEN },
     });
   },
 });
 
-// An internal integration's token, pasted in Settings. Notion is asked who the
-// token is before it is kept, so a typo fails here and not at the first edit.
+export async function notionUser(token: string) {
+  const res = await fetch(`${NOTION_API}/users/me`, {
+    headers: { Authorization: `Bearer ${token}`, "Notion-Version": NOTION_VERSION },
+  });
+  if (!res.ok) throw new Error(`Notion did not accept this token (${res.status})`);
+  const me = (await res.json()) as {
+    id?: string;
+    name?: string;
+    bot?: { workspace_name?: string; workspace_id?: string };
+  };
+  return {
+    name: me.bot?.workspace_name ?? me.name ?? "Notion",
+    botId: me.id,
+    workspaceId: me.bot?.workspace_id,
+  };
+}
+
+// A deployment token can be replaced before the worker checks its first draft.
+export const unverifiedEnvNotion = internalQuery({
+  args: {},
+  handler: async (ctx) => {
+    const token = process.env.NOTION_TOKEN;
+    if (!token) return null;
+    const hash = await tokenHash(token);
+    for await (const row of notionRows(ctx)) {
+      const saved = row.notionIdentity;
+      if (row.auth !== "env" || saved?.workspaceId || saved?.botId) continue;
+      if (saved?.tokenHash ? saved.tokenHash === hash : row.status !== "disconnected")
+        return { id: row._id, active: row.status !== "disconnected" };
+    }
+    return null;
+  },
+});
+
+export async function connectNotion(ctx: ActionCtx, connection: NotionCredentials & { auth: "token" | "oauth" }) {
+  const token = process.env.NOTION_TOKEN;
+  let verifiedEnv;
+  if (token && token !== connection.secret.accessToken) {
+    const previous = await ctx.runQuery(internal.connectors.unverifiedEnvNotion, {});
+    if (previous) {
+      const checked = await notionUser(token).catch(() => null);
+      if (checked?.workspaceId || checked?.botId)
+        verifiedEnv = { id: previous.id, workspaceId: checked.workspaceId, botId: checked.botId };
+      else if (previous.active)
+        throw new Error("Could not check the deployment token. Restore it or disconnect it first.");
+    }
+  }
+  await ctx.runMutation(internal.connectors.saveNotion, { ...connection, verifiedEnv });
+}
+
 export const connectNotionToken = action({
   args: { token: v.string(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args): Promise<{ name: string }> => {
     await requireOwner(ctx, args.serviceKey);
     const token = args.token.trim();
-    const res = await fetch(`${NOTION_API}/users/me`, {
-      headers: { Authorization: `Bearer ${token}`, "Notion-Version": NOTION_VERSION },
+    const { name, botId, workspaceId } = await notionUser(token);
+    await connectNotion(ctx, {
+      name,
+      auth: "token",
+      secret: { accessToken: token, botId, workspaceId },
     });
-    if (!res.ok) throw new Error(`Notion did not accept this token (${res.status})`);
-    const me = (await res.json()) as { name?: string; bot?: { workspace_name?: string } };
-    const name = me.bot?.workspace_name ?? me.name ?? "Notion";
-    await ctx.runMutation(internal.connectors.saveNotion, { name, auth: "token", secret: { accessToken: token } });
     return { name };
   },
 });
@@ -239,10 +474,7 @@ export const consumeState = internalMutation({
 });
 
 // Swaps the code Notion sent back for the workspace's tokens.
-export async function exchangeNotionCode(code: string): Promise<{
-  name: string;
-  secret: { accessToken: string; refreshToken?: string; botId?: string; workspaceId?: string };
-}> {
+export async function exchangeNotionCode(code: string): Promise<NotionCredentials> {
   const basic = btoa(`${process.env.NOTION_OAUTH_CLIENT_ID}:${process.env.NOTION_OAUTH_CLIENT_SECRET}`);
   const res = await fetch(`${NOTION_API}/oauth/token`, {
     method: "POST",
@@ -272,6 +504,7 @@ export const setNotionConfig = mutation({
   args: {
     rootPageId: v.optional(v.string()),
     databaseId: v.optional(v.string()),
+    language: v.optional(v.string()),
     excludePages: v.optional(v.array(v.object({ id: v.string(), name: v.string() }))),
     serviceKey: v.optional(v.string()),
   },
@@ -279,15 +512,21 @@ export const setNotionConfig = mutation({
     await requireOwner(ctx, args.serviceKey);
     const row = await notionRow(ctx);
     if (row?.status !== "connected") throw new Error("Connect Notion first");
+    await pinDeploymentToken(ctx, row);
     const { serviceKey: _serviceKey, ...fields } = args;
-    await ctx.db.patch(row._id, { config: { ...row.config, ...fields }, updatedAt: Date.now() });
+    const config = { ...row.config, ...fields };
+    if (!config.rootPageId?.trim()) delete config.rootPageId;
+    await ctx.db.patch(row._id, {
+      config,
+      updatedAt: Math.max(row.updatedAt + 1, Date.now()),
+    });
   },
 });
 
 // Change one entry against the current list so a second open Settings tab
 // cannot accidentally remove a page that was just excluded.
 export const setNotionExclusion = mutation({
-  args: { page: v.string(), excluded: v.boolean(), serviceKey: v.optional(v.string()) },
+  args: { page: v.string(), name: v.optional(v.string()), excluded: v.boolean(), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const row = await notionRow(ctx);
@@ -295,18 +534,22 @@ export const setNotionExclusion = mutation({
     const page = args.page.trim();
     const id = notionPageId(page).toLowerCase();
     const pages = row.config?.excludePages ?? [];
-    const existing = excludedNotionPage(row, id);
+    const existing = excludedPage(row.config, id);
     if (args.excluded === Boolean(existing)) return;
     let excludePages;
     if (args.excluded) {
       if (!/^[a-f\d]{32}$/.test(id)) throw new Error("Paste a Notion page or database URL or ID");
       const slug = page.match(/\/([^/?#]+)-([a-f\d]{32})\/?(?:[?#].*)?$/i);
       const name = slug && slug[2].toLowerCase() === id ? decodeURIComponent(slug[1]).replace(/-/g, " ") : id;
-      excludePages = [...pages, { id, name }];
+      excludePages = [...pages, { id, name: args.name?.trim() || name }];
     } else {
       excludePages = pages.filter((p) => parseNotionPageId(p.id)?.toLowerCase() !== id);
     }
-    await ctx.db.patch(row._id, { config: { ...row.config, excludePages }, updatedAt: Date.now() });
+    await pinDeploymentToken(ctx, row);
+    await ctx.db.patch(row._id, {
+      config: { ...row.config, excludePages },
+      updatedAt: Math.max(row.updatedAt + 1, Date.now()),
+    });
   },
 });
 
@@ -383,19 +626,7 @@ export const remove = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const row = await ctx.db.get(args.id);
-    if (row?.type === "notion" && row.config?.excludePages?.length) {
-      // The deployment token can still write while the workspace is disconnected.
-      await ctx.db.replace(row._id, {
-        type: "notion",
-        name: "Notion",
-        auth: "none",
-        status: "disconnected",
-        config: { excludePages: row.config.excludePages },
-        createdAt: row.createdAt,
-        updatedAt: Date.now(),
-      });
-      return;
-    }
+    if (row?.type === "notion") return await disconnectNotion(ctx, row);
     if (row?.type === "obsidian")
       await ctx.scheduler.runAfter(0, internal.workflows.vaultDisconnected, { connectorId: args.id });
     await ctx.db.delete(args.id);

@@ -126,19 +126,20 @@ See [Workers](/docs/workers/) for what happens if a computer goes to sleep.
 
 ## Types
 
-| Type         | Source                                              | What you get                                               |
-| ------------ | --------------------------------------------------- | ---------------------------------------------------------- |
-| `newsletter` | Link, text, screenshot or a message from Gmail      | Summaries of individual entries and possible edits         |
-| `paper`      | Paper link, DOI, title, pasted text or a screenshot | A summary, scores and links to related work when available |
-| `article`    | Link, text, screenshot or a feed                    | A summary, category and scores                             |
-| `insight`    | A quote, a note or a screenshot                     | Its own entry in [Insights](/docs/everyday/#insights)      |
-| `pr-fix`     | The [pull request queue](/docs/pull-requests/)      | A report on what the agent changed or why it stopped       |
+| Type         | Source                                              | What you get                                                               |
+| ------------ | --------------------------------------------------- | -------------------------------------------------------------------------- |
+| `newsletter` | Link, text, screenshot or a message from Gmail      | Summaries of individual entries and possible edits                         |
+| `paper`      | Paper link, DOI, title, pasted text or a screenshot | A summary, scores, links to related work when available and possible edits |
+| `article`    | Link, text, screenshot or a feed                    | A summary, category, scores and possible edits                             |
+| `insight`    | A quote, a note or a screenshot                     | Its own entry in [Insights](/docs/everyday/#insights)                      |
+| `pr-fix`     | The [pull request queue](/docs/pull-requests/)      | A report on what the agent changed or why it stopped                       |
 
 ## Open an item
 
 Select the arrow beside an item to expand it in place. **Summary** shows the
-agent's work and a box for follow-up questions. For a paper, **Suggestion**
-shows related projects and papers when available.
+agent's work and a box for follow-up questions. **Suggestion** shows any
+proposed edits. For a paper it also shows related projects and papers
+when available.
 
 Copy the address while an item is open to link to it. The link opens the
 item at the top of its tab, usually on **Summary**. If you opened the item
@@ -215,9 +216,23 @@ source is no longer available.
 [Connect Notion first](/docs/configuration/#connectors) and give the
 connection permission to edit the pages you want to use.
 
-When an agent summarizes a newsletter, it can suggest text to add to a
-matching Notion page. An agent can also suggest where to file a quote or
-note from Insights. If no page fits, there may be no edit to review.
+You can read summaries without Notion. Once you connect it, the worker
+uses a separate agent run to suggest edits for new papers, articles and
+newsletters. You can read the summary while you wait. Nothing goes into
+Notion until you approve it.
+
+The agent looks for a page about the subject. It checks each newsletter
+story separately, so edits for a long issue can arrive in batches. An
+edit can include one idea you can use beyond that story. An agent can
+also suggest where to file a quote or note from Insights.
+
+If you set a [vocabulary database](/docs/everyday/#vocab), an article about
+an English word or phrase can suggest a **New page** there. If two
+articles suggest the same title, only one proposal waits for review.
+Check the title before approving. Openworks searches the workspace
+again before creating the page. If the title already exists, choose
+**Open in Notion** in the error message to check the page. Reject the
+duplicate.
 
 The Feed highlights the proposed text between the surrounding lines
 when the agent supplies them. It shows up to two pending edits per item.
@@ -244,6 +259,14 @@ address. If your browser blocks the tab, select **Open in Notion**.
 **Approve All** applies the pending edits on that item. Check each page
 using the links on the item.
 
+The worker checks the Notion token before starting the agent. If the
+check or the agent fails, the worker tries once more after five minutes,
+then stops. [Reconnect Notion](/docs/configuration/#connectors) if the
+token expired. If no page fits, check which pages the connection can read.
+Choose **Retry** under **Suggestion** on the web to try again without
+replacing the summary. For a failed newsletter, the worker picks up
+where it stopped.
+
 If Notion asks Openworks to slow down, Openworks waits and retries the
 request up to four times. If an edit fails, the item says why and the
 edit stays there to try again. **Approve All** skips edits that succeeded.
@@ -267,6 +290,20 @@ problems with the text from problems with its destination. Rejecting leaves
 Notion unchanged. **Reject All** asks once and records the same reason on every
 pending edit for that item. Press **Escape** to cancel without deciding.
 If an insight has no proposed page, **Dismiss** closes it without asking why.
+
+### Check older items
+
+Items you added without a connection stay as they are. To check them,
+run this from the checkout root with your [service key](/docs/auth/#the-service-key).
+
+```bash
+npx convex run notionPush:requestAll '{"type":"paper","serviceKey":"<your service key>"}'
+```
+
+Use `article` or `newsletter` for those lists. Each call checks up to ten
+jobs and skips archived items. If `next` has a value, pass it as `cursor`
+on the next call. Stop when `next` is `null`. Add `"redo":true` to include
+failed attempts and items with no matching page.
 
 ## Filter a reading list
 

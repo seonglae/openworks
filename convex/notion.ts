@@ -1,9 +1,18 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { action, type ActionCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwner } from "./auth";
-import { notionPageId, notionToken, parseNotionPageId } from "./connectors";
+import {
+  excludedPage,
+  notionId,
+  notionTitle,
+  notionToken,
+  notionPageId,
+  parseNotionPageId,
+  type Draft,
+  requireDraftConnection,
+} from "./connectors";
 
 // Notion accepts a page/database id either hyphenated or bare, but its REST
 // paths want it bare. Stripping it inline was written out at every call site.
@@ -174,6 +183,14 @@ async function fetchAllBlocks(token: string, pageId: string) {
   return all;
 }
 
+class NotionApiError extends Error {
+  readonly status: number;
+  constructor(status: number, text: string) {
+    super(`Notion API ${status}: ${text}`);
+    this.status = status;
+  }
+}
+
 async function notionFetch(
   access: string | (() => Promise<string>),
   path: string,
@@ -197,7 +214,7 @@ async function notionFetch(
     if (res.ok) return res.json();
     const text = await res.text();
     // Replaying a write after a lost response could add the same blocks twice.
-    if (res.status !== 429 || attempt >= 4) throw new Error(`Notion API ${res.status}: ${text}`);
+    if (res.status !== 429 || attempt >= 4) throw new NotionApiError(res.status, text);
     const seconds = Number(res.headers.get("Retry-After") ?? NaN);
     const delay = Number.isFinite(seconds) && seconds >= 0 ? seconds : attempt + 1;
     await new Promise((resolve) => setTimeout(resolve, delay * 1000));
@@ -370,6 +387,39 @@ function extractBlockText(block: Record<string, unknown>): string {
   return richText.map((t) => t.plain_text ?? "").join("");
 }
 
+function assertWritable(config: Doc<"connectors">["config"], id: string) {
+  const blocked = excludedPage(config, id);
+  if (blocked) throw new ConvexError(`${blocked.name} is excluded from Notion writes`);
+}
+
+// Search is workspace-wide. Check the ancestry before exposing page text
+// to an agent, and again on approval in case the page has moved.
+async function checkPage(token: string, config: Doc<"connectors">["config"], id: string) {
+  assertWritable(config, id);
+  if (!config?.rootPageId) return;
+  const root = notionId(notionPageId(config.rootPageId));
+  let path = "pages";
+  const seen = new Set<string>();
+  while (!seen.has(id)) {
+    seen.add(id);
+    let parent;
+    try {
+      parent = (await notionFetch(token, `/${path}/${id}`)).parent;
+    } catch (error) {
+      // A shared search hit can have a private parent. Only a verified
+      // path to the root is eligible for a draft.
+      if (error instanceof NotionApiError && (error.status === 403 || error.status === 404)) break;
+      throw error;
+    }
+    if (!parent || !["page_id", "database_id", "block_id"].includes(parent.type)) break;
+    id = notionPageId(parent[parent.type]);
+    if (notionId(id) === root) return;
+    path = parent.type === "page_id" ? "pages" : parent.type === "database_id" ? "databases" : "blocks";
+  }
+  // The worker needs to distinguish a skipped hit from an unavailable workspace.
+  throw new ConvexError("Page is outside the Notion root in Settings");
+}
+
 export const executeNotionInsert = action({
   args: {
     suggestionId: v.id("suggestions"),
@@ -511,7 +561,7 @@ type Edit = Pick<Doc<"suggestions">, "pageId" | "content" | "contextBefore" | "c
 async function applySuggestion(ctx: ActionCtx, suggestionId: Id<"suggestions">, edit?: Edit) {
   const suggestion = await ctx.runQuery(internal.suggestions.internalGetById, { suggestionId });
   if (!suggestion) throw new Error("Suggestion not found");
-  const written = await writeSuggestion(ctx, suggestionId, edit ?? suggestion);
+  const written = await writeSuggestion(ctx, suggestion, edit);
   await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, { jobId: suggestion.jobId });
   return written;
 }
@@ -519,27 +569,34 @@ async function applySuggestion(ctx: ActionCtx, suggestionId: Id<"suggestions">, 
 // Null when somebody else has decided the edit or is writing it right now.
 async function writeSuggestion(
   ctx: ActionCtx,
-  suggestionId: Id<"suggestions">,
-  edit: Edit,
+  suggestion: Doc<"suggestions">,
+  edit: Edit = suggestion,
 ): Promise<{ url: string } | null> {
+  const suggestionId = suggestion._id;
   const claim = await ctx.runMutation(internal.suggestions.claimWrite, { suggestionId });
   if (claim === null) return null;
   let approvedAt = claim;
-  const setStatus = (status: "pending" | "executed") =>
-    ctx.runMutation(internal.suggestions.internalSetStatus, { suggestionId, approvedAt, status });
+  const setStatus = (status: "pending" | "executed", pageUrl?: string) =>
+    ctx.runMutation(internal.suggestions.internalSetStatus, { suggestionId, approvedAt, status, pageUrl });
+  const renew = async () => {
+    const renewed = await ctx.runMutation(internal.suggestions.claimWrite, { suggestionId, renew: approvedAt });
+    if (renewed === null) throw new Error("Edit was taken over");
+    approvedAt = renewed;
+  };
   let url: string;
   try {
-    url = await insertMarkdown(ctx, edit, async () => {
-      const renewed = await ctx.runMutation(internal.suggestions.claimWrite, { suggestionId, renew: approvedAt });
-      if (renewed === null) throw new Error("Edit was taken over");
-      approvedAt = renewed;
-    });
+    if (suggestion.action === "create") {
+      const databaseId = notionPageId(edit.pageId);
+      url = notionUrl(await createPage(ctx, databaseId, suggestion.topic.trim(), edit.content, renew, suggestion));
+    } else {
+      url = await insertMarkdown(ctx, edit, renew, suggestion);
+    }
   } catch (error) {
     // Back to where it can be decided again. No client offers any other state.
     if (!(await setStatus("pending"))) return null;
     throw error;
   }
-  return (await setStatus("executed")) ? { url } : null;
+  return (await setStatus("executed", url)) ? { url } : null;
 }
 
 export const approveAllAndExecute = action({
@@ -548,10 +605,12 @@ export const approveAllAndExecute = action({
     await requireOwner(ctx, args.serviceKey);
     const pending = await ctx.runQuery(internal.suggestions.internalGetPendingByJob, { jobId: args.jobId });
     const failures: string[] = [];
+    let duplicate: DuplicatePageError | undefined;
     for (const suggestion of pending) {
       try {
-        await writeSuggestion(ctx, suggestion._id, suggestion);
+        await writeSuggestion(ctx, suggestion);
       } catch (e) {
+        if (e instanceof DuplicatePageError) duplicate ??= e;
         failures.push(`${suggestion.pageName}: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
@@ -559,7 +618,9 @@ export const approveAllAndExecute = action({
     await ctx.runMutation(internal.suggestions.markJobDoneIfAllResolved, {
       jobId: args.jobId,
     });
-    if (failures.length) throw new Error(`${failures.length} of ${pending.length} not written. ${failures[0]}`);
+    const count = `${failures.length} of ${pending.length} not written.`;
+    if (duplicate) throw new ConvexError({ ...duplicate.data, message: `${count} ${duplicate.data.message}` });
+    if (failures.length) throw new Error(`${count} ${failures[0]}`);
   },
 });
 
@@ -610,9 +671,14 @@ export const placeInsight = action({
     const finish = (placed: boolean) => ctx.runMutation(internal.insights.finishPlacement, { ...claim, placed });
     let url: string;
     try {
-      url = await insertMarkdown(ctx, edit, async () => {
-        await ctx.runMutation(internal.insights.renewPlacement, claim);
-      });
+      url = await insertMarkdown(
+        ctx,
+        edit,
+        async () => {
+          await ctx.runMutation(internal.insights.renewPlacement, claim);
+        },
+        edit,
+      );
     } catch (error) {
       await finish(false);
       throw error;
@@ -626,11 +692,14 @@ export const searchPages = action({
   args: {
     query: v.string(),
     pageSize: v.optional(v.number()),
+    forSuggestion: v.optional(v.boolean()),
     serviceKey: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    const token = await notionToken(ctx);
+    const token = args.forSuggestion
+      ? (await ctx.runQuery(internal.connectors.suggestionOutput, {})).token
+      : await notionToken(ctx);
 
     const data = await notionFetch(token, "/search", "POST", {
       query: args.query,
@@ -731,24 +800,57 @@ const pageTitle = (page: NotionPage) =>
     .join("") ?? "";
 
 async function sameTitlePage(token: string, title: string): Promise<{ id: string; url: string } | null> {
-  const want = title.trim().toLowerCase();
-  const found = await notionFetch(token, "/search", "POST", {
-    query: title.trim(),
-    filter: { property: "object", value: "page" },
-    page_size: 50,
-  });
-  const hit = (found.results as NotionPage[]).find(
-    (p) => !p.archived && !p.in_trash && pageTitle(p).trim().toLowerCase() === want,
-  );
-  return hit ? { id: hit.id, url: hit.url } : null;
+  const want = notionTitle(title);
+  let cursor: string | undefined;
+  do {
+    const found = await notionFetch(token, "/search", "POST", {
+      query: title.trim().replace(/\s+/g, " "),
+      filter: { property: "object", value: "page" },
+      page_size: 100,
+      start_cursor: cursor,
+    });
+    const hit = (found.results as NotionPage[]).find(
+      (p) => !p.archived && !p.in_trash && notionTitle(pageTitle(p)) === want,
+    );
+    if (hit) return { id: hit.id, url: hit.url };
+    cursor = found.has_more ? found.next_cursor : undefined;
+  } while (cursor);
+  return null;
 }
 
-// A rate limit can keep a write waiting past the end of its claim.
-function writeAccess(ctx: ActionCtx, pageId: string, checkClaim: () => Promise<void>) {
-  return async () => {
-    await checkClaim();
-    return notionToken(ctx, pageId);
+class DuplicatePageError extends ConvexError<{ code: "duplicatePage"; message: string; url: string }> {
+  constructor(title: string, url: string) {
+    const message = `A page titled "${title}" already exists.`;
+    super({ code: "duplicatePage", message, url });
+    // Workflow steps store the message as plain text. Clients receive data.
+    this.message = `${message} ${url}`;
+  }
+}
+
+// A rate limit can outlast a claim or a change of workspace. Check both
+// before each write, even when the page was already read for context.
+function pageAccess(ctx: ActionCtx, pageId: string, checkClaim: () => Promise<void>, draft?: Draft, create = false) {
+  let checkedRoot: string | undefined;
+  const read = async () => {
+    if (!draft) return notionToken(ctx, pageId);
+    const output = await ctx.runQuery(internal.connectors.suggestionOutput, {});
+    requireDraftConnection(output, draft);
+    const { token, config } = output;
+    if (create || config.rootPageId === checkedRoot) assertWritable(config, pageId);
+    else {
+      await checkPage(token, config, pageId);
+      checkedRoot = config.rootPageId;
+    }
+    if (create && (!config.databaseId || notionId(config.databaseId) !== notionId(pageId)))
+      throw new Error("Check the Notion database in Settings");
+    return token;
   };
+  const write = async () => {
+    const token = await read();
+    await checkClaim();
+    return token;
+  };
+  return { read, write };
 }
 
 async function createPage(
@@ -757,16 +859,18 @@ async function createPage(
   title: string,
   markdown: string,
   checkClaim: () => Promise<void>,
+  draft?: Draft,
 ): Promise<string> {
-  const token = await notionToken(ctx, databaseId);
+  const access = pageAccess(ctx, databaseId, checkClaim, draft, true);
+  const token = await access.read();
   const existing = await sameTitlePage(token, title);
-  if (existing) throw new Error(`A page titled "${title}" already exists: ${existing.url}`);
+  if (existing) throw new DuplicatePageError(title, existing.url || notionUrl(existing.id));
   const db = await notionFetch(token, `/databases/${databaseId}`);
   const titleProp = Object.entries(db.properties as Record<string, { type: string }>).find(
     ([, p]) => p.type === "title",
   )?.[0];
   if (!titleProp) throw new Error("database has no title property");
-  const page = await notionFetch(writeAccess(ctx, databaseId, checkClaim), "/pages", "POST", {
+  const page = await notionFetch(access.write, "/pages", "POST", {
     parent: { database_id: databaseId },
     properties: { [titleProp]: { title: [{ type: "text", text: { content: title } }] } },
     children: markdownToBlocks(markdown),
@@ -802,16 +906,22 @@ async function insertionPoint(token: string, pageId: string, edit: Edit) {
   return { parent, anchor: siblings[index]?.id, first: index < 0 && siblings.length > 0 };
 }
 
-async function insertMarkdown(ctx: ActionCtx, edit: Edit, checkClaim: () => Promise<void>): Promise<string> {
+async function insertMarkdown(
+  ctx: ActionCtx,
+  edit: Edit,
+  checkClaim: () => Promise<void>,
+  draft?: Draft,
+): Promise<string> {
   const pageId = notionPageId(edit.pageId);
-  const token = await notionToken(ctx, pageId);
+  const access = pageAccess(ctx, pageId, checkClaim, draft);
+  const token = await access.read();
   const { parent, anchor, first } = await insertionPoint(token, pageId, edit);
 
   // The older API only supports "after". Use the start position to keep
   // a page's original footer intact when there is no preceding block.
   const position = first ? { position: { type: "start" } } : { after: anchor };
   const result: { results?: { id: string }[] } = await notionFetch(
-    writeAccess(ctx, pageId, checkClaim),
+    access.write,
     `/blocks/${parent}/children`,
     "PATCH",
     { children: markdownToBlocks(edit.content), ...position },
@@ -849,12 +959,16 @@ function blocksAsMarkdown(blocks: Record<string, unknown>[]) {
 export const fetchPageAsMarkdown = action({
   args: {
     pageId: v.string(),
+    forSuggestion: v.optional(v.boolean()),
     serviceKey: v.optional(v.string()),
   },
-  handler: async (ctx, args) => {
+  handler: async (ctx, args): Promise<string> => {
     await requireOwner(ctx, args.serviceKey);
-    const token = await notionToken(ctx);
-    return blocksAsMarkdown(await fetchAllBlocks(token, bareId(args.pageId)));
+    const id = notionPageId(args.pageId);
+    const output = args.forSuggestion ? await ctx.runQuery(internal.connectors.suggestionOutput, {}) : null;
+    const token = output?.token ?? (await notionToken(ctx));
+    if (output) await checkPage(token, output.config, id);
+    return blocksAsMarkdown(await fetchAllBlocks(token, id));
   },
 });
 
