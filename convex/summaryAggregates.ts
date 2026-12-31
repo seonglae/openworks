@@ -11,10 +11,38 @@ import { requireOwner } from "./auth";
 import { JOB_TYPES } from "@openworks/domain";
 import { literals } from "./validators";
 import { detachJob } from "./topics";
+import { discardNotifications, RECOMMEND_THRESHOLD } from "./notifications";
 
 export async function removeSummary(ctx: MutationCtx, row: Doc<"summaries">) {
   for (const id of row.figureCopies ?? []) await ctx.storage.delete(id);
   await ctx.db.delete(row._id);
+}
+
+// A full retry invalidates both kinds of notice, even if other jobs are
+// still running and the queue will not flush until later.
+export async function clearJobOutput(
+  ctx: MutationCtx,
+  jobId: Id<"jobs">,
+  options: { summaries?: Doc<"summaries">[]; dryRun?: boolean } = {},
+) {
+  const summaries =
+    options.summaries ??
+    (await ctx.db
+      .query("summaries")
+      .withIndex("by_jobId", (q) => q.eq("jobId", jobId))
+      .collect());
+  const suggestions = await ctx.db
+    .query("suggestions")
+    .withIndex("by_jobId", (q) => q.eq("jobId", jobId))
+    .collect();
+  if (!options.dryRun) {
+    for (const row of summaries) await removeSummary(ctx, row);
+    for (const row of suggestions) await ctx.db.delete(row._id);
+    await discardNotifications(ctx, jobId);
+    // Replacement edits need a new decision even if the previous notice went out.
+    if (suggestions.length) await ctx.db.patch(jobId, { suggestedNotifiedAt: undefined });
+  }
+  return { summaries: summaries.length, suggestions: suggestions.length };
 }
 
 // Prefer a captioned picture in reading order, even when the batches arrived
@@ -97,7 +125,13 @@ export async function syncSummaryAggregates(ctx: MutationCtx, jobId: Id<"jobs">)
   )
     patch.figure = figure;
   if (job.summaryCount !== rows.length) patch.summaryCount = rows.length;
-  if (scoresChanged) patch.summaryScores = scores;
+  if (scoresChanged) {
+    patch.summaryScores = scores;
+    // Removing or rescoring one summary can leave another that still qualifies.
+    if (job.recommendedNotifiedAt !== undefined && !scores.some((score) => score >= RECOMMEND_THRESHOLD)) {
+      await discardNotifications(ctx, jobId, "recommendation");
+    }
+  }
   // Skip the write when nothing moved — these run inside mutations the worker
   // fires constantly, and a no-op patch would still invalidate every reactive
   // query reading this row.

@@ -135,10 +135,14 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
     ) async {
         let payload = response.notification.request.content.userInfo
         let destination = pushDestination(payload)
-        await MainActor.run {
-            if let id = destination.item { Shell.shared.pendingJob = id }
-            else { Shell.shared.tab = destination.tab ?? "newsletter" }
-        }
+        await MainActor.run { Shell.shared.openPush(destination) }
+    }
+}
+
+extension Shell {
+    func openPush(_ destination: (item: String?, tab: String?)) {
+        if let id = destination.item { pendingJob = id }
+        else if let tab = destination.tab { self.tab = tab }
     }
 }
 

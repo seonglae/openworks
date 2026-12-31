@@ -100,6 +100,23 @@ describe("reading by topic", () => {
     convex.queries.set("jobs:list", [{ ...job, title: "Recent study", _id: "new" }]);
   });
 
+  it("keeps an edit link when selecting its topic and keeps the topic when closing the item", () => {
+    window.history.replaceState(null, "", "/?item=old&step=suggestion");
+    const item = { ...job, type: "article", status: "suggested" };
+    convex.queries.set("jobs:getById", item);
+    convex.queries.set("topics:members", [item]);
+    convex.queries.set("suggestions:listByJob", [{ _id: "s1", status: "pending", content: "Check the source" }]);
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Subject 1/ }));
+    expect(screen.getByText("Check the source")).toBeVisible();
+    const params = new URLSearchParams(window.location.search);
+    expect(params.get("topic")).toBe("t1");
+    expect(params.get("item")).toBe("old");
+    expect(params.get("step")).toBe("suggestion");
+    fireEvent.click(screen.getByRole("button", { name: /Distant study/ }));
+    expect(window.location.search).toBe("?tab=article&topic=t1");
+  });
+
   it("opens a topic beyond the first six, replaces the page and returns to it after search", async () => {
     window.history.replaceState(null, "", "/?tab=paper&date=2026-01-01&item=new");
     convex.queries.set("jobs:getById", { ...job, title: "Recent study", _id: "new" });
@@ -812,6 +829,44 @@ describe("app shell", () => {
     expect(folded).toHaveAttribute("aria-expanded", "true");
     expect(stats.compareDocumentPosition(folded) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(window.location.search).toContain("item=j1");
+  });
+
+  it("reopens an edit notification link on Suggestion even when copied from Summary", () => {
+    window.history.replaceState(null, "", "/?item=j1&step=suggestion");
+    convex.queries.set("jobs:getById", issue);
+    convex.queries.set("jobs:list", [issue]);
+    convex.queries.set("suggestions:listByJob", [{ _id: "s1", status: "pending", content: "An edit to review" }]);
+    const view = render(<App />);
+    expect(screen.getByRole("button", { name: "Suggestion" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("An edit to review")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Summary" }));
+    expect(screen.getByRole("button", { name: "Summary" })).toHaveAttribute("aria-pressed", "true");
+    expect(window.location.search).toContain("step=suggestion");
+
+    view.unmount();
+    render(<App />);
+    expect(screen.getByText("An edit to review")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Chosen issue/ }));
+    expect(window.location.search).not.toContain("step=");
+    fireEvent.click(screen.getByRole("button", { name: /Chosen issue/ }));
+    expect(screen.getByRole("button", { name: "Summary" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("restores the edit and the list filters on Back without carrying them into another tab", () => {
+    const link = "?tab=newsletter&item=j1&step=suggestion&agent=claude&source=other";
+    window.history.replaceState(null, "", "/" + link);
+    const item = { ...issue, provider: "claude" };
+    convex.queries.set("jobs:getById", item);
+    convex.queries.set("jobs:listByDate", [item]);
+    render(<App />);
+    fireEvent.click(screen.getByRole("link", { name: "Article" }));
+    expect(window.location.search).toBe("?tab=article");
+
+    convex.args.clear();
+    act(() => window.history.back());
+    expect(screen.getByRole("button", { name: "Suggestion" })).toHaveAttribute("aria-pressed", "true");
+    expect(window.location.search).toBe(link);
+    expect(convex.args.get("jobs:listByDate")).toMatchObject({ providers: ["claude"], source: "other" });
   });
 
   it("returns to Summary when search opens the same item again", async () => {

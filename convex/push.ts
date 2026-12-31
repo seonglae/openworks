@@ -73,7 +73,7 @@ export const sendTest = action({
     await requireOwner(ctx, args.serviceKey);
     return await ctx.runAction(internal.pushNode.broadcast, {
       title: "Openworks",
-      body: "Notifications are on. Recommended reads will appear here.",
+      body: "Notifications are on. Recommended reads and suggested edits will appear here.",
       url: "/",
     });
   },

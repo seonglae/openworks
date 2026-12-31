@@ -5,20 +5,34 @@ import { lowestBy } from "@openworks/core";
 // Summaries are keyed by `index`, which is not the order they were inserted in.
 // Exported because authors.ts needs the same rule, and had a byte-identical copy.
 export const headOf = <T extends { index: number }>(sums: readonly T[]) => lowestBy(sums, (s) => s.index);
-import { mutation, query } from "./_generated/server";
+import { mutation, query, type MutationCtx } from "./_generated/server";
+import type { Doc } from "./_generated/dataModel";
 import { internal } from "./_generated/api";
 import { requireOwner } from "./auth";
 import { fanOutJobSummarized } from "./agentTriggers";
 import { figure } from "./validators";
-import { removeSummary, syncSummaryAggregates } from "./summaryAggregates";
+import { clearJobOutput, removeSummary, syncSummaryAggregates } from "./summaryAggregates";
 import { chartRows, providersArg, scoreCounts } from "./jobRows";
 import { patchJob } from "./lib/contentCounts";
 import { resetJobFields } from "./lib/claimLease.ts";
 import { detachJob } from "./topics";
+import { discardNotifications, flushIfReady, queueNotification, RECOMMEND_THRESHOLD } from "./notifications";
 
-// A paper/article scoring at or above this overall is "recommended" and worth a
-// push notification. Set high so only genuinely strong reads notify.
-const RECOMMEND_THRESHOLD = 8;
+async function notifyRecommended(
+  ctx: MutationCtx,
+  job: Doc<"jobs"> | null,
+  rows: Pick<Doc<"summaries">, "scores" | "articleScores">[],
+) {
+  if (!job || job.archived || job.recommendedNotifiedAt !== undefined) return;
+  const { type } = job;
+  if (type !== "paper" && type !== "article") return;
+  const rubric = type === "paper" ? "scores" : "articleScores";
+  const overall = Math.max(...rows.map((row) => row[rubric]?.overall ?? 0));
+  if (overall >= RECOMMEND_THRESHOLD) {
+    await ctx.db.patch(job._id, { recommendedNotifiedAt: Date.now() });
+    await queueNotification(ctx, job, { kind: "recommendation", type, overall });
+  }
+}
 
 // Worker calls this after the agent finishes writing summaries via addBatch,
 // to stamp the provider that actually completed the job onto every row.
@@ -105,6 +119,7 @@ export const addBatch = mutation({
       });
     }
     await syncSummaryAggregates(ctx, args.jobId);
+    await notifyRecommended(ctx, job, args.summaries);
     if (stories && args.summaries.length)
       await ctx.scheduler.runAfter(0, internal.figures.fetchStories, { jobId: args.jobId });
   },
@@ -165,24 +180,9 @@ export const patchScores = mutation({
     if (Object.keys(filtered).length === 0) return;
     await ctx.db.patch(summaryId, filtered);
     const patched = await ctx.db.get(summaryId);
-    if (patched) await syncSummaryAggregates(ctx, patched.jobId);
-
-    // Recommend → notify: a fresh high overall score on a non-archived paper /
-    // article fires a single Web Push deep-linking straight to the item. Deduped
-    // via the job's recommendedNotifiedAt so re-scoring never re-notifies.
-    const overall = args.scores?.overall ?? args.articleScores?.overall;
-    if (typeof overall === "number" && overall >= RECOMMEND_THRESHOLD) {
-      const summary = await ctx.db.get(summaryId);
-      const job = summary ? await ctx.db.get(summary.jobId) : null;
-      if (job && !job.archived && !job.recommendedNotifiedAt && (job.type === "paper" || job.type === "article")) {
-        await ctx.db.patch(job._id, { recommendedNotifiedAt: Date.now() });
-        await ctx.scheduler.runAfter(0, internal.pushNode.broadcast, {
-          title: `Recommended ${job.type} · ${overall.toFixed(1)}`,
-          body: job.title || job.url || "New recommended read",
-          url: `/?item=${job._id}`,
-        });
-      }
-    }
+    if (!patched) return;
+    await syncSummaryAggregates(ctx, patched.jobId);
+    if (args.scores || args.articleScores) await notifyRecommended(ctx, await ctx.db.get(patched.jobId), [args]);
   },
 });
 
@@ -456,6 +456,7 @@ export const restoreArchiveExcept = mutation({
       if (job.type !== "paper") continue;
       if (keep.has(job._id.toString())) continue;
       await patchJob(ctx, job, { ...resetJobFields, archived: true, status: "done" });
+      await discardNotifications(ctx, job._id);
       await fanOutJobSummarized(ctx, job, "done");
       rearchived++;
     }
@@ -517,6 +518,7 @@ export const restoreBulk = mutation({
       await syncSummaryAggregates(ctx, e.jobId);
       restored++;
     }
+    if (restored) await flushIfReady(ctx);
     return { restored, summariesInserted };
   },
 });
@@ -534,22 +536,14 @@ export const resetUnarchivedPastePapers = mutation({
     let suggestionsDeleted = 0;
     for (const job of papers) {
       if (!job.content || job.content.length < 50) continue;
-      const sums = await ctx.db
-        .query("summaries")
-        .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
-        .collect();
-      const sugs = await ctx.db
-        .query("suggestions")
-        .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
-        .collect();
-      for (const s of sums) await removeSummary(ctx, s);
-      for (const s of sugs) await ctx.db.delete(s._id);
+      const removed = await clearJobOutput(ctx, job._id);
       await ctx.db.patch(job._id, { ...resetJobFields, status: "pending" });
       await syncSummaryAggregates(ctx, job._id);
       touched++;
-      summariesDeleted += sums.length;
-      suggestionsDeleted += sugs.length;
+      summariesDeleted += removed.summaries;
+      suggestionsDeleted += removed.suggestions;
     }
+    if (touched) await flushIfReady(ctx);
     return { touched, summariesDeleted, suggestionsDeleted };
   },
 });
@@ -567,21 +561,12 @@ export const resetArchivedPastePapers = mutation({
     let touched = 0;
     for (const job of papers) {
       if (!job.content || job.content.length < 50) continue;
-      const sums = await ctx.db
-        .query("summaries")
-        .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
-        .collect();
-      const sugs = await ctx.db
-        .query("suggestions")
-        .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
-        .collect();
-      for (const s of sums) await removeSummary(ctx, s);
-      for (const s of sugs) await ctx.db.delete(s._id);
+      const removed = await clearJobOutput(ctx, job._id);
       await detachJob(ctx, job);
       await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false });
       await syncSummaryAggregates(ctx, job._id);
-      summariesDeleted += sums.length;
-      suggestionsDeleted += sugs.length;
+      summariesDeleted += removed.summaries;
+      suggestionsDeleted += removed.suggestions;
       touched++;
     }
     return { touched, summariesDeleted, suggestionsDeleted };
@@ -636,22 +621,14 @@ export const resetByIds = mutation({
     for (const id of args.jobIds) {
       const job = await ctx.db.get(id);
       if (!job) continue;
-      const sums = await ctx.db
-        .query("summaries")
-        .withIndex("by_jobId", (q) => q.eq("jobId", id))
-        .collect();
-      const sugs = await ctx.db
-        .query("suggestions")
-        .withIndex("by_jobId", (q) => q.eq("jobId", id))
-        .collect();
-      for (const s of sums) await removeSummary(ctx, s);
-      for (const s of sugs) await ctx.db.delete(s._id);
+      const removed = await clearJobOutput(ctx, id);
       await detachJob(ctx, job);
       await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false });
       await syncSummaryAggregates(ctx, id);
-      summariesDeleted += sums.length;
-      suggestionsDeleted += sugs.length;
+      summariesDeleted += removed.summaries;
+      suggestionsDeleted += removed.suggestions;
     }
+    if (args.jobIds.length) await flushIfReady(ctx);
     return { count: args.jobIds.length, summariesDeleted, suggestionsDeleted };
   },
 });
@@ -676,25 +653,17 @@ export const resetAllPastePapers = mutation({
     let suggestionsDeleted = 0;
     for (const job of papers) {
       if (!job.content || job.content.length < 50) continue;
-      const sums = await ctx.db
-        .query("summaries")
-        .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
-        .collect();
-      const sugs = await ctx.db
-        .query("suggestions")
-        .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
-        .collect();
+      const removed = await clearJobOutput(ctx, job._id, { dryRun: dry });
       if (!dry) {
-        for (const s of sums) await removeSummary(ctx, s);
-        for (const s of sugs) await ctx.db.delete(s._id);
         await detachJob(ctx, job);
         await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false });
         await syncSummaryAggregates(ctx, job._id);
       }
       jobsTouched++;
-      summariesDeleted += sums.length;
-      suggestionsDeleted += sugs.length;
+      summariesDeleted += removed.summaries;
+      suggestionsDeleted += removed.suggestions;
     }
+    if (!dry && jobsTouched) await flushIfReady(ctx);
     return { jobsTouched, summariesDeleted, suggestionsDeleted, dryRun: dry };
   },
 });
@@ -735,20 +704,14 @@ export const reconcileMismatched = mutation({
       const isMismatch = ratio < 0.3;
       if (isMismatch) {
         const oldTitle = head.title;
-        for (const s of sums) await removeSummary(ctx, s);
-        // also wipe any suggestions tied to this job — they were
-        // generated against the wrong summary and would mislead
-        const oldSuggestions = await ctx.db
-          .query("suggestions")
-          .withIndex("by_jobId", (q) => q.eq("jobId", job._id))
-          .collect();
-        for (const s of oldSuggestions) await ctx.db.delete(s._id);
+        await clearJobOutput(ctx, job._id, { summaries: sums });
         await detachJob(ctx, job);
         await patchJob(ctx, job, { ...resetJobFields, status: "pending", archived: false, title: undefined });
         await syncSummaryAggregates(ctx, job._id);
         fixed.push({ jobId: job._id.toString(), oldSummaryTitle: oldTitle });
       }
     }
+    if (fixed.length) await flushIfReady(ctx);
     return { count: fixed.length, fixed };
   },
 });

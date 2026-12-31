@@ -1442,6 +1442,7 @@ export function JobRow({
   onRetry,
   onActiveChange,
   defaultExpanded = false,
+  reviewEdits = false,
 }: {
   job: Doc<"jobs"> & { contentPreview?: string; hasShareCaption?: boolean };
   onContentClick: (jobId: Id<"jobs">) => void;
@@ -1451,6 +1452,7 @@ export function JobRow({
   onRetry?: (jobId: Id<"jobs">) => void;
   onActiveChange?: (open: boolean) => void;
   defaultExpanded?: boolean;
+  reviewEdits?: boolean;
 }) {
   const { t, lang } = useUiText();
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -1471,7 +1473,9 @@ export function JobRow({
     rowRef.current?.scrollIntoView({ block: "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [viewStep, setViewStep] = useState<Step>("summary");
+  const [viewStep, setViewStep] = useState<Step>(
+    reviewEdits && stepFromStatus(job.status) !== "summary" ? "suggestion" : "summary",
+  );
   const [tldrOpen, setTldrOpen] = useState(false);
   const [tldrPos, setTldrPos] = useState<{ top?: number; bottom?: number; left: number; width: number } | null>(null);
   const tldrTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

@@ -364,9 +364,9 @@ export default defineSchema({
     // its usage; remains undefined when the provider doesn't expose tokens.
     inputTokens: v.optional(v.number()),
     outputTokens: v.optional(v.number()),
-    // Set when a "recommended" push notification has already been sent for this
-    // job, so re-scoring it doesn't fire a duplicate notification.
+    // Stamp each kind when queued so retries cannot add it twice while other jobs run.
     recommendedNotifiedAt: v.optional(v.number()),
+    suggestedNotifiedAt: v.optional(v.number()),
     // Author resolution (paper jobs): stamped once OpenAlex has been consulted,
     // whether or not it produced a match, so the sweep never retries forever.
     authorsResolvedAt: v.optional(v.number()),
@@ -1257,6 +1257,14 @@ export default defineSchema({
   })
     .index("by_createdAt", ["createdAt"])
     .index("by_enabled", ["enabled"]),
+
+  pendingNotifications: defineTable({
+    jobId: v.id("jobs"),
+    kind: v.union(v.literal("recommendation"), v.literal("suggestions")),
+    title: v.string(),
+    body: v.string(),
+    url: v.string(),
+  }).index("by_jobId", ["jobId"]),
 
   // Web Push (VAPID) subscriptions. One row per browser/PWA install that opted
   // in to notifications. `endpoint` is the unique push service URL; `keys` holds

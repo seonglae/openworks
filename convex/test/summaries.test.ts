@@ -110,9 +110,8 @@ async function summaryIdsByIndex(t: T, jobId: Id<"jobs">) {
   return [...rows].sort((a, b) => a.index - b.index).map((r) => r._id);
 }
 
-async function scheduledPushes(t: T) {
-  const tasks = await t.run(async (ctx) => ctx.db.system.query("_scheduled_functions").collect());
-  return tasks.filter((task) => task.name === "pushNode:broadcast");
+function queuedPushes(t: T) {
+  return t.run((ctx) => ctx.db.query("pendingNotifications").collect());
 }
 
 async function seedSuggestion(t: T, jobId: Id<"jobs">) {
@@ -388,10 +387,28 @@ describe("recommend notifications", () => {
     const [id] = await summaryIdsByIndex(t, jobId);
     await t.mutation(api.summaries.patchScores, { ...auth, summaryId: id, scores: paperScores(8) });
     expect((await readJob(t, jobId))?.recommendedNotifiedAt).toBeTypeOf("number");
-    const pushes = await scheduledPushes(t);
-    expect(pushes.length).toBe(1);
-    expect(pushes[0].name).toBe("pushNode:broadcast");
-    expect(pushes[0].args[0]).toMatchObject({ title: "Recommended paper · 8.0", body: "Great Paper" });
+    expect(await queuedPushes(t)).toMatchObject([
+      { kind: "recommendation", jobId, title: "Recommended paper · 8.0", body: "Great Paper" },
+    ]);
+    const tasks = await t.run((ctx) => ctx.db.system.query("_scheduled_functions").collect());
+    expect(tasks.filter((task) => task.name === "notifications:flush")).toHaveLength(1);
+    expect(tasks.some((task) => task.name === "pushNode:broadcast")).toBe(false);
+  });
+
+  it("uses the best initial score for the item's rubric and shares the notice with rescoring", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t, { type: "article", title: "A story" });
+    await t.mutation(api.summaries.addBatch, {
+      ...auth,
+      jobId,
+      summaries: [
+        row(0, { scores: paperScores(10), articleScores: articleScores(7) }),
+        row(1, { articleScores: articleScores(8.2) }),
+      ],
+    });
+    const [id] = await summaryIdsByIndex(t, jobId);
+    await t.mutation(api.summaries.patchScores, { ...auth, summaryId: id, articleScores: articleScores(9) });
+    expect(await queuedPushes(t)).toMatchObject([{ jobId, title: "Recommended article · 8.2" }]);
   });
 
   it("stays quiet below the threshold", async () => {
@@ -401,7 +418,7 @@ describe("recommend notifications", () => {
     const [id] = await summaryIdsByIndex(t, jobId);
     await t.mutation(api.summaries.patchScores, { ...auth, summaryId: id, scores: paperScores(7.9) });
     expect((await readJob(t, jobId))?.recommendedNotifiedAt).toBeUndefined();
-    expect((await scheduledPushes(t)).length).toBe(0);
+    expect(await queuedPushes(t)).toEqual([]);
   });
 
   it("notifies once no matter how many times the paper is rescored high", async () => {
@@ -411,8 +428,30 @@ describe("recommend notifications", () => {
     const [id] = await summaryIdsByIndex(t, jobId);
     await t.mutation(api.summaries.patchScores, { ...auth, summaryId: id, scores: paperScores(9) });
     await t.mutation(api.summaries.patchScores, { ...auth, summaryId: id, scores: paperScores(9.5) });
-    expect((await scheduledPushes(t)).length).toBe(1);
+    expect(await queuedPushes(t)).toHaveLength(1);
   });
+
+  it.each(["remove", "deleteDuplicates", "patchScores"] as const)(
+    "withdraws the queued recommendation when %s removes the only qualifying score",
+    async (operation) => {
+      const t = withConvex();
+      const jobId = await seedJob(t, { status: "summarizing" });
+      const index = operation === "deleteDuplicates" ? 0 : 1;
+      await t.mutation(api.summaries.addBatch, {
+        ...auth,
+        jobId,
+        summaries: [row(0, { scores: paperScores(6) }), row(index, { scores: paperScores(9) })],
+      });
+      const [first, high] = await summaryIdsByIndex(t, jobId);
+      expect(await queuedPushes(t)).toHaveLength(1);
+      if (operation === "remove") await t.mutation(api.summaries.remove, { ...auth, summaryId: high });
+      else if (operation === "deleteDuplicates") await t.mutation(api.summaries.deleteDuplicates, { ...auth, jobId });
+      else await t.mutation(api.summaries.patchScores, { ...auth, summaryId: high, scores: paperScores(7) });
+      expect(await queuedPushes(t)).toEqual([]);
+      await t.mutation(api.summaries.patchScores, { ...auth, summaryId: first, scores: paperScores(8) });
+      expect(await queuedPushes(t)).toMatchObject([{ jobId, title: "Recommended paper · 8.0" }]);
+    },
+  );
 
   it("stays quiet for an archived job even at a top score", async () => {
     const t = withConvex();
@@ -421,7 +460,7 @@ describe("recommend notifications", () => {
     const [id] = await summaryIdsByIndex(t, jobId);
     await t.mutation(api.summaries.patchScores, { ...auth, summaryId: id, scores: paperScores(10) });
     expect((await readJob(t, jobId))?.recommendedNotifiedAt).toBeUndefined();
-    expect((await scheduledPushes(t)).length).toBe(0);
+    expect(await queuedPushes(t)).toEqual([]);
   });
 
   it("stays quiet for a newsletter, which has no recommend surface", async () => {
@@ -430,7 +469,7 @@ describe("recommend notifications", () => {
     await t.mutation(api.summaries.addBatch, { ...auth, jobId, summaries: [row(0)] });
     const [id] = await summaryIdsByIndex(t, jobId);
     await t.mutation(api.summaries.patchScores, { ...auth, summaryId: id, scores: paperScores(10) });
-    expect((await scheduledPushes(t)).length).toBe(0);
+    expect(await queuedPushes(t)).toEqual([]);
   });
 
   it("notifies on an article using its own rubric and deep-links to the job", async () => {
@@ -439,9 +478,9 @@ describe("recommend notifications", () => {
     await t.mutation(api.summaries.addBatch, { ...auth, jobId, summaries: [row(0)] });
     const [id] = await summaryIdsByIndex(t, jobId);
     await t.mutation(api.summaries.patchScores, { ...auth, summaryId: id, articleScores: articleScores(9) });
-    const pushes = await scheduledPushes(t);
-    expect(pushes.length).toBe(1);
-    expect(pushes[0].args[0]).toMatchObject({
+    const pushes = await queuedPushes(t);
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0]).toMatchObject({
       title: "Recommended article · 9.0",
       body: "https://news.example/story",
       url: `/?item=${jobId}`,

@@ -31,9 +31,10 @@ import {
 } from "./jobRows";
 import { insertJob, patchJob, readCounts, removeCounted } from "./lib/contentCounts";
 import { detachJob, onJobTitle } from "./topics";
+import { discardNotifications, flushIfReady } from "./notifications";
 import { JOB_STATUSES, JOB_TYPES, isTerminalJobStatus } from "@openworks/domain";
 import { literals } from "./validators";
-import { removeSummary, syncSummaryAggregates } from "./summaryAggregates";
+import { clearJobOutput, syncSummaryAggregates } from "./summaryAggregates";
 
 const JOB_TYPE = literals(JOB_TYPES);
 const JOB_STATUS = literals(JOB_STATUSES);
@@ -260,20 +261,6 @@ export const claimJob = mutation({
 
 const jobOwner = { jobId: v.id("jobs"), machineId: v.string(), bootId: v.string(), serviceKey: v.optional(v.string()) };
 
-async function clearJobOutput(ctx: MutationCtx, jobId: Id<"jobs">) {
-  for (const table of ["summaries", "suggestions"] as const) {
-    const rows = await ctx.db
-      .query(table)
-      .withIndex("by_jobId", (q) => q.eq("jobId", jobId))
-      .collect();
-    for (const row of rows) {
-      if ("summary" in row) await removeSummary(ctx, row);
-      else await ctx.db.delete(row._id);
-    }
-  }
-  await syncSummaryAggregates(ctx, jobId);
-}
-
 export const beginAttempt = mutation({
   args: { ...jobOwner, provider: v.string() },
   handler: async (ctx, args) => {
@@ -283,7 +270,10 @@ export const beginAttempt = mutation({
     // A failed attempt may have appended only part of a batch. A rescore
     // or a TLDR backfill needs the existing summaries as input.
     const full = job.type !== "pr-fix" && !job.scoresOnly && !job.tldrOnly;
-    if (full) await clearJobOutput(ctx, job._id);
+    if (full) {
+      await clearJobOutput(ctx, job._id);
+      await syncSummaryAggregates(ctx, job._id);
+    }
     await patchJob(ctx, job, { provider: args.provider, ...(full ? { tldr: undefined } : {}) });
     return true;
   },
@@ -318,6 +308,7 @@ export const release = mutation({
       error: error || args.reason,
       ...(outcome === "error" ? { summarizingCompletedAt: job.summarizingCompletedAt ?? owners.now } : {}),
     });
+    await flushIfReady(ctx);
     return outcome;
   },
 });
@@ -339,6 +330,7 @@ export const requeueOrphans = mutation({
         });
       }
     }
+    if (requeued.length) await flushIfReady(ctx);
     return requeued;
   },
 });
@@ -353,6 +345,7 @@ export const finishClosedPR = mutation({
     await ctx.db.insert("chats", { jobId: job._id, role: "assistant", content: plain(args.content), createdAt: now });
     await ctx.db.patch(job._id, { status: "done", ...resetJobFields, summarizingCompletedAt: now });
     await fanOutJobSummarized(ctx, job, "done");
+    await flushIfReady(ctx);
   },
 });
 
@@ -440,6 +433,7 @@ export const updateStatus = mutation({
       ...(stampCompleted ? { summarizingCompletedAt: Date.now() } : {}),
     });
     await fanOutJobSummarized(ctx, job, args.status);
+    if (activeJob(job) && args.status !== "summarizing" && args.status !== "suggesting") await flushIfReady(ctx);
   },
 });
 
@@ -889,6 +883,8 @@ export const retry = mutation({
     await requireOwner(ctx, args.serviceKey);
     await clearJobOutput(ctx, args.jobId);
     await ctx.db.patch(args.jobId, { status: "pending", ...resetJobFields });
+    await syncSummaryAggregates(ctx, args.jobId);
+    await flushIfReady(ctx);
   },
 });
 
@@ -914,16 +910,7 @@ export const retryArxivPapersWithoutContent = mutation({
       // on it yet and it still needs the stale-summary / tldr cleanup below.
       if (j.status !== "pending" && !isTerminalJobStatus(j.status)) continue;
       if (typeof j.content === "string" && j.content.length > 200) continue;
-      const sums = await ctx.db
-        .query("summaries")
-        .withIndex("by_jobId", (q) => q.eq("jobId", j._id))
-        .collect();
-      for (const s of sums) await removeSummary(ctx, s);
-      const sugs = await ctx.db
-        .query("suggestions")
-        .withIndex("by_jobId", (q) => q.eq("jobId", j._id))
-        .collect();
-      for (const s of sugs) await ctx.db.delete(s._id);
+      await clearJobOutput(ctx, j._id);
       await ctx.db.patch(j._id, { status: "pending", ...resetJobFields, tldr: undefined, tldrPending: false });
       await syncSummaryAggregates(ctx, j._id);
       reset++;
@@ -1057,6 +1044,8 @@ export const archive = mutation({
       cardClaim: undefined,
       ...(activeJob(job) ? { ...unclaimed, status: "pending" as const } : {}),
     });
+    await discardNotifications(ctx, job._id);
+    if (activeJob(job)) await flushIfReady(ctx);
   },
 });
 
@@ -1119,21 +1108,11 @@ export const remove = mutation({
   args: { jobId: v.id("jobs"), serviceKey: v.optional(v.string()) },
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
-    // Delete associated summaries
-    const summaries = await ctx.db
-      .query("summaries")
-      .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
-      .collect();
-    for (const s of summaries) await removeSummary(ctx, s);
-    // Delete associated suggestions
-    const suggestions = await ctx.db
-      .query("suggestions")
-      .withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
-      .collect();
-    for (const s of suggestions) await ctx.db.delete(s._id);
+    await clearJobOutput(ctx, args.jobId);
     const job = await ctx.db.get(args.jobId);
     if (job) await detachJob(ctx, job);
     await removeCounted(ctx, args.jobId);
+    await flushIfReady(ctx);
   },
 });
 

@@ -141,9 +141,15 @@ agent's work and a box for follow-up questions. For a paper, **Suggestion**
 shows related projects and papers when available.
 
 Copy the address while an item is open to link to it. The link opens the
-item on **Summary** at the top of its tab. Collapse it to return to the list.
+item at the top of its tab, usually on **Summary**. If you opened the item
+from an edit notification, the address includes `step=suggestion`. That
+link opens on **Suggestion** even if you switched to **Summary** before
+copying it. Collapse the item to return to the list. Open it again from
+there to copy a link to **Summary**.
+
 You can also ask a [browser agent](/docs/mcp/#read-with-a-browser-agent)
 to find an item and read its summaries.
+
 In Settings, **Display language** changes the controls between English and
 Korean. **Output language** controls what agents write on future runs.
 

@@ -210,8 +210,26 @@ what to do in your display language.
    `sent` counts the devices it reached. If the phone gets nothing, `apns`
    holds what Apple answered. Check the key and the signing profile.
 
-You get a notification when an agent gives a new paper or article an
-overall score of 8 or more. Browsers need [their own keys](/docs/configuration/#optional).
+You get a notification when a paper or article first scores 8 or more
+out of 10, or when an item has [suggested Notion edits](/docs/intake/#suggested-notion-edits)
+to review. Tap a single notice to open the item. Pending edits appear
+at the top.
+
+Openworks holds these notices while agents write summaries, suggest edits
+or work on [pull request fixes](/docs/pull-requests/#run-a-fix). You get
+one notification when the last of these jobs ends or when 20 notices
+are waiting, whichever comes first.
+
+A group shows the counts and up to three titles.
+Tapping a group opens the app without switching tabs. To find an item,
+tap **More**, then **Search** and enter its title.
+
+If you archive an item or choose **Re-process** on the web, Openworks
+cancels any notices still waiting for that item. If the new run suggests
+edits, you get another notice even if you received one for the previous
+edits. Openworks sends a recommendation only once per item.
+
+Browsers need [their own keys](/docs/configuration/#notifications).
 
 ## Screenshots from a shortcut
 

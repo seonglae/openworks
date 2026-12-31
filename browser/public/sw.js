@@ -17,7 +17,8 @@ self.addEventListener("push", (e) => {
       data: { url: data.url || "/" },
       icon: "/icon-192.png",
       badge: "/icon-192.png",
-      tag: data.url || "openworks",
+      // Groups and Settings tests share a destination but must not replace each other.
+      tag: data.url === "/" ? crypto.randomUUID() : data.url || "openworks",
     }),
   );
 });

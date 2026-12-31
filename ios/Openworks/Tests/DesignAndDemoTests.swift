@@ -160,6 +160,24 @@ final class DesignAndDemoTests: XCTestCase {
         XCTAssertNil(pushDestination(["url": "/?item="]).item)
     }
 
+    func testGroupNotificationKeepsTheCurrentTab() {
+        let shell = Shell()
+        shell.tab = "paper"
+        shell.hiddenTabs = ["newsletter"]
+        shell.openPush(pushDestination(["url": "/"]))
+        XCTAssertEqual(shell.tab, "paper")
+        XCTAssertEqual(shell.hiddenTabs, ["newsletter"])
+        XCTAssertNil(shell.pendingJob)
+    }
+
+    func testPushFollowsAnExplicitTabOrItem() {
+        let shell = Shell()
+        shell.openPush(pushDestination(["url": "/?tab=research"]))
+        XCTAssertEqual(shell.tab, "research")
+        shell.openPush(pushDestination(["url": "/?item=sample-issue&step=suggestion"]))
+        XCTAssertEqual(shell.pendingJob, "sample-issue")
+    }
+
     func testFirstLaunchFollowsThePhoneWithoutSavingALanguage() {
         XCTAssertEqual(UIText.phoneLanguage("ko-KR"), "ko")
         XCTAssertEqual(UIText.phoneLanguage("ko"), "ko")

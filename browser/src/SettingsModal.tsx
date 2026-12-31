@@ -386,9 +386,6 @@ function urlBase64ToUint8Array(base64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-// Enable / disable Web Push for this device, and a test-send. Subscriptions are
-// stored in Convex; the worker / score trigger pushes recommended items with a
-// deep link straight to ?item=<id>.
 function NotificationRow() {
   const vapidKey = useQuery(api.push.vapidPublicKey, {});
   const subscribeMut = useMutation(api.push.subscribe);
@@ -482,7 +479,7 @@ function NotificationRow() {
       <div className="flex-1 min-w-0">
         <div className="serif text-sm text-ink">Notifications</div>
         <div className="mono text-[11px] text-ink-4">
-          {!supported ? "not supported on this browser" : msg ? msg : "push recommended reads to this device"}
+          {!supported ? "not supported on this browser" : msg ? msg : "recommended reads and suggested edits to review"}
         </div>
       </div>
       <div className="flex items-center gap-2">

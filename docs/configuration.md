@@ -63,6 +63,39 @@ See [Auth and sharing](/docs/auth/).
 | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Web push is off. Set all three values to enable it. Deployment.                                                                   |
 | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_AUTH_KEY`           | The [iPhone app](/docs/iphone/) gets no notifications. Deployment.                                                                |
 
+## Notifications
+
+For web push, set all three `VAPID` values above. In the web app, open
+**Settings**, choose **Enable** under **Notifications** and allow
+notifications in your browser. Choose **Test** to check delivery. If
+nothing arrives, check the browser's permission for this site.
+The [iPhone app](/docs/iphone/#notifications) uses separate keys.
+
+You get a notice the first time a paper or article scores at least
+8 out of 10. You also get one when an item has
+[suggested Notion edits](/docs/intake/#suggested-notion-edits) to review.
+Click a notification for one item to open it. For edits, the item opens
+on **Suggestion**.
+
+Openworks holds these notices while agents write summaries, suggest edits
+or work on [pull request fixes](/docs/pull-requests/#run-a-fix). You get
+one notification when the last of these jobs ends or when 20 notices
+are waiting, whichever comes first.
+
+A group shows how many items have edits, how many are recommended and
+up to three titles. Click a group to open
+[Feed](/docs/feed/) or the first visible tab if you hid Feed. Each group
+stays separate in your browser, even if you choose **Test** in Settings.
+
+Archiving an item or choosing **Re-process** cancels any notices still
+waiting for that item. If the new run suggests edits, you get another
+notice even if you received one for the previous edits. Openworks sends
+a recommendation only once per item.
+
+If you finish reviewing the edits while a notice waits, Openworks skips
+the edit notice. It drops a recommendation if all scores fall below 8
+or you remove the last qualifying summary.
+
 ## Connectors
 
 Open Settings to connect Gmail, GitHub, Notion or Obsidian. The worker

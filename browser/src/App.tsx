@@ -211,6 +211,7 @@ type ViewState = {
   agents: string[];
   basis: "created" | "published";
   item: string | null;
+  reviewEdits: boolean;
   research: string | null;
   expr: string | null;
   pr: string | null;
@@ -249,6 +250,7 @@ function readURL(): ViewState {
     ],
     basis: p.get("basis") === "published" ? "published" : "created",
     item: p.get("item"),
+    reviewEdits: p.get("step") === "suggestion",
     research,
     expr,
     pr,
@@ -285,6 +287,7 @@ function buildURL(state: ViewState) {
   setOrDel("agent", state.agents.join(","), state.agents.length > 0);
   setOrDel("basis", state.basis, state.basis === "published" && state.mode === "paper");
   setOrDel("item", state.item, Boolean(state.item));
+  setOrDel("step", "suggestion", Boolean(state.item && state.reviewEdits));
   setOrDel("research", state.research, Boolean(state.research));
   setOrDel("expr", state.expr, Boolean(state.expr));
   setOrDel("pr", state.pr, Boolean(state.pr));
@@ -310,9 +313,13 @@ export default function App() {
   const [paperDateBasis, setPaperDateBasis] = useState<"created" | "published">(initial.basis);
   // A link gets a fresh row above the charts, even when search opens the
   // same item again. Rows opened by hand stay in the list with a shareable URL.
-  const [{ item: openItem, linkKey }, setSelection] = useState({ item: initial.item, linkKey: initial.item ? 1 : 0 });
-  const followLink = useCallback((item: string | null) => {
-    setSelection((prev) => ({ item, linkKey: item ? prev.linkKey + 1 : 0 }));
+  const [{ item: openItem, linkKey, reviewEdits }, setSelection] = useState({
+    item: initial.item,
+    linkKey: initial.item ? 1 : 0,
+    reviewEdits: initial.reviewEdits,
+  });
+  const followLink = useCallback((item: string | null, reviewEdits = false) => {
+    setSelection((prev) => ({ item, linkKey: item ? prev.linkKey + 1 : 0, reviewEdits }));
   }, []);
   // The same idea for the tabs whose rows are not jobs, so the digest can land
   // on a project, a card or a pull request instead of just its tab.
@@ -340,6 +347,7 @@ export default function App() {
     agents,
     basis: paperDateBasis,
     item: openItem,
+    reviewEdits,
     research: focusResearch,
     expr: focusExpr,
     pr: focusPR,
@@ -370,6 +378,7 @@ export default function App() {
             filter: null,
             agents: [],
             item: patch.item ?? null,
+            reviewEdits: false,
             research: patch.research ?? null,
             expr: null,
             pr: null,
@@ -444,6 +453,7 @@ export default function App() {
     agents,
     paperDateBasis,
     openItem,
+    reviewEdits,
     focusResearch,
     focusExpr,
     focusPR,
@@ -470,7 +480,7 @@ export default function App() {
     setFilter(s.filter);
     setAgents(s.agents);
     setPaperDateBasis(s.basis);
-    followLink(s.item);
+    followLink(s.item, s.reviewEdits);
     setFocusResearch(s.research);
     setFocusExpr(s.expr);
     setFocusPR(s.pr);
@@ -774,6 +784,7 @@ export default function App() {
       key={job._id}
       job={job}
       defaultExpanded={job._id === openItem}
+      reviewEdits={job._id === openItem && reviewEdits}
       onContentClick={setContentModal}
       onRetry={(id) => retryJob({ jobId: id })}
       onArchive={
@@ -798,7 +809,7 @@ export default function App() {
       }}
       onActiveChange={(open) => {
         if (!open) return flushIfOpen(job._id);
-        if (openItem !== job._id) setSelection({ item: job._id, linkKey: 0 });
+        if (openItem !== job._id) setSelection({ item: job._id, linkKey: 0, reviewEdits: false });
       }}
     />
   );

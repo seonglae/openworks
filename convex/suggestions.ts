@@ -9,6 +9,7 @@ import { fanOutJobSummarized } from "./agentTriggers";
 import { isOpenEdit } from "@openworks/domain";
 import { rejectReason } from "./validators.ts";
 import { resetJobFields } from "./lib/claimLease.ts";
+import { discardNotifications, flushIfReady, queueNotification } from "./notifications";
 
 // Reaching a successful terminal owes the same bookkeeping jobs.updateStatus
 // does: drop the error a previous failed attempt left behind, so the UI does not
@@ -44,6 +45,7 @@ export const addBatch = mutation({
   handler: async (ctx, args) => {
     await requireOwner(ctx, args.serviceKey);
     const notion = await notionRow(ctx);
+    let count = 0;
     for (const s of args.suggestions) {
       if (excludedNotionPage(notion, s.pageId)) continue;
       await ctx.db.insert("suggestions", {
@@ -52,6 +54,7 @@ export const addBatch = mutation({
         ...s,
         content: plain(s.content),
       });
+      count++;
     }
     const job = await ctx.db.get(args.jobId);
     // Deleted mid-run: throw so the inserts above roll back with this mutation
@@ -63,8 +66,14 @@ export const addBatch = mutation({
     // batch and writes 'suggested' itself, and 'suggested' already counts as an
     // advanced run for the worker, so a 'done' branch here would only split the
     // contract the worker prompt states without closing any real job.
-    await ctx.db.patch(args.jobId, terminalJobPatch(job, "suggested"));
+    const notify = count > 0 && !job.archived && job.suggestedNotifiedAt === undefined;
+    await ctx.db.patch(args.jobId, {
+      ...terminalJobPatch(job, "suggested"),
+      ...(notify ? { suggestedNotifiedAt: Date.now() } : {}),
+    });
     await fanOutJobSummarized(ctx, job, "suggested");
+    if (notify) await queueNotification(ctx, job, { kind: "suggestions", count });
+    else await flushIfReady(ctx);
   },
 });
 
@@ -224,10 +233,12 @@ export const markJobDoneIfAllResolved = internalMutation({
     if (sugs.length === 0) return; // no suggestions to resolve — keep job at 'suggested'
     const unresolved = sugs.some((s) => s.status === "pending" || s.status === "approved");
     if (unresolved) return;
+    await discardNotifications(ctx, args.jobId, "suggestions");
     const job = await ctx.db.get(args.jobId);
     if (!job || job.status === "done") return;
     await ctx.db.patch(args.jobId, terminalJobPatch(job, "done"));
     await fanOutJobSummarized(ctx, job, "done");
+    await flushIfReady(ctx);
   },
 });
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobStatus } from "@openworks/domain";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
@@ -6,6 +6,14 @@ import { auth, withConvex } from "./harness.setup";
 
 type T = ReturnType<typeof withConvex>;
 type SuggestionStatus = "pending" | "approved" | "rejected" | "executed";
+
+// Keep scheduled deliveries separate from the review mutations.
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 async function seedJob(t: T, status: JobStatus = "suggesting") {
   return await t.run(async (ctx) =>
@@ -92,6 +100,28 @@ describe("queuing a batch of Notion suggestions", () => {
     });
     expect((await t.query(api.suggestions.listByJob, { ...auth, jobId })).map((s) => s.pageId)).toEqual(["page-0"]);
     expect((await readJob(t, jobId))?.status).toBe("suggested");
+    expect(await t.run((ctx) => ctx.db.query("pendingNotifications").collect())).toMatchObject([
+      { jobId, title: "1 suggestion to review", body: "https://example.com/newsletter" },
+    ]);
+  });
+
+  it("leaves the first notice for a batch with an edit the reader can review", async () => {
+    const t = withConvex();
+    const jobId = await seedJob(t);
+    await t.mutation(internal.connectors.saveNotion, {
+      name: "Notes",
+      auth: "token",
+      secret: { accessToken: "token" },
+    });
+    await t.mutation(api.connectors.setNotionConfig, { ...auth, excludePages: [{ id: "page-1", name: "Drafts" }] });
+    const send = (n: number) => t.mutation(api.suggestions.addBatch, { ...auth, jobId, suggestions: [suggestion(n)] });
+    await send(1);
+    expect((await readJob(t, jobId))?.suggestedNotifiedAt).toBeUndefined();
+    expect(await t.run((ctx) => ctx.db.query("pendingNotifications").collect())).toEqual([]);
+    await send(2);
+    await send(3);
+    expect((await readJob(t, jobId))?.suggestedNotifiedAt).toBeTypeOf("number");
+    expect(await t.run((ctx) => ctx.db.query("pendingNotifications").collect())).toHaveLength(1);
   });
 
   it("keeps a malformed destination local to its edit when exclusions are set", async () => {
