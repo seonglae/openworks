@@ -87,7 +87,7 @@ const features: Feature[] = [
   {
     what: "Send a page, text or image from any app",
     iphone: [],
-    why: "Only a phone has a share sheet. On the web you paste or drop.",
+    why: "Only a phone has a share sheet. On the web you paste.",
   },
   {
     what: "Screenshots waiting for your approval",
@@ -293,7 +293,7 @@ const features: Feature[] = [
   {
     what: "Go through the first steps again",
     web: ["settings:reopenOnboarding"],
-    why: "Not in the iPhone app yet.",
+    why: "The iPhone app opens them again without telling the server.",
   },
   {
     what: "Which tabs to show",
