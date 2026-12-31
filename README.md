@@ -232,6 +232,10 @@ the web app: it opens on the Feed and carries every tab except Workflows, and
 the canvases stay on the desktop. [Building it](https://openworksai.app/docs/iphone/)
 takes Xcode and your own Apple account.
 
+[`test/parity.test.ts`](test/parity.test.ts) lists what each app lets you do and why one
+lacks something the other has. It fails when an app calls a server function the list does
+not have, so a feature for one app raises the question of the other.
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
