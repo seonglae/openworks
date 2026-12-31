@@ -462,8 +462,9 @@ struct HeldImage: View {
         LocalOrRemoteImage(url: url) { phase in
             if let image = phase.image {
                 if top {
+                    // Without a minimum, a wide picture makes the frame as wide as itself.
                     image.resizable().scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
                         .clipped()
                 } else {
                     image.resizable().scaledToFit()
