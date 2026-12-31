@@ -853,7 +853,7 @@ export default function App() {
         <CommandPalette
           modes={displayModes}
           onClose={() => setPaletteOpen(false)}
-          onMode={setMode}
+          onMode={(mode, research) => nav({ mode, research, showDraw: false, drawingId: null })}
           onCapture={() => setCapture({})}
           onSettings={() => setShowSettings(true)}
           onDraw={() => nav({ showDraw: true })}

@@ -437,7 +437,8 @@ export const beginNotionOAuth = action({
     const clientId = process.env.NOTION_OAUTH_CLIENT_ID;
     if (!clientId || !process.env.NOTION_OAUTH_CLIENT_SECRET) return null;
     const back = new URL(args.returnTo);
-    if (back.protocol !== "https:" && back.protocol !== "http:") throw new Error("returnTo must be a web address");
+    if (!["https:", "http:", "openworks:"].includes(back.protocol))
+      throw new Error("returnTo must be a web address or openworks:");
     const state = crypto.randomUUID();
     await ctx.runMutation(internal.connectors.saveState, { provider: "notion", state, returnTo: back.toString() });
     const url = new URL(`${NOTION_API}/oauth/authorize`);

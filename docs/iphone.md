@@ -172,9 +172,15 @@ what to do in your display language.
 - In **PRs**, read the conversation, ask for work, close a pull request
   or squash merge a mergeable, non-draft pull request. If a merge fails,
   open the pull request on GitHub to check for conflicts or required reviews.
-- Before saving a Notion database ID in **Vocab**, connect Notion in
-  **Settings** under **Where content comes in and goes**. If Notion
-  refuses the token, check that you copied the full integration token.
+- **Search** under **More** covers your reading lists, plans, research
+  projects and your own insights. A reading item opens directly. The
+  others open their tab.
+- To connect Notion, open **Settings**, then **Where content comes in and
+  goes**. Under **Output**, tap **Notion** and choose **Sign in with
+  Notion** or paste an integration token. Sign-in needs
+  [a public integration](/docs/configuration/#connectors) on your
+  deployment. If Notion refuses the token, check that you copied all of it.
+- Before saving a Notion database ID in **Vocab**, connect Notion.
 - Use **Drawings** to view thumbnails, rename or delete drawings. Create
   drawings and manage [workflows](/docs/workflows/) on the web.
 - In **Settings**, choose English or Korean under **Display language**.

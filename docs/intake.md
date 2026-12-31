@@ -334,7 +334,7 @@ The worker checks the Notion token before starting the agent. If the
 check or the agent fails, the worker tries once more after five minutes,
 then stops. [Reconnect Notion](/docs/configuration/#connectors) if the
 token expired. If no page fits, check which pages the connection can read.
-Choose **Retry** under **Suggestion** on the web to try again without
+Choose **Retry** under **Suggestion** to try again without
 replacing the summary. For a failed newsletter, the worker picks up
 where it stopped.
 

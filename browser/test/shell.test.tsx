@@ -204,6 +204,22 @@ describe("command palette", () => {
       limit: 8,
     });
   });
+
+  it("finds a research project by name and opens it, leaving out tabs that are hidden", async () => {
+    convex.search.mockImplementation((name) =>
+      name === "search:elsewhere"
+        ? [
+            { kind: "research", id: "sea-ice", title: "Sea ice", hint: "sea-ice" },
+            { kind: "plan", id: "p1", title: "Sea ice talk", hint: "2027-01-08" },
+          ]
+        : [],
+    );
+    const handlers = palette({ modes: MODES.filter((m) => m.key !== "plan") });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Sea ice" } });
+    fireEvent.click(await screen.findByRole("option", { name: /^Sea ice Research · sea-ice/ }));
+    expect(handlers.onMode).toHaveBeenCalledWith("research", "sea-ice");
+    expect(screen.queryByRole("option", { name: /Sea ice talk/ })).toBeNull();
+  });
 });
 
 describe("navigation", () => {

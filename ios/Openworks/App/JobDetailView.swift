@@ -32,6 +32,14 @@ final class JobDetailModel: ObservableObject {
 
     @Published var suggestionError: AttributedString?
 
+    func retrySuggestions(jobId: String) async {
+        do {
+            try await ConvexHTTP.mutation("notionPush:retry", args: ["jobId": jobId])
+            suggestionError = nil
+            await load(jobId: jobId)
+        } catch { suggestionError = UIText.failure(error).map { AttributedString($0) } }
+    }
+
     func approve(id: String, jobId: String) async {
         let page = (suggestions.first { $0["_id"] as? String == id }?["pageUrl"] as? String).flatMap(URL.init(string:))
         await decide(jobId: jobId, ids: [id], status: "executed") {
@@ -175,12 +183,17 @@ struct JobDetailView: View {
     private var suggestionEmpty: String {
         let push = model.job?["notionPush"] as? String
         if model.job?["type"] as? String == "pr-fix" { return UIText.t("PR 작업에는 제안이 없어요.", "No suggestions for PR jobs.") }
-        return push == "none" ? UIText.t("이 항목에 맞는 페이지가 없어요.", "No page fits this one.") : UIText.t("아직 제안이 없어요.", "No suggestions yet.")
+        switch push {
+        case "none": return UIText.t("이 항목에 맞는 페이지가 없어요.", "No page fits this one.")
+        case "pending", "running": return UIText.t("Notion 수정 제안을 준비 중이에요.", "Preparing Notion edits…")
+        default: return UIText.t("아직 제안이 없어요.", "No suggestions yet.")
+        }
     }
 
     private var suggestionSection: some View {
-        ScrollingSection {
-            if model.job?["notionPush"] as? String == "failed" {
+        let push = model.job?["notionPush"] as? String
+        return ScrollingSection {
+            if push == "failed" {
                 Text(UIText.t("제안을 만들지 못했어요. 설정에서 Notion 연결을 확인하세요.",
                               "Could not create suggestions. Check the Notion connection in Settings."))
                     .themeText(.meta).foregroundStyle(Theme.failure).glassRow().glassRowLayout()
@@ -193,8 +206,14 @@ struct JobDetailView: View {
                     VStack(alignment: .leading, spacing: theme.space(1.5)) {
                         SuggestionDiff(suggestion: SuggestionDiff.placeholder, busy: false, onApply: {}, onReject: {})
                     }.loadingPlaceholder().glassRow().glassRowLayout()
-                } else if model.job?["notionPush"] as? String != "failed" {
+                } else if push != "failed" {
                     emptyNote(suggestionEmpty)
+                }
+                if push == "failed" || push == "none", model.job?["archived"] as? Bool != true {
+                    Button(UIText.t("다시 시도", "Retry")) { Task { await model.retrySuggestions(jobId: jobId) } }
+                        .buttonStyle(ThemeActionStyle())
+                        .accessibilityIdentifier("suggestion.retry")
+                        .glassRowLayout()
                 }
             } else {
                 ForEach(model.suggestions.indices, id: \.self) { i in

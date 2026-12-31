@@ -99,7 +99,10 @@ To keep your changes, choose **Save** before switching tabs.
 
 If a key does nothing, click outside the text field, close any open
 dialog or leave the drawing canvas. You can also open **Search** with
-`Cmd K` on Mac or `Ctrl K` elsewhere.
+`Cmd K` on Mac or `Ctrl K` elsewhere. It finds papers, articles and
+newsletters by their text, and research projects, plans and your own
+insights by name. A project opens directly. A plan or an insight opens
+its tab.
 
 ## On the phone
 

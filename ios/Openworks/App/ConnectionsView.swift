@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 
 struct ConnectorType: Identifiable {
@@ -294,7 +295,10 @@ private struct Field: View {
 
 private struct NotionConnect: View {
     @Environment(\.appearanceTokens) private var theme
+    @Environment(\.webAuthenticationSession) private var webAuth
     @ObservedObject var model: ConnectionsModel
+    @State private var signingIn = false
+    @State private var signInNote: String?
     let state: (label: String, color: Color)
     private var row: [String: Any]? {
         let rows = model.of("notion")
@@ -308,8 +312,8 @@ private struct NotionConnect: View {
                   systemImage: connected ? "checkmark.circle" : "link")
                 .themeText(.meta)
                 .foregroundStyle(state.color)
-            Text(UIText.t("웹 앱의 설정 → 연결 → Output → Notion에서 연결하거나 설정을 관리하세요. 쓸 페이지에 Notion 연결 권한을 주고 루트 페이지를 선택한 뒤, 여기서 새로고침하세요.",
-                          "To connect or manage settings, open Settings → Connections → Output → Notion in the web app. Grant access to the pages you want to use, choose a root page, then refresh here."))
+            Text(UIText.t("쓸 페이지에 Notion 연결 권한을 주고 루트 페이지를 정하세요. 웹 앱에서 바꾼 설정은 새로고침하면 보여요.",
+                          "Give Notion access to the pages you want to use, then set a root page. Refresh to see changes made in the web app."))
                 .themeText(.meta).foregroundStyle(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let row {
@@ -354,7 +358,14 @@ private struct NotionConnect: View {
 
     private var connect: some View {
         VStack(alignment: .leading, spacing: theme.space(2)) {
-            Text(UIText.t("통합 토큰", "Integration token")).themeText(.meta).foregroundStyle(Theme.secondary)
+            Button(UIText.t("Notion으로 로그인", "Sign in with Notion")) { Task { await signIn() } }
+                .buttonStyle(ThemeActionStyle(prominent: true))
+                .disabled(signingIn)
+                .accessibilityIdentifier("notion.signIn")
+            if let signInNote {
+                Text(signInNote).themeText(.meta).foregroundStyle(Theme.failure).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(UIText.t("또는 통합 토큰", "Or an integration token")).themeText(.meta).foregroundStyle(Theme.secondary)
             Field(placeholder: "ntn_…", action: UIText.t("연결", "Connect"), secret: true) { token in
                 _ = try await ConvexHTTP.action("connectors:connectNotionToken", args: ["token": token])
                 await model.load()
@@ -363,6 +374,25 @@ private struct NotionConnect: View {
                           "Make an internal connection in Notion's Developer portal and add it to the pages it should write to"))
                 .themeText(.meta).foregroundStyle(Theme.secondary)
         }
+    }
+
+    private func signIn() async {
+        signingIn = true
+        defer { signingIn = false }
+        do {
+            let started = try await ConvexHTTP.action("connectors:beginNotionOAuth", args: ["returnTo": "openworks://connected"])
+            guard let url = ((started as? [String: Any])?["url"] as? String).flatMap(URL.init(string:)) else {
+                signInNote = UIText.t("이 배포에는 Notion 로그인이 준비되지 않았어요. 통합 토큰으로 연결하세요.",
+                                      "Notion sign-in is not set up on this deployment. Connect with an integration token.")
+                return
+            }
+            let back = try await webAuth.authenticate(using: url, callbackURLScheme: "openworks")
+            let outcome = URLComponents(url: back, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "connector" }?.value
+            signInNote = outcome == "notion" ? nil : UIText.t("Notion 연결이 끝나지 않았어요. 다시 시도해 주세요.", "Notion did not finish connecting. Please try again.")
+            await model.load()
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            signInNote = nil
+        } catch { signInNote = UIText.failure(error) }
     }
 
     private func authLabel(_ auth: String?) -> String {

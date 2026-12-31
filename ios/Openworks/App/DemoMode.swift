@@ -255,6 +255,16 @@ private final class DemoFixtures {
         case "jobs:searchWithContent":
             let text = args["query"] as? String ?? ""
             return filteredJobs(args).filter { jobHeadline($0).localizedCaseInsensitiveContains(text) }
+        case "search:elsewhere":
+            if DemoMode.empty { return [] }
+            let text = args["query"] as? String ?? ""
+            var named: [[String: Any]] = projects.map { row in
+                ["kind": "research", "id": row["slug"] ?? "", "title": row["title"] ?? "", "hint": row["slug"] ?? ""]
+            }
+            named += planItems.map { row in
+                ["kind": "plan", "id": row["_id"] ?? "", "title": row["title"] ?? "", "hint": row["date"] ?? ""]
+            }
+            return named.filter { ($0["title"] as? String ?? "").localizedCaseInsensitiveContains(text) }
         case "jobs:getById":
             return jobs.first { $0["_id"] as? String == id && visibleJob($0, args) } as Any? ?? NSNull()
         case "jobs:awaiting":
@@ -441,7 +451,8 @@ private final class DemoFixtures {
         case "connectors:list": return connectors
         case "setup:latestByKind": return NSNull()
         case "setup:request": return ["id": "sample-check"]
-        case "connectors:connectNotionToken", "connectors:addObsidian", "connectors:setNotionConfig", "connectors:setNotionExclusion", "connectors:remove": return NSNull()
+        case "connectors:connectNotionToken", "connectors:addObsidian", "connectors:setNotionConfig", "connectors:setNotionExclusion", "connectors:remove",
+             "connectors:beginNotionOAuth", "notionPush:retry": return NSNull()
         case "notion:searchPages": return [["id": "sample-page", "title": "Study notes"]]
         case "notion:exportVocab": return ["count": expressions.count]
         case "notion:importVocabFromNotion": return ["imported": 1, "found": 1]

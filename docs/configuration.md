@@ -108,7 +108,8 @@ checks for `.obsidian/` before a [workflow](/docs/workflows/) can read or write
 notes there.
 
 For Notion, paste an internal integration token in Settings or create a
-public integration for sign-in. Set its redirect URI to
+public integration for sign-in on the web and in the iPhone app. Set its
+redirect URI to
 `https://<your deployment>.convex.site/oauth/notion/callback`. Set
 `NOTION_OAUTH_CLIENT_ID` and `NOTION_OAUTH_CLIENT_SECRET` on the deployment.
 Convex can use `NOTION_TOKEN` for individual requests such as imports.

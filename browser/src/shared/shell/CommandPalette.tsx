@@ -32,12 +32,12 @@ export function CommandPalette({
 }: {
   modes: typeof MODES;
   onClose: () => void;
-  onMode: (mode: Mode) => void;
+  onMode: (mode: Mode, research?: string) => void;
   onCapture: () => void;
   onSettings: () => void;
   onDraw: () => void;
   onOpen: (id: Id<"jobs">, mode: Mode) => void;
-  hrefFor: (mode: Mode) => string;
+  hrefFor: (mode: Mode, research?: string) => string;
 }) {
   const dialogRef = useDialog(onClose);
   const { t } = useUiText();
@@ -56,6 +56,7 @@ export function CommandPalette({
   const papers = useQuery(api.jobs.searchWithContent, args("paper"));
   const articles = useQuery(api.jobs.searchWithContent, args("article"));
   const newsletters = useQuery(api.jobs.searchWithContent, args("newsletter"));
+  const elsewhere = useQuery(api.search.elsewhere, debounced.length >= 2 ? { query: debounced } : "skip");
   const needle = q.trim().toLowerCase();
   const commands: Entry[] = [
     ...modes.map((m) => ({
@@ -87,28 +88,47 @@ export function CommandPalette({
     { key: "capture", group: "Actions", label: "Add", hint: "c", run: onCapture },
     { key: "settings", group: "Actions", label: "Settings", run: onSettings },
   ];
-  const items: Entry[] =
-    debounced === q.trim() && debounced.length >= 2
-      ? [...(papers ?? []), ...(articles ?? []), ...(newsletters ?? [])].map((item) => {
-          const mode = item.type as Mode;
-          const url = new URL(hrefFor(mode));
-          url.searchParams.set("item", item._id);
-          return {
-            key: item._id,
-            group: "Items",
-            label: item.title || item.url || "Untitled",
-            hint: modes.find((m) => m.key === mode)?.label,
-            href: url.href,
-            item,
-            run: () => onOpen(item._id, mode),
-          };
-        })
-      : [];
-  const entries = [...commands.filter((entry) => !needle || entry.label.toLowerCase().includes(needle)), ...items];
+  const settled = debounced === q.trim() && debounced.length >= 2;
+  const found: Entry[] = (settled ? (elsewhere ?? []) : []).flatMap(({ kind, id, title, hint }) => {
+    const mode = modes.find((m) => m.key === kind);
+    if (!mode) return [];
+    const research = kind === "research" ? id : undefined;
+    return {
+      key: `${kind}:${id}`,
+      group: "Items" as const,
+      label: title,
+      hint: hint ? `${mode.label} · ${hint}` : mode.label,
+      href: hrefFor(kind, research),
+      run: () => onMode(kind, research),
+    };
+  });
+  const items: Entry[] = settled
+    ? [...(papers ?? []), ...(articles ?? []), ...(newsletters ?? [])].map((item) => {
+        const mode = item.type as Mode;
+        const url = new URL(hrefFor(mode));
+        url.searchParams.set("item", item._id);
+        return {
+          key: item._id,
+          group: "Items",
+          label: item.title || item.url || "Untitled",
+          hint: modes.find((m) => m.key === mode)?.label,
+          href: url.href,
+          item,
+          run: () => onOpen(item._id, mode),
+        };
+      })
+    : [];
+  const entries = [
+    ...commands.filter((entry) => !needle || entry.label.toLowerCase().includes(needle)),
+    // A few matches by name would be lost below a long list of papers.
+    ...found,
+    ...items,
+  ];
   const at = Math.min(index, Math.max(entries.length - 1, 0));
   const current = entries[at];
   const pending =
     debounced !== q.trim() ||
+    (debounced.length >= 2 && elsewhere === undefined) ||
     (debounced.length >= 2 &&
       [
         ["paper", papers],

@@ -21,9 +21,17 @@ function jobBucket(job: Job): Bucket | null {
   };
 }
 
+// What someone wrote or brought in, as opposed to what an agent collected.
+export const isPersonal = (row: Pick<Insight, "origin">) => row.origin === "manual" || row.origin === "notion";
+
 function insightBucket(row: Insight): Bucket {
-  const personal = row.origin === "manual" || row.origin === "notion";
-  return { kind: "insight", status: row.status, provider: row.provider ?? "", personal, count: 1 };
+  return {
+    kind: "insight",
+    status: row.status,
+    provider: row.provider ?? "",
+    personal: isPersonal(row),
+    count: 1,
+  };
 }
 
 async function subtract(ctx: MutationCtx, id: Id<"contentCounts">) {

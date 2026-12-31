@@ -286,11 +286,11 @@ describe("connectors", () => {
 });
 
 describe("the Notion sign-in callback", () => {
-  const start = async () => {
+  const start = async (returnTo = "https://openworks.test/?a=1") => {
     process.env.NOTION_OAUTH_CLIENT_ID = "client";
     process.env.NOTION_OAUTH_CLIENT_SECRET = "shh";
     const t = withConvex();
-    const begun = await t.action(api.connectors.beginNotionOAuth, { returnTo: "https://openworks.test/?a=1", ...auth });
+    const begun = await t.action(api.connectors.beginNotionOAuth, { returnTo, ...auth });
     const state = new URL(begun!.url).searchParams.get("state")!;
     return { t, state };
   };
@@ -299,6 +299,17 @@ describe("the Notion sign-in callback", () => {
     const t = withConvex();
     const res = await t.fetch("/oauth/notion/callback?state=forged&code=c", { method: "GET" });
     expect(res.status).toBe(400);
+  });
+
+  it("returns to the iPhone app that started the sign-in, and to nothing else but a web address", async () => {
+    const { t, state } = await start("openworks://connected");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ access_token: "oauth-token", bot_id: "b", workspace_name: "Lab" })),
+    );
+    const res = await t.fetch(`/oauth/notion/callback?state=${state}&code=c`, { method: "GET" });
+    expect(res.headers.get("Location")).toBe("openworks://connected?connector=notion");
+    await expect(start("javascript:alert(1)")).rejects.toThrow("returnTo must be a web address or openworks:");
   });
 
   it("swaps the code for the workspace's token, once", async () => {

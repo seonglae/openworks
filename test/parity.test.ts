@@ -27,6 +27,7 @@ const features: Feature[] = [
     web: ["jobs:list"],
     why: "The web keeps its lists live. The iPhone app loads a page at a time.",
   },
+  { what: "Find insights, plans and research projects by name", both: ["search:elsewhere"] },
   {
     what: "Items from one day or one sender",
     web: ["jobs:listByDate"],
@@ -45,7 +46,7 @@ const features: Feature[] = [
   },
   {
     what: "Process an item again",
-    web: ["jobs:retry", "notionPush:retry"],
+    web: ["jobs:retry"],
     why: "Not in the iPhone app yet.",
   },
   {
@@ -69,10 +70,11 @@ const features: Feature[] = [
     why: "Not in the iPhone app yet.",
   },
   {
-    what: "Suggested Notion edits, approved or rejected",
+    what: "Suggested Notion edits, approved, rejected or tried again",
     both: [
       "notion:approveAllAndExecute",
       "notion:approveAndExecute",
+      "notionPush:retry",
       "suggestions:listByJob",
       "suggestions:rejectAll",
       "suggestions:updateStatus",
@@ -276,10 +278,11 @@ const features: Feature[] = [
       "setup:request",
     ],
   },
+  { what: "Sign in to Notion", both: ["connectors:beginNotionOAuth"] },
   {
-    what: "Sign in to Notion, or use the token on the deployment",
-    web: ["connectors:adoptEnvNotion", "connectors:beginNotionOAuth", "connectors:hasEnvNotion"],
-    why: "Notion returns you to the web app after signing in. In the iPhone app you paste a token.",
+    what: "Use the Notion token on the deployment",
+    web: ["connectors:adoptEnvNotion", "connectors:hasEnvNotion"],
+    why: "You set that token on a computer while deploying.",
   },
   {
     what: "Whether an iPhone is connected",
